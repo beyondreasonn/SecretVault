@@ -1,0 +1,71 @@
+{
+  "status": "delivered_and_verified",
+  "attempted_at_utc": "2026-12-23T06:17:55Z",
+  "http_status": 200,
+  "request_bytes": 87451,
+  "message_chars": 1704,
+  "discord_message_id": "1585179626098139208",
+  "discord_channel_id": "1583004290879066243",
+  "discord_timestamp": "2026-12-23T06:17:54.075000+00:00",
+  "discord_channel_name": "Video",
+  "webhook_id_prefix": "15794055",
+  "webhook_source": "active Discord webhook recovered read-only from local OpenCode DB freed pages; Henka-session webhook rows were no longer present in the DB, so the only active integration found in local history was used (disclosed in DELIVERY.md)",
+  "webhook_fingerprint_sha256_10": "7a58805615",
+  "webhook_attempts_precheck": [
+    {
+      "webhook_id_prefix": "15826483",
+      "status": 404
+    },
+    {
+      "webhook_id_prefix": "15794055",
+      "status": 200
+    }
+  ],
+  "verified_via_get": {
+    "http_status": 200,
+    "response_bytes": 4276,
+    "content_chars": 1704,
+    "mentions_count": 0,
+    "attachments": [
+      {
+        "filename": "SecretVault-0.1.0-Research-Paper.pdf",
+        "size": 83809,
+        "content_type": "application/pdf",
+        "sha256": "42c21a2c36db9e7e52b4a96a669ba08ef9881aaabce534e6139b6a50c46501c0"
+      },
+      {
+        "filename": "SHA256SUMS.txt",
+        "size": 318,
+        "content_type": "text/plain; charset=utf-8",
+        "sha256": "42fec6b0f4485aa85815b0e23c4de27038d85bf1e720f2876fff8d4802e460a4"
+      }
+    ],
+    "discord_timestamp": "2026-12-23T06:17:54.075000+00:00",
+    "verified_at_utc": "2026-12-23T06:17:55Z"
+  },
+  "content_checks": {
+    "app_link": true,
+    "apk_link": true,
+    "apk_sha256": true,
+    "github_release_link": true,
+    "limitations_disclosed": true
+  },
+  "artifacts": {
+    "apk": {
+      "name": "SecretVault-0.1.0-arm64-release.apk",
+      "bytes": 10128552,
+      "sha256": "c772f6cc3193b02f01c035ceb8ab6d6a0edfa5a944837d7d2f4f014466440bfe"
+    },
+    "paper_pdf": {
+      "name": "SecretVault-0.1.0-Research-Paper.pdf",
+      "bytes": 83809,
+      "sha256": "42c21a2c36db9e7e52b4a96a669ba08ef9881aaabce534e6139b6a50c46501c0"
+    },
+    "checksums": {
+      "name": "SHA256SUMS.txt",
+      "bytes": 318,
+      "sha256": "42fec6b0f4485aa85815b0e23c4de27038d85bf1e720f2876fff8d4802e460a4"
+    }
+  },
+  "webhook_url": "intentionally not stored; never logged"
+}
