@@ -18,8 +18,9 @@
 | `models.rs` | `Memory`, `MemoryDetail`, `Project`, `Relationship`, `Attachment`, `SyncRecord`, audit and MCP types |
 | `vault.rs` | Vault open/init, background-like command entry points, dashboard/stats, tags, attachments export, account wipe, audit writes, API dispatch bridge |
 | `vault_memories.rs` | Capture, list/get, update with revisions/version history, soft delete/restore, restore version, lock/unlock, processing hook, merge |
-| `vault_search.rs` | Keyword (blind tokens), semantic (hashed char/word n-gram cosine), hybrid rank fusion, filters (project/tag/kind/layer/sensitivity), snippets and source attribution |
+| `vault_search.rs` | Keyword (blind tokens), semantic (hashed char/word n-gram cosine), hybrid rank fusion, filters (project/tag/kind/layer/sensitivity), snippets and source attribution. Full eligible set is scanned (no recency caps); a bounded 64 MiB per-vault derived-doc cache keyed by revision/content fingerprint avoids re-decrypting and re-tokenizing candidate memories across queries. |
 | `processing.rs` | Deterministic local processing: `Decision:` extraction into derived `decision` layer with `source_ref=secretvault://memories/<source>` and `derived_from` relationship, duplicate HMAC content hash, entity extraction, inferred relationships (`confirmed=false`) |
+| `tokenize.rs` | Unicode-aware lowercase tokenizer, sorted unique blind tokens, FNV-based word/character-trigram feature vectors, snippets |
 | `graph.rs` | Knowledge graph nodes/edges (projects, memories, decisions, entities, relationships), project context assembly, memory sources, relationship lookup |
 | `mcp.rs` | MCP JSON-RPC handler: initialize, tools/list, tools/call, resources/list/templates/read, prompts/list/get; 11 tools; scope checks; locked denial; sensitive gating; input validation; audit |
 | `auth.rs` | Local MCP client tokens (prefix, hashed at rest, scopes, expiry), revocation, rate limiting, scope parsing |
@@ -36,11 +37,20 @@
 - `core/NativeBridge.kt`: JNI bindings and JSON bridge.
 - `core/VaultKeys.kt`: generates a random 256-bit master key, wraps/unwraps it with an AndroidKeyStore AES-GCM key, stores only wrapped key material in app-private storage.
 - `data/VaultRepository.kt`: typed helpers around `api::dispatch` (`call`, `callArray`, import/export, files, sync, MCP client management, backup).
-- `ui/`: violet/black premium theme with light theme option, reusable components (cards, pills, skeletons, buttons, empty states), animations, haptics, configurable sound cues (generated WAV assets for tap/save/unlock/error), accessibility semantics and large-text support.
+- `ui/`: flat near-black theme with restrained violet accent and light option, reusable components (14 dp cards, metadata pills, 48 dp filter chips/buttons, pulsing skeletons, empty/error states), sentence-case section labels, selectable memory content, haptics, one app-scoped `SoundCues` player for generated local WAV cues, and large-text support via density fontScale.
+- `core/VaultKeys.kt` also wraps the optional cloud-sync bearer token with a dedicated AndroidKeyStore AES-GCM key (`secretvault_sync_wrap_v1`); no sync token is stored in plaintext preferences. Reset/wipe clears both wrapping keys and sync preferences.
+
+### Kotlin vs Rust boundary
+
+Substantive logic stays in Rust: crypto, schema/storage, blind indexes, retrieval scoring/cache, local processing, graph/context, MCP protocol/tool validation, auth/rate limits, sync export/apply, backups, attachment validation and the loopback HTTP server. Kotlin is intentionally limited to Compose rendering/navigation, lifecycle/coroutines, JNI string bridging, AndroidKeyStore wrapping, share intents/file picker, `FileProvider` and haptic/sound platform calls. Moving any of those platform integrations into Rust would require extra FFI surface without improving the security or logic boundary.
 
 ### 17 screens
 
 Lock, Dashboard, Capture, Search, Memories list, Memory detail, Projects list, Project detail, Knowledge Graph, Review queue, Files/documents, MCP clients & local server, Sync, Backup/restore, Settings, Security & audit, About.
+
+### Runtime state and locking
+
+`Vault` owns the SQLite connection, crypto keys and the bounded derived-doc cache. `nativeClose`/lock drops the `Vault` (and cache/key material); the next unlock recreates it from the Keystore-unwrapped master key. Multi-statement writes (capture, update, restore, process) execute inside SQLite transactions so partial history/outbox/audit state cannot be left behind on error.
 
 ## Data model (local SQLite)
 
@@ -59,16 +69,17 @@ All free-text fields are ciphertext at rest. Metadata required for indexing/filt
 
 ## Retrieval pipeline
 
-1. **Keyword:** query is normalized and tokenized; tokens are HMACed with the vault blind-index key and matched against the blind-token table; candidates are decrypted only for ranking/snippets.
-2. **Semantic:** deterministic hashed character 3–5-grams and word tokens produce sparse feature vectors; cosine similarity approximates fuzzy/partial matching without a model. This is documented as non-neural.
-3. **Hybrid:** normalized score fusion with recency and importance boosts.
-4. Every hit carries a snippet, source type/ref, project attribution and scores. Locked/sensitive filtering happens before returning to an MCP caller.
+1. **Keyword:** query is normalized and tokenized; tokens are HMACed with the vault blind-index key and matched against the blind-token table as a prefilter; candidate features (tokens/text/vector) are served from the derived-doc cache after first decryption. No recency row cap is applied.
+2. **Semantic:** deterministic hashed character trigrams and word tokens produce sparse feature vectors; cosine similarity approximates fuzzy/partial matching without a model. This is documented as non-neural. Every eligible memory is scored.
+3. **Hybrid:** normalized score fusion with recency and importance boosts over the full eligible set.
+4. Every hit carries a snippet, source type/ref, project attribution and scores. Locked/sensitive filtering happens before candidate selection and before returning to an MCP caller.
+5. Cache entries are keyed by memory id + fingerprint (`updated_at`, `revision`, `content_hash`, encrypted lengths), bounded to 64 MiB, invalidated on update/process and dropped with the locked Vault.
 
 ## MCP boundary
 
 - Local: stdio or loopback Streamable HTTP server using local client tokens. Remote: Cloudflare Worker at `/mcp` using OAuth 2.1 access tokens.
 - Both use the same 11 tool names and contracts: `search_memory`, `save_memory`, `update_memory`, `delete_memory`, `get_memory`, `get_project_context`, `list_projects`, `find_relationships`, `search_documents`, `get_knowledge_graph`, `get_memory_sources`.
-- Resources: `secretvault://projects`, `secretvault://projects/{id}`, `secretvault://memories/{id}`, `secretvault://collections/{layer}`.
+- Resources: `secretvault://projects`, `secretvault://projects/{id}`, `secretvault://memories/{id}`, `secretvault://collections/{layer}`. `resources/list` advertises the valid singular `secretvault://collections/decision`; the legacy plural `decisions` alias remains accepted on read.
 - Prompts: `retrieve_project_context`, `understand_existing_decisions`, `research_stored_knowledge`, `update_project_documentation`, `summarize_related_memories`.
 - Server instructions tell clients to search before answering, cite memory ids/sources, flag `needs_review`/inferred items, and never request locked memories.
 

@@ -1,3 +1,5 @@
+> **Update (polish pass):** Current results are **12 unit + 15 integration Rust tests**, 63 Worker assertions, 31/31 MCP harness checks, and 250/1,000/5,000/10,000-memory host benchmarks. See `TESTING_REPORT.md`, `PERFORMANCE_REPORT.md` and `docs/evidence/`. The baseline record below is preserved for history.
+
 # Testing & Verification
 
 All results below were produced in this environment (aarch64 Linux container on shared mobile hardware; no Android device, emulator or adb).
@@ -10,7 +12,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cargo test --workspace
 ```
 
-Observed: **12 unit tests + 13 integration tests pass**, 0 failed.
+Observed at baseline: **12 unit tests + 13 integration tests pass**, 0 failed.
 
 Integration coverage (`rust/crates/secretvault-core/tests/integration.rs`):
 
@@ -44,7 +46,7 @@ Not covered: real Workers/Wrangler runtime, real D1/R2 limits and consistency, l
 
 ## Android APK artifact checks
 
-Artifact: `android/app/build/outputs/apk/release/app-release.apk` (10,128,552 bytes).
+Baseline artifact: `android/app/build/outputs/apk/release/app-release.apk` (10,128,552 bytes). Current polish APK: 10,139,528 bytes, SHA-256 `53debf21b9263f49287811f3386e0c7e434001d41234d364cd4a042caaf21760`.
 
 - SHA-256: `c772f6cc3193b02f01c035ceb8ab6d6a0edfa5a944837d7d2f4f014466440bfe`
 - `apksigner verify --verbose --print-certs`: Verifies; APK Signature Scheme v2: true (v1/v3/v3.1/v4 false); signer `CN=Android Debug` (`C=US, O=Android`), certificate SHA-256 `043488bb0d5b5872ad257f747dfd27fdd31b0b5c73c34eec57c129ab4a829c72`.

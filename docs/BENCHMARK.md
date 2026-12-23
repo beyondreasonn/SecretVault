@@ -1,3 +1,5 @@
+> **Update (polish pass):** New host benchmarks at 250 / 1,000 / 5,000 / 10,000 memories with capture, cold/warm percentiles, global unfiltered search, storage and peak RSS are in `PERFORMANCE_REPORT.md` and raw JSON under `docs/evidence/bench-*.json`. The baseline 250-memory output below is preserved for history.
+
 # Benchmark: v0.1.0 (Host Release Build)
 
 Command:
