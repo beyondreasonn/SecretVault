@@ -184,7 +184,7 @@ fun ConnectedClientsScreen(
                     Spacer(Modifier.height(12.dp))
                     PrimaryButton("Generate new token", modifier = Modifier.fillMaxWidth()) {
                         showCreate = true
-                        clearIssuedSecret()
+                        clearIssuedSecret(clearClipboard = copied)
                         error = null
                         newName = ""
                         selectedScopes = setOf("memory:read")
@@ -430,7 +430,7 @@ fun ConnectedClientsScreen(
                                 args.put("expires_at", System.currentTimeMillis() + expiryDays * 86_400_000L)
                             }
                             val res = repo.call("clients.create", args)
-                            clearIssuedSecret()
+                            clearIssuedSecret(clearClipboard = copied)
                             issuedToken = res.str("token")
                             issuedName = res.obj("client").str("name")
                             issuedReason = "New token"
@@ -490,7 +490,7 @@ fun ConnectedClientsScreen(
                 if (pending.kind == "revoke_all") {
                     runner.run({ busy = it }, { error = it }) {
                         repo.call("clients.revoke_all", JSONObject())
-                        clearIssuedSecret()
+                        clearIssuedSecret(clearClipboard = copied)
                         load()
                     }
                 } else {
@@ -499,15 +499,15 @@ fun ConnectedClientsScreen(
                         when (pending.kind) {
                             "revoke" -> {
                                 repo.call("clients.revoke", JSONObject().put("id", id))
-                                if (issuedToken != null) clearIssuedSecret()
+                                if (issuedToken != null) clearIssuedSecret(clearClipboard = copied)
                             }
                             "delete" -> {
                                 repo.call("clients.delete", JSONObject().put("id", id))
-                                if (issuedToken != null) clearIssuedSecret()
+                                if (issuedToken != null) clearIssuedSecret(clearClipboard = copied)
                             }
                             "rotate" -> {
                                 val res = repo.call("clients.rotate", JSONObject().put("id", id))
-                                clearIssuedSecret()
+                                clearIssuedSecret(clearClipboard = copied)
                                 issuedToken = res.str("token")
                                 issuedName = res.obj("client").str("name")
                                 issuedReason = "Rotated token"
