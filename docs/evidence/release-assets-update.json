@@ -1,0 +1,91 @@
+{
+  "scope": "polish pass: refreshed v0.1.0 release assets",
+  "release_id": 494104875,
+  "tag": "v0.1.0",
+  "repository": "beyondreasonn/SecretVault",
+  "updated_at_utc": "2026-12-23T07:55:59Z",
+  "status": "verified",
+  "uploads": [
+    {
+      "name": "SecretVault-0.1.0-arm64-release.apk",
+      "id": 926621994,
+      "size": 10139528,
+      "sha256": "53debf21b9263f49287811f3386e0c7e434001d41234d364cd4a042caaf21760",
+      "api_digest": "sha256:53debf21b9263f49287811f3386e0c7e434001d41234d364cd4a042caaf21760",
+      "http_status": 201
+    },
+    {
+      "name": "SecretVault-0.1.0-source.tar.gz",
+      "id": 926622152,
+      "size": 3995201,
+      "sha256": "0760738ae77a3d813a75944be9405a7d9e2a417ce9c2f7d44a831def406761da",
+      "api_digest": "sha256:0760738ae77a3d813a75944be9405a7d9e2a417ce9c2f7d44a831def406761da",
+      "http_status": 201
+    },
+    {
+      "name": "SHA256SUMS.txt",
+      "id": 926622433,
+      "size": 303,
+      "sha256": "42ecce3fe0b98520e5990861ac90567c6d1b0184a912b57db034f60d022f4d34",
+      "api_digest": "sha256:42ecce3fe0b98520e5990861ac90567c6d1b0184a912b57db034f60d022f4d34",
+      "http_status": 201
+    }
+  ],
+  "verified_via_get": {
+    "assets": [
+      {
+        "name": "SecretVault-0.1.0-arm64-release.apk",
+        "id": 926621994,
+        "size": 10139528,
+        "digest": "sha256:53debf21b9263f49287811f3386e0c7e434001d41234d364cd4a042caaf21760"
+      },
+      {
+        "name": "SecretVault-0.1.0-Research-Paper.pdf",
+        "id": 926181904,
+        "size": 83809,
+        "digest": "sha256:42c21a2c36db9e7e52b4a96a669ba08ef9881aaabce534e6139b6a50c46501c0"
+      },
+      {
+        "name": "SecretVault-0.1.0-source.tar.gz",
+        "id": 926622152,
+        "size": 3995201,
+        "digest": "sha256:0760738ae77a3d813a75944be9405a7d9e2a417ce9c2f7d44a831def406761da"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "id": 926622433,
+        "size": 303,
+        "digest": "sha256:42ecce3fe0b98520e5990861ac90567c6d1b0184a912b57db034f60d022f4d34"
+      }
+    ],
+    "release_body_has_polish_note": true
+  },
+  "checks": [
+    {
+      "name": "SecretVault-0.1.0-arm64-release.apk",
+      "present": true,
+      "size": 10139528,
+      "digest": "sha256:53debf21b9263f49287811f3386e0c7e434001d41234d364cd4a042caaf21760",
+      "expected_sha256": "53debf21b9263f49287811f3386e0c7e434001d41234d364cd4a042caaf21760",
+      "ok": true
+    },
+    {
+      "name": "SecretVault-0.1.0-source.tar.gz",
+      "present": true,
+      "size": 3995201,
+      "digest": "sha256:0760738ae77a3d813a75944be9405a7d9e2a417ce9c2f7d44a831def406761da",
+      "expected_sha256": "0760738ae77a3d813a75944be9405a7d9e2a417ce9c2f7d44a831def406761da",
+      "ok": true
+    },
+    {
+      "name": "SHA256SUMS.txt",
+      "present": true,
+      "size": 303,
+      "digest": "sha256:42ecce3fe0b98520e5990861ac90567c6d1b0184a912b57db034f60d022f4d34",
+      "expected_sha256": "42ecce3fe0b98520e5990861ac90567c6d1b0184a912b57db034f60d022f4d34",
+      "ok": true
+    }
+  ],
+  "note": "Release assets replaced and API-verified before this receipt was committed; APK and paper hashes are final. Because committing this receipt changes the tracked tree, the source archive and SHA256SUMS are rebuilt once more from the commit containing this receipt and re-uploaded; final hashes are in dist/SHA256SUMS.txt.",
+  "credentials": "GitHub PAT read at runtime from local session DB; not stored, printed, or written to git config"
+}
