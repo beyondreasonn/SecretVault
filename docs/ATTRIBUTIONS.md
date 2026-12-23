@@ -1,0 +1,58 @@
+# Third-Party Design References, Assets & Licenses
+
+SecretVault's Android presentation layer was designed by adapting principles — not by copying runtime code — from the open-source references below. No upstream React, Tailwind, JavaScript or CSS bundle is packaged into the APK. All Rust and Kotlin application code in this repository is original project code under the repository's Apache-2.0 license unless noted.
+
+## Design-system references reviewed
+
+| Upstream project | Reference commit | License | What informed SecretVault | What was not used |
+|---|---|---|---|---|
+| **Magic UI** (`magicui`) | `28abf27` | MIT | Compact bordered cards, restrained metadata pills, stat tiles and dense-but-readable grouping. Adapted into `GlassCard`, `Pill` and `StatTile` in `android/app/src/main/java/com/secretvault/app/ui/Components.kt`. | Glow, gradient, shimmer-heavy effects and React/Tailwind components. |
+| **Motion** (`motiondivision/motion`) | `95c12c6` | MIT | Interaction principles: spring press feedback, short intentional transitions, no looping decoration, and respect for reduced motion. Translated into Compose in `ui/Motion.kt` (`Modifier.svPressScale`, `LocalReducedMotion`, `SvMotion`) and the Reduce motion setting/system animator-scale check in `ui/Theme.kt`. | Motion's JavaScript runtime and code. |
+| **shadcn/ui** | `b37b8de` | MIT | Component composition conventions, explicit loading/empty/error states, compact control shapes and token naming. Adapted into `SvSpacing`, `SvRadius`, `SvDesign` in `ui/Theme.kt`, `SvShapes`, and state components in `ui/Components.kt`. | React components, Radix packages and CSS/Tailwind assets. |
+| **UI/UX Pro Max** | `8b5fb8c` | MIT | Local design guidance used to review the deep-black + violet direction, contrast hierarchy, 48 dp touch targets, spacing consistency, icon-only navigation and motion restraint. Results are recorded in `docs/DESIGN_SYSTEM.md`. | Its scripts, datasets or search tooling in the app. |
+
+The reference directories and license snapshots used during design review were removed from the maintained repository to keep it production-focused. The license names and upstream project attributions are preserved here.
+
+## Runtime/open-source dependencies
+
+SecretVault intentionally keeps its dependency surface small. Dependency advisories were checked against the resolved versions on 2026-12-23; owners should re-run a vulnerability scan before every release.
+
+### Android (Gradle)
+
+| Component | Version/basis | License | Role / packaging impact |
+|---|---|---|---|
+| AndroidX Core KTX | `1.16.0` | Apache-2.0 | Android platform helpers; compiled into APK |
+| AndroidX Activity Compose | `1.10.1` | Apache-2.0 | Compose activity and result contracts; compiled into APK |
+| AndroidX Lifecycle runtime/compose | `2.9.1` | Apache-2.0 | Lifecycle-aware state; compiled into APK |
+| AndroidX Navigation Compose | `2.9.0` | Apache-2.0 | In-process 17-screen navigation graph; compiled into APK |
+| Jetpack Compose BOM / UI / Graphics / Material 3 / Material Icons Core | BOM `2025.06.01` | Apache-2.0 | UI toolkit, Material components and vector icons; largest APK size contributor |
+| Kotlin Coroutines Android | `1.10.2` | Apache-2.0 | Main-safe background work for JNI/IO calls; compiled into APK |
+| Kotlin standard library / Compose compiler plugin | Kotlin 2.x toolchain | Apache-2.0 | Language/runtime; compiled into APK |
+
+Removed during the overhaul because they were unused: `lifecycle-viewmodel-compose`, `ui-tooling-preview`, `datastore-preferences` and `documentfile`. Release builds use R8 minification and resource shrinking (`android/app/proguard-rules.pro`) without adding runtime libraries.
+
+### Rust (Cargo workspace)
+
+The workspace resolves dependencies through `rust/Cargo.lock`. Key direct dependencies:
+
+| Crate | Version family | License | Role |
+|---|---|---|---|
+| `rusqlite` + bundled `libsqlite3-sys` | `0.41.x` / `0.39.1` | MIT (rusqlite); SQLite is public domain | Encrypted local SQLite storage; bundled native SQLite 3.54.1 |
+| `chacha20poly1305`, `aead`, `argon2`, `hkdf`, `hmac`, `sha2`, `zeroize` | resolved in `Cargo.lock` | MIT / Apache-2.0 | Field encryption, backup KDF/sealing, blind indexes, key hygiene |
+| `serde`, `serde_json` | `1.0` | MIT / Apache-2.0 | JSON API/JNI envelopes and MCP JSON-RPC |
+| `zip` / `flate2` | resolved in `Cargo.lock` | MIT / MIT OR Apache-2.0 | Strict Starter Vault ZIP inspection/import |
+| `getrandom`, `base64`, `hex`, `uuid`, `jni` | resolved in `Cargo.lock` | MIT / Apache-2.0 | Randomness, encodings, IDs and JNI boundary |
+
+Android ships `libsecretvault_jni.so` (release profile with size optimization, LTO, one codegen unit, panic abort and stripping). The release APK is minified and resource-shrunk. Desktop/host-only crates and test code are not packaged in the APK.
+
+## Assets
+
+- **Launcher/notification icons:** original SecretVault vector resources or Android Material icon resources covered by the AndroidX Apache-2.0 license.
+- **Starter Vault:** generated deterministically by `scripts/build-starter-vault.py`; all people, organizations, projects and examples are fictional and authored for this project.
+- **No external images, fonts, sound packs, analytics SDKs or web assets** are bundled.
+
+## License texts
+
+- Project license: [`LICENSE`](../LICENSE) (Apache License 2.0).
+- MIT reference licenses (Magic UI, Motion, shadcn/ui, UI/UX Pro Max) permit use, modification and redistribution provided their copyright/license notices are retained; no upstream source code from these projects is included in SecretVault, and their attribution is recorded in this document.
+- Full dependency license texts are available in the upstream crates and Maven artifacts resolved by `Cargo.lock` and Gradle. Review them again before redistributing modified builds.

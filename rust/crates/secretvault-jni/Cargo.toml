@@ -1,0 +1,15 @@
+[package]
+name = "secretvault-jni"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Android JNI facade for secretvault-core"
+
+[lib]
+name = "secretvault_jni"
+crate-type = ["cdylib"]
+
+[dependencies]
+secretvault-core = { path = "../secretvault-core" }
+serde_json.workspace = true
+jni.workspace = true

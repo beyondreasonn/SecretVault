@@ -1,0 +1,307 @@
+# AI Agent Setup (MCP) — Beginner Guide
+
+SecretVault runs a private **Model Context Protocol (MCP)** server on your Android phone. An AI client can use it to search, capture and manage your encrypted notes without any cloud service or public internet listener.
+
+This guide explains exactly which apps can connect, which cannot, and how to set up each supported path safely.
+
+> **Last checked against official vendor documentation: 2026-12-23.** AI products change quickly. If a menu or config key differs, check the linked official documentation and the client's current MCP/HTTP transport support. No vendor affiliation is implied.
+
+---
+
+## 1. The one-minute truth table
+
+| Client / surface | Can it connect directly to SecretVault on your phone? | How / limits |
+|---|---|---|
+| **Claude Code** (CLI / IDE) on the same Android phone via a local terminal environment | **Yes, if it can run there** | Streamable HTTP + `Authorization: Bearer`; use `http://127.0.0.1:<port>/mcp` |
+| **Claude Code** (CLI / IDE) on a laptop/desktop | **Yes, with private-LAN mode** | Enable **Allow same-Wi-Fi LAN access**, then use `http://<phone-private-IP>:<port>/mcp` on trusted Wi-Fi; plain HTTP, keep the token secret |
+| **OpenAI Codex CLI** on the same phone via a terminal environment, or **ChatGPT desktop app / Codex CLI / IDE extension** on a computer | **Yes, with the right host + LAN mode** | These clients share Codex host MCP configuration (`~/.codex/config.toml` or `.codex/config.toml`); Streamable HTTP + bearer token. A computer reaches the phone only with LAN mode on. **ChatGPT desktop is not an Android app.** |
+| **Other on-device terminal MCP clients** | **Yes, if your terminal can run the client and reach loopback** | `http://127.0.0.1:<port>/mcp` on the phone itself |
+| **Other desktop MCP clients** with documented Streamable HTTP + static header support | **Yes, with private-LAN mode** | Add URL + `Authorization: Bearer` header; verify exact field names in that client's official docs |
+| **Claude Desktop cloud/custom connectors** | **No, not directly** | Anthropic's cloud connects to the remote server from Anthropic infrastructure across Claude web, Claude Desktop, Cowork and mobile apps. Requires public HTTPS on port 443 (or an Enterprise MCP tunnel). It cannot reach your phone's loopback or private LAN |
+| **Claude Desktop local MCP configuration** (`claude_desktop_config.json` / desktop extensions) | **Not a documented direct path for SecretVault** | Anthropic documents this as a separate local mechanism on the computer and documents desktop extensions for local MCP server packages. The official pages checked here do not document adding a custom-header Streamable HTTP server like SecretVault's; do not assume it works. Use Claude Code, Codex CLI or another documented HTTP client instead |
+| **Claude web / Claude mobile / Cowork cloud sessions** | **No, not directly** | Same cloud-brokered connector rule: public HTTPS port 443, not `127.0.0.1` on your phone |
+| **ChatGPT web (`chatgpt.com`) / ChatGPT mobile** | **No, not directly** | ChatGPT web/mobile use remote MCP through plugins/connected apps; the vendor's service connects to a remote server, not your phone's localhost. Availability varies by app, plan, region, workspace, role, model and interface |
+| **OpenAI API MCP tool** | **No direct phone-local path** | Requires a remote server URL reachable by OpenAI, or OpenAI's separate Secure MCP Tunnel product. Not needed for local Codex/desktop use and not provided by SecretVault |
+| **Public tunnel / port-forwarding workaround** | **Unsupported and unsafe** | SecretVault has no cloud gateway, OAuth server, TLS or public HTTPS endpoint. Do not expose your vault to the internet to make cloud apps work |
+
+### Why ChatGPT/Claude web and mobile cannot connect to your phone
+
+There are two different MCP connection models:
+
+1. **Local MCP client** — the AI client software runs on the same device or private network as the server and opens an HTTP connection to `127.0.0.1` or a private LAN IP. Claude Code, Codex CLI and similar developer clients work this way.
+2. **Remote / cloud-brokered MCP connector** — you paste a URL into a web or mobile app, and the vendor's **cloud servers** connect to that URL from outside your phone. Anthropic states that custom connectors connect from Anthropic's cloud infrastructure across *all* Claude clients (including Claude web, Claude Desktop, Cowork and mobile) and that the server must be reachable over public HTTPS on port 443 unless using an Enterprise MCP tunnel. OpenAI's ChatGPT web/mobile plugins and API MCP tools likewise use remote servers/connectors; the API also offers the separate Secure MCP Tunnel product.
+
+A phone-local server at `http://127.0.0.1:8765/mcp` is reachable only from inside the phone. A cloud server cannot route to that loopback address, and Android apps generally cannot reach another app's loopback port unless the client runs in the same device network context. SecretVault deliberately does **not** provide a public bridge, tunnel, port-forwarding helper or cloud gateway.
+
+**Therefore:**
+
+- **Pure phone-only use requires a client that can run on the phone itself** (for example a terminal/Linux environment capable of running Claude Code, Codex CLI or another Streamable HTTP MCP client). This is not the same as installing the ChatGPT or Claude Android consumer apps; those are cloud clients and cannot attach to SecretVault's loopback HTTP port.
+- **For ChatGPT desktop / Codex CLI / Claude Code on a computer**, join the same trusted private Wi-Fi, enable SecretVault's explicit **LAN mode**, and use the phone's private IP URL. Plain HTTP is used because this is a local-network feature; do not use it on untrusted Wi-Fi.
+- **Do not** use ngrok, Cloudflare Tunnel, router port-forwarding or a public reverse proxy for SecretVault. That is unsupported and unsafe.
+- **ChatGPT mobile and Claude mobile cannot connect directly to SecretVault's HTTP port**, and there is no official on-device workaround in this build.
+
+### Plan / subscription and workspace notes (as documented)
+
+- **Anthropic custom connectors (remote MCP):** official docs list availability on Claude, Cowork and Claude Desktop for Free, Pro, Max, Ultra, Team and Enterprise plans; Free users are limited to one custom connector; Team/Enterprise connector management requires owner roles. These are still cloud-brokered remote connectors, so this does not create a direct phone-local path.
+- **Claude Code / Codex CLI / ChatGPT desktop:** availability and usage limits follow each vendor's app/plan/account terms. The MCP configuration and Streamable HTTP support described below are documented client capabilities; this guide does not claim a particular free/paid tier is sufficient for all usage. Check the vendor's current plan and client documentation.
+- **ChatGPT web/mobile connected apps/plugins:** OpenAI's Help Center states that app availability depends on the app, ChatGPT plan, region, workspace, role, model and ChatGPT interface. Being able to install an app/plugin does not let it reach your phone's localhost.
+- **OpenAI API MCP/Secure MCP Tunnel:** this is a separate developer/API product with its own account and billing; it does not make a phone-local SecretVault endpoint reachable without hosting/tunneling infrastructure, which SecretVault does not provide.
+
+---
+
+## 2. Start the server in SecretVault
+
+1. Unlock SecretVault.
+2. Open **Home → AI connections**.
+3. Keep the default port `8765` unless you need another (1024–65535).
+4. Leave **Allow same-Wi-Fi LAN access** **off** if the AI client runs on this same phone. Turn it on only when a trusted computer on your private Wi-Fi needs to connect; turn it off again when finished.
+5. Tap **Start service**. On Android 13+ allow notifications so the required foreground notification is visible; it includes **Stop service** and **Open SecretVault** actions.
+6. Confirm the card says **MCP service running** and shows the endpoint.
+
+The server runs in an Android foreground service with its own Rust handle. Locking or leaving the app UI does **not** stop it; stopping the service or force-stopping the app does. Android/OEM battery management can still stop it; see section 9.
+
+### Create a token
+
+1. On **AI connections**, tap **Connected clients**.
+2. Tap **New MCP client**.
+3. Give it a clear client name (e.g. `Laptop Claude Code`).
+4. Pick only the scopes it needs:
+   - `memory:read` — search/read unlocked normal memories and project context; required for MCP resources and prompts too.
+   - `memory:write` — capture memories and update unlocked memories.
+   - `memory:delete` — soft-delete unlocked memories only with explicit `confirm=true`.
+   - `memory:read:sensitive` — also read and manage sensitive memories (never locked ones).
+5. Tap **Create token** and copy it immediately. It is shown **once**; only a SHA-256 hash is stored.
+
+Use a separate token for each client so you can revoke one without disrupting others.
+
+### Test before configuring the client
+
+1. On **AI connections**, open **Test connection**.
+2. Enter the port (default `8765`) and, optionally, paste the token you just created.
+3. Tap **Test now**. SecretVault's Rust core performs a loopback probe:
+   - `/health` must return HTTP 200.
+   - If a token was entered, an MCP `initialize` request must return HTTP 200 with a JSON-RPC result.
+4. A green result confirms the listener and token work. Tokens containing control characters are rejected as invalid input.
+
+---
+
+## 3. Claude Code setup (same phone via terminal, or computer on private LAN)
+
+Claude Code officially supports Streamable HTTP MCP servers with static headers. From the official docs:
+
+```bash
+claude mcp add --transport http <name> <url> --header "Authorization: Bearer <token>"
+```
+
+If Claude Code runs **on the same Android phone** in a terminal environment that can reach loopback (only when such an environment is available to you):
+
+```bash
+claude mcp add --transport http secretvault http://127.0.0.1:8765/mcp \
+  --header "Authorization: Bearer sv_YOUR_TOKEN"
+```
+
+For Claude Code running on a **laptop/desktop**, first enable **Allow same-Wi-Fi LAN access** in SecretVault, restart the service, and use the phone's private Wi-Fi IP address:
+
+```bash
+claude mcp add --transport http secretvault http://192.168.1.50:8765/mcp \
+  --header "Authorization: Bearer sv_YOUR_TOKEN"
+```
+
+> **Important:** `127.0.0.1` means "this device". On a laptop, it points to the laptop itself, not your phone. Use the phone's exact private LAN IP in LAN mode, and keep the client on the same private Wi-Fi network.
+
+Verify with:
+
+```bash
+claude mcp list
+claude mcp get secretvault
+```
+
+Or create a project or user `.mcp.json` entry. The `type` field is required when `url` is present; Claude Code accepts `http` and `streamable-http` as aliases:
+
+```json
+{
+  "mcpServers": {
+    "secretvault": {
+      "type": "http",
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": {
+        "Authorization": "Bearer sv_YOUR_TOKEN"
+      }
+    }
+  }
+}
+```
+
+Official reference: <https://code.claude.com/docs/en/mcp>.
+
+---
+
+## 4. OpenAI Codex CLI / ChatGPT desktop app setup (computer on private LAN)
+
+OpenAI's Codex MCP docs state that the **ChatGPT desktop app, Codex CLI and IDE extension share MCP configuration** for the same Codex host, and support Streamable HTTP servers with bearer token authentication. Configure MCP entries in `~/.codex/config.toml` (or a trusted project's `.codex/config.toml`):
+
+```toml
+[mcp_servers.secretvault]
+url = "http://<PHONE_PRIVATE_IP>:8765/mcp"
+bearer_token_env_var = "SECRETVAULT_MCP_TOKEN"
+```
+
+`bearer_token_env_var` is the documented way to pass a bearer token via an environment variable instead of writing it into `config.toml`. Launch the client from a shell that sets it:
+
+```bash
+export SECRETVAULT_MCP_TOKEN="sv_YOUR_TOKEN"
+```
+
+Alternatively, the docs list `http_headers` for static headers if your client version does not use the environment-variable option:
+
+```toml
+[mcp_servers.secretvault]
+url = "http://<PHONE_PRIVATE_IP>:8765/mcp"
+http_headers = { Authorization = "Bearer sv_YOUR_TOKEN" }
+```
+
+Notes:
+
+- **ChatGPT desktop is not an Android app.** It runs on a computer and can reach SecretVault only over private Wi-Fi with LAN mode enabled on the phone. If both the client and SecretVault are somehow on the same computer (not this app's architecture), loopback would work, but SecretVault is Android-only.
+- OpenAI's docs show the basic CLI `codex mcp add` examples for stdio servers and separate HTTP/OAuth options; editing `config.toml` as above is the clearest documented configuration for a static bearer-token Streamable HTTP server. Use `codex mcp list` / `/mcp` to check status.
+- Do not use ChatGPT web plugins/workarounds: ChatGPT web uses remote MCP plugins via cloud-hosted servers, not a phone-local HTTP endpoint.
+- The OpenAI API MCP tool expects a remote public server URL or the separate OpenAI Secure MCP Tunnel product. Neither is needed for this local Codex/desktop path, and SecretVault does not provide a public tunnel.
+
+Official references:
+- <https://developers.openai.com/codex/mcp/> (shared config, Streamable HTTP, bearer auth, `bearer_token_env_var`, `http_headers`)
+- <https://help.openai.com/en/articles/11487775-connectors-in-chatgpt> (connected apps/plugins availability)
+- <https://platform.openai.com/docs/guides/tools-connectors-mcp> (API MCP remote server / Secure MCP Tunnel context)
+
+---
+
+## 5. Claude Desktop and other desktop MCP clients
+
+### Claude Desktop
+
+Anthropic's docs distinguish two mechanisms:
+
+1. **Custom cloud connectors** are brokered through Anthropic's cloud and require a public HTTPS server on port 443 (or Enterprise MCP tunnel). They cannot connect to SecretVault on your phone.
+2. **Local MCP servers / desktop extensions on Claude Desktop** are separate from cloud connectors and run on the local computer; they are not available in claude.ai or cloud Cowork sessions. The official local-MCP page checked here documents desktop extensions and local server packages. It does **not** document configuring a custom-header Streamable HTTP server like SecretVault's, so SecretVault does not claim a direct Claude Desktop configuration path. Use a client with documented HTTP transport (Claude Code, Codex CLI) or another client below.
+
+References:
+- Remote custom connectors (cloud bridge, HTTPS 443): <https://support.claude.com/en/articles/11175166-about-custom-connectors-using-remote-mcp>
+- Local MCP servers on Claude Desktop (desktop extensions/local mechanism): <https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop>
+
+### Other desktop clients / generic Streamable HTTP setup
+
+Clients such as Cursor, Zed, Continue, Gemini CLI or other MCP-capable tools may support Streamable HTTP with custom headers. SecretVault cannot verify every client or version; check the client's current official docs for the exact field names. The pieces every compatible local HTTP client needs are:
+
+- **URL:** `http://<PHONE_PRIVATE_IP>:<port>/mcp` when the client is on a computer (LAN mode on in SecretVault), or `http://127.0.0.1:<port>/mcp` only if the client is truly on the same phone.
+- **Header:** `Authorization: Bearer <token>`
+- **Transport:** Streamable HTTP `POST` JSON-RPC to `/mcp`. SecretVault does not offer an SSE stream (`GET /mcp` returns 405), OAuth, stdio or stdio-to-HTTP bridging.
+- **Content-Type:** `application/json` on POST; also send `Content-Length` (SDK/HTTP client does this automatically).
+
+Example JSON shape (field names vary by client; Claude Code uses this shape, and other clients may differ):
+
+```json
+{
+  "mcpServers": {
+    "secretvault": {
+      "type": "http",
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": {
+        "Authorization": "Bearer sv_YOUR_TOKEN"
+      }
+    }
+  }
+}
+```
+
+For a Gemini CLI example, its official docs list `httpUrl` and `headers` under `mcpServers`; check its current docs before copying:
+
+```json
+{
+  "mcpServers": {
+    "secretvault": {
+      "httpUrl": "http://<PHONE_PRIVATE_IP>:8765/mcp",
+      "headers": {
+        "Authorization": "Bearer sv_YOUR_TOKEN"
+      }
+    }
+  }
+}
+```
+
+Do not guess a config format a client does not document.
+
+---
+
+## 6. What the AI can do with its scopes
+
+SecretVault exposes MCP tools, resources and prompts over the same Rust handler. The exact tool list is available in `tools/list`; common tools include:
+
+- `search_memories`, `get_memory`, `get_project_context`, `list_recent_memories`
+- `capture_memory`, `update_memory`, `delete_memory` (requires explicit `confirm=true`)
+- `get_memory_sources`, `find_relationships`, `summarize_related_memories`
+
+Rules enforced in Rust:
+
+- **Locked memories** are never readable, searchable, editable, deletable, mergeable, restorable, or leaked through relationships, tags, summaries, resources, prompts or project context — regardless of token scopes.
+- **Sensitive memories** require `memory:read:sensitive` to read, update or delete. A client without that scope cannot modify or downgrade them.
+- **AI-created memories** default to `needs_review`; AI cannot create locked memories.
+- Unknown/extra arguments are rejected by strict schemas.
+- Audit entries record actor/action/resource but never memory contents or query text.
+- MCP `resources/templates/list` and `prompts/list` require `memory:read`.
+
+Rust enforces all authorization; Kotlin/Compose only displays state and calls JNI.
+
+---
+
+## 7. Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| Service stops immediately or says stopped | Unlock SecretVault once so the Keystore-wrapped key exists; check the port is free; check `last_error` on **AI connections**. |
+| `Test connection` cannot reach the listener | Tap **Start service**, confirm **LIVE**, and verify the test port matches the endpoint. |
+| Client gets `401` / invalid token | Copy the token again or create a fresh one. Tokens are shown once; a revoked token fails immediately. Check the `Authorization: Bearer ...` header exactly (the scheme is case-insensitive; the token is not). |
+| Client gets `403` invalid host/origin | Use `127.0.0.1`/`localhost`/`::1` for loopback, or the phone's exact private Wi-Fi IP with LAN mode on and the same port. Client `Origin` headers, if sent, must be exactly `http://<host-or-ip>:<port>` on that listen port. |
+| Client gets `411` / `415` / `406` | Client must send `Content-Type: application/json` and `Content-Length` via Streamable HTTP POST; `Accept`, if present, must allow `application/json` (or `*/*`). GET/SSE-only clients will not work. |
+| Client gets `429` | Rate limit: 60 failed auth attempts per minute per peer (with `Retry-After`), or 120 requests per client token per minute. Wait and retry; fix retry loops. |
+| Works in Test connection but not from laptop | The service binds `127.0.0.1` unless LAN mode is enabled. Turn on LAN mode, restart the service, confirm both devices are on the same private Wi-Fi, and use `http://<phone-private-IP>:<port>/mcp`. |
+| Works, then disconnects later | Android battery optimization/OEM policy may stop the foreground service. Open SecretVault, restart the service, and allow background operation for SecretVault if you accept the tradeoff. |
+| ChatGPT / Claude web or mobile won't connect | Expected: they cannot reach your phone's local server. See section 1. Do not expose the server publicly. |
+| Claude Desktop won't accept the URL | Expected for the documented cloud connector/local extension paths. Use Claude Code, Codex CLI or another documented Streamable HTTP client. |
+
+More protocol details are in [MCP_SETUP.md](MCP_SETUP.md).
+
+---
+
+## 8. Security rules (read this)
+
+- **Never expose the port to the public internet** — no router port forwarding, no public tunnels, no reverse proxy. The server is plain HTTP (no TLS) and designed for loopback or trusted private Wi-Fi only.
+- **Tokens are passwords.** Create one per client, grant the minimum scopes, and revoke tokens you no longer use on **Connected clients**.
+- **Sensitive scope is powerful.** `memory:read:sensitive` lets a client read, update and delete sensitive memories (not locked ones). Use it only when necessary.
+- **LAN mode is a risk tradeoff.** Any device on the same private network that knows a valid token can connect. Use it only on trusted Wi-Fi and turn it off when done.
+- **Review AI tool approvals.** A connected AI can write/delete within its scopes; prompt injection from other content remains possible. Avoid granting `memory:delete` unless needed.
+- **Check the audit log** in SecretVault if you want to see which client performed actions. Audit entries never store note contents or query text.
+- **No cloud requirement.** SecretVault contains no telemetry, no pricing/subscription API, no remote sync and no public MCP endpoint.
+
+---
+
+## 9. Background service limits
+
+SecretVault uses an Android foreground service with a persistent notification and optional explicit boot recovery (**Resume after restart**). Android can still stop the process under low memory, force-stop, or aggressive OEM battery management. No 24/7 uptime guarantee is made. If a client disconnects, open SecretVault and check **AI connections**.
+
+---
+
+## 10. Official sources checked (2026-12-23)
+
+- OpenAI Help Center — Connected apps / plugins in ChatGPT (availability varies by app/plan/region/workspace/role/model/interface; web uses remote connectors): <https://help.openai.com/en/articles/11487775-connectors-in-chatgpt>
+- OpenAI Codex docs — Model Context Protocol (ChatGPT desktop / Codex CLI / IDE share Codex host config; Streamable HTTP + Bearer auth; `~/.codex/config.toml`, `bearer_token_env_var`, `http_headers`; local Codex clients): <https://developers.openai.com/codex/mcp/>
+- OpenAI API docs — MCP servers and Secure MCP Tunnel (remote server URL/tunnel context): <https://platform.openai.com/docs/guides/tools-connectors-mcp>
+- Anthropic Help Center — Custom connectors using remote MCP (cloud-brokered across Claude web/desktop/Cowork/mobile; public HTTPS port 443 or Enterprise MCP tunnel; plan availability incl. Free limit of one custom connector): <https://support.claude.com/en/articles/11175166-about-custom-connectors-using-remote-mcp>
+- Anthropic Help Center — Local MCP servers on Claude Desktop (desktop extensions/local mechanism): <https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop>
+- Claude Code docs — Connect Claude Code to tools via MCP (Streamable HTTP transport, `claude mcp add --transport http`, `--header`, `.mcp.json` `type: "http"` / `"streamable-http"`): <https://code.claude.com/docs/en/mcp>
+- Gemini CLI docs — MCP servers (`httpUrl`, `headers`): <https://geminicli.com/docs/tools/mcp-server/>
+- Model Context Protocol specification: <https://modelcontextprotocol.io/>
+
+### Limits of this verification
+
+- The repository maintainers are not affiliated with OpenAI, Anthropic, Google or other MCP client vendors.
+- Vendor plans, menus and client features can change; links above are the source of truth.
+- No physical Android device/emulator was available in this environment, so the in-app buttons, foreground notification actions and real-client connections were compiled and Rust-tested but not exercised on-device here. The Rust HTTP/MCP protocol, scope enforcement, Host/Origin/port checks, header rules, rate limits and probe were tested with automated tests.
