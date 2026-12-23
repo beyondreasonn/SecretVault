@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SecretVault: A Local-First Encrypted Memory Vault with Scoped MCP Access</title>
+<style>
+@page { size: A4; margin: 18mm 17mm 20mm 17mm; @bottom-center { content: counter(page); font-size: 9pt; color: #666; } }
+@page :first { @bottom-center { content: normal; } }
+* { box-sizing: border-box; }
+body { font-family: "DejaVu Serif", Georgia, serif; font-size: 9.8pt; line-height: 1.42; color: #16131f; margin: 0; }
+h1 { font-family: "DejaVu Sans", Helvetica, sans-serif; font-size: 20pt; line-height: 1.18; margin: 0 0 5mm; color: #2b1458; }
+h2 { font-family: "DejaVu Sans", Helvetica, sans-serif; font-size: 12.5pt; margin: 6mm 0 2mm; color: #3b1d70; border-bottom: 1px solid #d9cff0; padding-bottom: 1mm; }
+h3 { font-family: "DejaVu Sans", Helvetica, sans-serif; font-size: 10.3pt; margin: 4mm 0 1.5mm; color: #24133f; }
+p { margin: 0 0 2.2mm; text-align: justify; }
+.titleblock { border-top: 5px solid #6d28d9; padding-top: 6mm; margin-bottom: 9mm; }
+.subtitle { font-family: "DejaVu Sans", Helvetica, sans-serif; color: #5b5470; font-size: 11pt; margin: 0 0 4mm; }
+.meta { font-family: "DejaVu Sans", Helvetica, sans-serif; font-size: 9pt; color: #5b5470; }
+.abstract { background: #f5f1fd; border-left: 4px solid #7c3aed; padding: 4mm 5mm; margin: 0 0 5mm; font-size: 9.4pt; }
+.abstract p { margin-bottom: 1.6mm; }
+.two { column-count: 2; column-gap: 7mm; }
+.two h2, .two h3 { column-span: none; }
+code, pre { font-family: "DejaVu Sans Mono", monospace; font-size: 8.2pt; }
+pre { background: #f4f2f8; border: 1px solid #ddd5ec; border-radius: 2mm; padding: 3mm; white-space: pre-wrap; line-height: 1.32; }
+table { border-collapse: collapse; width: 100%; margin: 2.5mm 0 4mm; font-family: "DejaVu Sans", Helvetica, sans-serif; font-size: 8.5pt; }
+th { background: #ede7fa; text-align: left; padding: 1.6mm 2mm; border-bottom: 1.5px solid #8b5cf6; }
+td { padding: 1.5mm 2mm; border-bottom: 0.5px solid #ddd5ec; vertical-align: top; }
+tr:nth-child(even) td { background: #faf8fe; }
+.small { font-size: 8.6pt; color: #4d4760; }
+.callout { background: #fff8e8; border: 1px solid #f0d48a; border-radius: 2mm; padding: 3mm 4mm; margin: 3mm 0; font-size: 9pt; }
+.figure { margin: 3mm 0 4mm; }
+.bar-row { display: flex; align-items: center; font-family: "DejaVu Sans", Helvetica, sans-serif; font-size: 8.5pt; margin: 1.3mm 0; }
+.bar-label { width: 32mm; }
+.bar-track { flex: 1; background: #eee9f8; height: 4.2mm; border-radius: 1mm; overflow: hidden; }
+.bar-fill { height: 100%; background: #7c3aed; }
+.bar-fill.alt { background: #a78bfa; }
+.bar-val { width: 24mm; text-align: right; }
+.caption { font-family: "DejaVu Sans", Helvetica, sans-serif; font-size: 8.2pt; color: #5b5470; margin-top: 1.2mm; }
+.refs { font-size: 8.4pt; line-height: 1.35; }
+.refs li { margin-bottom: 1.8mm; }
+ul, ol { margin: 0 0 2.5mm; padding-left: 5mm; }
+li { margin-bottom: 0.9mm; }
+.pagebreak { break-before: page; }
+.nobreak { break-inside: avoid; }
+</style>
+</head>
+<body>
+
+<div class="titleblock">
+<h1>SecretVault: A Local-First Encrypted Memory Vault with Scoped Model Context Protocol Access</h1>
+<p class="subtitle">Engineering design, threat model, and host-side evaluation of an Android personal AI memory system</p>
+<p class="meta">SecretVault Contributors &nbsp;·&nbsp; v0.1.0 &nbsp;·&nbsp; Private engineering report, December 2026<br>
+Repository: github.com/beyondreasonn/SecretVault (private) &nbsp;·&nbsp; Package: com.secretvault.app</p>
+</div>
+
+<div class="abstract">
+<p><strong>Abstract.</strong> Personal knowledge captured on a phone is increasingly consumed by external AI assistants, creating a tension between recall and confidentiality. We present SecretVault, a local-first Android “second brain” with a Rust core, encrypted SQLite storage, deterministic offline retrieval, and an exclusive Model Context Protocol (MCP) integration boundary. Every substantive operation—field encryption, blind indexing, retrieval, knowledge-graph assembly, processing, MCP tool execution, sync and backup—is implemented in Rust; Kotlin/Jetpack Compose provides a thin interface over a single JSON dispatch facade. A 256-bit vault key is split with HKDF into encryption, blind-index and deduplication subkeys, and is wrapped by an AndroidKeyStore AES-GCM key on device. MCP exposes 11 tools, resources and prompts with per-tool scopes; locked memories are denied to AI clients at every entry point and dropped at sync ingress. An optional Cloudflare Worker gateway implements OAuth 2.1 authorization code + PKCE, dynamic client registration, short-lived access tokens, rotating refresh tokens with reuse detection, and D1/R2 sync under AES-256-GCM server-side application encryption—explicitly not end-to-end encryption. We report 25 passing Rust tests, 63 Worker assertions, a reproducible arm64 Android release build, and host-side latency measurements (hybrid retrieval mean 11.19 ms, p95 11.53 ms over 250 memories). We also describe what remains unverified: no real-device Android runtime test, no live Cloudflare deployment, and deterministic hashed n-gram “semantic” retrieval rather than neural embeddings.</p>
+</div>
+
+<h2>1. Introduction</h2>
+<p>A personal AI memory layer must answer a deceptively simple question: how can an assistant recall a user’s decisions, documents and project context without turning the user’s life into training data or a plaintext database? Cloud memory products typically centralize plaintext or server-decryptable content, while purely on-device assistants cannot leverage the growing ecosystem of MCP-capable clients. SecretVault explores a middle path: keep the vault local and encrypted, make external AI access go exclusively through a narrow, auditable MCP boundary, and make any cloud sync an explicit opt-in with clearly disclosed encryption semantics.</p>
+<p>The project began under the working name <em>Mnema</em>; all code, artifacts and this paper use the product name <strong>SecretVault</strong>, with the earlier name retained only as provenance. The v0.1.0 engineering preview targets Android (arm64-v8a) with a Rust workspace that also powers a CLI and a local MCP server. Contributions:</p>
+<ul>
+<li><strong>Rust-first architecture:</strong> storage, cryptography, blind-token and hashed n-gram retrieval, deterministic processing, graph/context assembly, MCP tool implementations, sync, backups, validation and loopback HTTP all live in Rust. Android Kotlin is limited to UI and JNI plumbing.</li>
+<li><strong>Defense-in-depth AI boundary:</strong> locked memories can never be read, created, updated or deleted by AI clients; sensitive memories require an explicit scope; AI-created memories default to <code>needs_review</code>; audit entries omit content.</li>
+<li><strong>Honest cloud design:</strong> an implemented and locally tested Cloudflare Worker gateway using OAuth 2.1 (PKCE S256, DCR, short-lived tokens, refresh rotation with reuse-triggered family revocation), scoped remote MCP, D1 metadata + R2 AES-256-GCM ciphertext, quotas and account deletion. We state plainly that gateway-side encryption is not E2EE.</li>
+<li><strong>Reproducible artifacts and honest evaluation:</strong> real test counts, benchmark data, APK inspection, and an explicit list of unverified runtime aspects.</li>
+</ul>
+
+<h2>2. Related Work and Design Influences</h2>
+<p><strong>Local-first and personal knowledge tools.</strong> Note-taking systems such as Obsidian and Logseq demonstrate local Markdown ownership, but generally store plaintext and rely on plugins for AI access. SecretVault instead treats the database and attachments as ciphertext at rest and makes AI access a first-class protocol boundary rather than plugin code with filesystem access.</p>
+<p><strong>MCP.</strong> The Model Context Protocol standardizes tool/resource/prompt discovery and invocation over JSON-RPC, including a Streamable HTTP transport [4]. SecretVault implements the server side of that transport (single/batch POST, notifications with 202, protocol version negotiation) locally and remotely, while deliberately omitting standalone SSE streams and session management in v0.1.0.</p>
+<p><strong>OAuth 2.1 and PKCE.</strong> Delegated access from MCP clients follows OAuth 2.1 [5], which mandates PKCE [6] and discourages implicit and password grants, with dynamic client registration [7], token revocation [8] and protected-resource metadata [9]. Public native/desktop MCP clients cannot keep secrets; our gateway therefore registers public clients (<code>token_endpoint_auth_method: none</code>), requires S256 PKCE, restricts redirect URIs to HTTPS or loopback HTTP without fragments, and rotates refresh tokens with reuse detection.</p>
+<p><strong>Applied cryptography.</strong> Field encryption uses XChaCha20-Poly1305 [1] with 24-byte random nonces and domain-separated HKDF-SHA256 subkeys [2]. Local encrypted backups use Argon2id [3]. The remote gateway uses AES-256-GCM [10] through WebCrypto. Blind indexing follows the general principle of keyed tokens (HMAC-SHA256) so the search index does not store raw terms.</p>
+<p><strong>Mobile security guidance.</strong> Android key wrapping, app-private storage, disabled cloud backup and scoped file sharing follow OWASP MASVS-style storage and platform-interaction practices [11], and Android Keystore documentation [12].</p>
+
+<h2>3. System Architecture</h2>
+<h3>3.1 Component overview</h3>
+<p>SecretVault is a Cargo workspace plus an Android app and a Worker gateway (Figure 1). The <code>secretvault-core</code> crate is the product; <code>secretvault-cli</code> and <code>secretvault-jni</code> are thin adapters over <code>api::dispatch(op, args)</code>, which returns <code>{ok:true,data}</code> or <code>{ok:false,error:{code,message}}</code>. The same dispatch path is exercised by the 13 integration tests, keeping CLI, JNI and test behavior aligned.</p>
+<pre>Android Compose (17 screens) ──JNI──▶ Rust core ──▶ SQLite (ciphertext + blind tokens)
+                                         │             ├── encrypted attachments
+                                         │             ├── local MCP (stdio / loopback HTTP)
+                                         │             └── sync export/apply/ack
+                                         ▼
+                              Cloudflare Worker gateway
+                    OAuth 2.1 + remote MCP + D1 metadata + R2 AES-GCM blobs</pre>
+<p class="caption"><strong>Figure 1.</strong> SecretVault components. Rust owns all substantive logic; Kotlin owns rendering, KeyStore wrapping and intents.</p>
+
+<h3>3.2 Local data model and cryptographic layout</h3>
+<p>SQLite stores memory rows with plaintext structural metadata (IDs, timestamps, revision, layer/kind/status, sensitivity, locked flag, project reference, importance/confidence, flags) and ciphertext for free text (title, summary, content, entities, source metadata), project names/descriptions and relationship labels/evidence. Separate tables hold encrypted attachment metadata, immutable memory versions, relationships, projects, local MCP clients (token hash, prefix, scopes, expiry, revocation), sync state/outbox, an audit log, and key-value schema state. Blind index rows map HMAC-SHA256 tokens to memory IDs; raw tokens are never persisted.</p>
+<p>The 32-byte vault master key is expanded with HKDF-SHA256 using distinct info strings for field encryption, blind indexing and content deduplication. Field ciphertext envelopes use XChaCha20-Poly1305 with a fresh 24-byte nonce; deduplication uses HMAC-SHA256 with the dedup subkey rather than plain content hashing. On Android, <code>VaultKeys.kt</code> generates a random 256-bit vault key and wraps it with an AndroidKeyStore AES-GCM key; only wrapped bytes are stored in app-private preferences. The CLI takes a hex key via <code>--key</code>, <code>--key-file</code>, or <code>SECRETVAULT_KEY</code>. Local encrypted backups derive a wrapping key from a passphrase with Argon2id and authenticate the export with AEAD.</p>
+
+<h3>3.3 Deterministic local processing</h3>
+<p>v0.1.0 intentionally avoids bundling an on-device LLM. Processing is deterministic and inspectable: lines beginning with <code>Decision:</code> are extracted into derived memories in the <code>decision</code> layer with <code>source_ref = secretvault://memories/&lt;source-id&gt;</code> and a <code>derived_from</code> relationship; duplicate content is detected via keyed content hashes; wiki-links and capitalized phrases yield entities; co-occurrence and citation patterns yield relationships marked <code>confirmed=false</code>. Richer reasoning is delegated to MCP clients, which write back reviewable memories rather than silently mutating confirmed knowledge.</p>
+
+<h3>3.4 Retrieval</h3>
+<p>Three modes share filters (project, tag, kind, layer, sensitivity) and return source-attributed hits with snippets:</p>
+<ul>
+<li><strong>Keyword:</strong> normalize and tokenize the query, HMAC tokens with the blind-index subkey, match index rows, decrypt candidate records for ranking, snippets and filters.</li>
+<li><strong>Semantic:</strong> deterministic sparse vectors of hashed character 3–5-grams and word tokens, scored by cosine similarity. This captures fuzzy morphology and partial overlap but is <em>not</em> a neural embedding model and makes no distributional-semantic claim.</li>
+<li><strong>Hybrid:</strong> score fusion with recency and importance contributions.</li>
+</ul>
+<p>All retrieval is local, offline and reproducible. The remote gateway has no access to blind-index keys, so its retrieval is deterministic lexical scoring over decrypted synced records and reports <code>vector_score: 0</code>; tool output includes a retrieval note explaining this difference.</p>
+
+<h2>4. MCP as the Exclusive AI Boundary</h2>
+<p>MCP clients see 11 tools: <code>search_memory</code>, <code>save_memory</code>, <code>update_memory</code>, <code>delete_memory</code>, <code>get_memory</code>, <code>get_project_context</code>, <code>list_projects</code>, <code>find_relationships</code>, <code>search_documents</code>, <code>get_knowledge_graph</code> and <code>get_memory_sources</code>. Resources expose projects, project context, memory detail and layer collections; five prompts scaffold project-context retrieval, decision review, cited research, documentation updates and relationship summarization.</p>
+<p>Authorization is enforced twice: the MCP handler validates JSON-RPC structure and tool argument schemas (unknown arguments rejected), checks token scopes, and audits every call without content; the tool implementation independently applies visibility rules. Table 1 summarizes the policy. A key choice is that the AI cannot set <code>locked=true</code> on creation and cannot toggle it on update, preventing an AI from hiding or exposing data by changing policy state. AI saves default to <code>needs_review</code>, preserving human confirmation for knowledge that will later be treated as ground truth. Delete requires the <code>memory:delete</code> scope and <code>confirm=true</code>.</p>
+<table class="nobreak">
+<tr><th>Tool group</th><th>Scope</th><th>Locked</th><th>Sensitive / restricted</th><th>Write semantics</th></tr>
+<tr><td>Search, get, context, projects, graph, relationships, sources, documents</td><td><code>memory:read</code></td><td>Excluded/denied</td><td>Hidden unless <code>memory:read:sensitive</code></td><td>Read-only</td></tr>
+<tr><td><code>save_memory</code></td><td><code>memory:write</code></td><td>Cannot create locked</td><td>Creating sensitive needs sensitive scope</td><td>New memory <code>needs_review</code></td></tr>
+<tr><td><code>update_memory</code></td><td><code>memory:write</code></td><td>Denied; lock immutable</td><td>Needs sensitive scope; can only assign sensitive with it</td><td>Increments revision</td></tr>
+<tr><td><code>delete_memory</code></td><td><code>memory:delete</code></td><td>Denied</td><td>Needs sensitive scope to access</td><td>Soft delete, <code>confirm=true</code></td></tr>
+</table>
+<p class="caption"><strong>Table 1.</strong> Tool authorization policy, implemented in Rust (<code>mcp.rs</code>) and independently in the Worker (<code>mcp.ts</code>, <code>mcp_data.ts</code>).</p>
+<p>Locally, locked memories return explicit <code>locked</code> errors where applicable. Remotely, locked memories are dropped at sync ingress and never written to R2, so tools cannot distinguish them from absent records—a stronger default than storing and filtering them later. Tool results and audit entries are tested to ensure locked canary content never appears.</p>
+
+<h2>5. Cloudflare Gateway and Cloud Trust Model</h2>
+<p>The Worker is structured as small modules with no runtime npm dependencies: routing/security headers, shared HTTP/crypto/rate-limit/audit helpers, OAuth/auth, records/sync, remote tool implementations and MCP JSON-RPC. D1 stores accounts, hashed tokens/codes, OAuth clients, record index metadata, usage counters, rate-limit buckets and content-free audit rows. R2 stores per-record AES-256-GCM envelopes (<code>base64(IV || ciphertext)</code> with 96-bit random IVs) at <code>a/&lt;account&gt;/&lt;collection&gt;/&lt;record&gt;.enc</code>. Record metadata (collection, id, updated_at, revision, deleted, seq, size, R2 key) is plaintext in D1; titles, contents, tags, entities and project fields are inside the ciphertext.</p>
+<h3>5.1 OAuth 2.1 flow</h3>
+<p>Clients discover protected-resource and authorization-server metadata, register dynamically, and send the user through a consent page where they paste their one-time account sync token (<code>sv_sync_...</code>). A successful consent creates a single-use 10-minute authorization code bound to client, redirect URI, scope and PKCE challenge; the code is immediately redirected with <code>state</code> and exchanged with the verifier for a 15-minute access token and 30-day refresh token. On refresh, a new pair is issued and the old refresh token is marked replaced. Presenting a replaced token again revokes all access and refresh tokens in the token family and audits <code>oauth.refresh_reuse</code>. All tokens and codes are random 256-bit values; only SHA-256 hashes are stored. The <code>sync</code> scope is reserved for the account sync token and rejected for OAuth clients.</p>
+<h3>5.2 Sync semantics and conflicts</h3>
+<p>Clients push up to 500 records per request (2 MiB body default, 512 KiB record default, 5,000 records/account default). Incoming records win only when <code>updated_at</code> is newer or equal with <code>revision &gt;= server.revision</code>; otherwise the server returns its current copy and counts a conflict. Each accepted write increments a per-account sequence and returns records with <code>seq &gt; since_seq</code> (limit 1,000) plus conflict copies. Deletions are tombstones that remove R2 blobs. Locked memory records are skipped before storage and counted in <code>skipped_locked</code>. Attachment binaries are not part of the v0.1.0 sync payload—only metadata inside memory records—so document binaries remain local.</p>
+<h3>5.3 What cloud sync does and does not protect</h3>
+<div class="callout"><strong>Not E2EE.</strong> Because remote MCP tools such as <code>search_memory</code> must return snippets over synced records, the Worker decrypts records in request memory using <code>DATA_ENCRYPTION_KEY</code>. Anyone with that secret plus D1/R2 access can decrypt synced content. The gateway discloses this in <code>/health</code>, registration, account info, the OAuth consent page and documentation. Locked memories never reach the gateway, and local-only mode keeps the master key on-device. Tenants are isolated by <code>account_id</code> on every query and object key, with tests exercising cross-tenant writes and identifier scoping.</div>
+<h3>5.4 Rate limits, quotas and deletion</h3>
+<p>Per-IP buckets cover registration, DCR, authorize, token and revoke; per-token buckets cover sync and MCP; a daily MCP call quota (default 5,000) is tracked in D1. Account deletion deletes R2 objects, records, access/refresh tokens, auth codes, usage and audit rows, nulls email and marks the account deleted; the sync token immediately fails. The D1 counter is read-then-write, so limits are approximate under heavy concurrent bursts; Durable Objects or an edge limiter are recommended for strict global enforcement. Turnstile is not wired in v0.1.0.</p>
+
+<h2>6. Evaluation</h2>
+<h3>6.1 Functional verification</h3>
+<p>Rust <code>cargo test --workspace</code> passes 12 unit tests and 13 integration tests. Integration tests use real SQLite files and encrypted attachment directories and cover encryption at rest, CRUD and version restore, processing/decisions/duplicates, retrieval modes and filters, MCP protocol/tools/resources/prompts/scopes/locked content, local tokens and rate limits, attachment validation/export, graph/context/sources, encrypted backup/import and conflicts, sync export/apply/ack/conflicts/locked exclusion, audit non-leakage, API dispatch, and loopback HTTP auth/Host/body-limit enforcement. The Worker suite executes 63 assertions against the real Worker <code>fetch</code> handler with a <code>node:sqlite</code>-backed D1 shim and an in-memory R2 shim, covering OAuth metadata/DCR/PKCE/code single-use/token rotation/refresh reuse family revocation/revocation, sync and conflicts, locked ingress drop, ciphertext-at-rest (no plaintext title/content in R2), all 11 tools, prompts, resource templates, sensitive scope gating, delete scope + confirm, quota/validation checks, tenant isolation and account deletion wiping both stores.</p>
+<h3>6.2 Release build and artifact inspection</h3>
+<p>The Rust JNI library was cross-compiled for <code>aarch64-linux-android</code> and packaged in the Compose app (<code>com.secretvault.app</code>, versionName 0.1.0, versionCode 1, compile/target SDK 36, native ABI arm64-v8a only). The release APK (10,128,552 bytes; SHA-256 <code>c772f6cc…6440bfe</code>) passes <code>apksigner verify</code> with APK Signature Scheme v2 using the Android debug key (<code>CN=Android Debug</code>, certificate SHA-256 <code>043488bb…29c72</code>). This is a sideloadable preview, not production signing. The APK contains two dex files, resources, generated WAV cues and the ~2.1 MiB JNI library with expected exported symbols and 16 KB LOAD alignment.</p>
+<h3>6.3 Host retrieval benchmark</h3>
+<p>We ran the release CLI benchmark on the aarch64 host (shared mobile-hardware container; not a phone): 250 synthetic memories, 100 queries per mode, top 10 results. The vault occupied 3,825,664 bytes (~15.3 KB/memory including ciphertext, blind-token rows and SQLite overhead). Table 2 and Figure 2 report latency; a debug-build run was approximately 8× slower on search (means 82–87 ms) and 2× slower on capture (~130 ms), confirming the importance of release builds.</p>
+<table class="nobreak">
+<tr><th>Metric</th><th>Mean (ms)</th><th>p50 (ms)</th><th>p95 (ms)</th><th>Max (ms)</th><th>Samples</th></tr>
+<tr><td>Keyword</td><td>10.37</td><td>9.88</td><td>11.99</td><td>32.78</td><td>100</td></tr>
+<tr><td>Semantic (hashed n-grams)</td><td>9.80</td><td>9.75</td><td>10.01</td><td>13.08</td><td>100</td></tr>
+<tr><td>Hybrid</td><td>11.19</td><td>11.18</td><td>11.53</td><td>11.65</td><td>100</td></tr>
+<tr><td>Capture (average)</td><td>62.84</td><td>—</td><td>—</td><td>—</td><td>250 captures</td></tr>
+</table>
+<p class="caption"><strong>Table 2.</strong> Host release benchmark, 250 memories, 100 queries/mode, top 10. Data from <code>secretvault-cli benchmark</code> (<code>docs/BENCHMARK.md</code>).</p>
+<div class="figure nobreak">
+<div class="bar-row"><div class="bar-label">Keyword mean</div><div class="bar-track"><div class="bar-fill" style="width:31.6%"></div></div><div class="bar-val">10.37 ms</div></div>
+<div class="bar-row"><div class="bar-label">Semantic mean</div><div class="bar-track"><div class="bar-fill" style="width:29.9%"></div></div><div class="bar-val">9.80 ms</div></div>
+<div class="bar-row"><div class="bar-label">Hybrid mean</div><div class="bar-track"><div class="bar-fill" style="width:34.1%"></div></div><div class="bar-val">11.19 ms</div></div>
+<div class="bar-row"><div class="bar-label">Keyword p95</div><div class="bar-track"><div class="bar-fill alt" style="width:36.6%"></div></div><div class="bar-val">11.99 ms</div></div>
+<div class="bar-row"><div class="bar-label">Hybrid p95</div><div class="bar-track"><div class="bar-fill alt" style="width:35.2%"></div></div><div class="bar-val">11.53 ms</div></div>
+<div class="bar-row"><div class="bar-label">Capture mean</div><div class="bar-track"><div class="bar-fill" style="width:100%; background:#c4b5fd"></div></div><div class="bar-val">62.84 ms</div></div>
+<p class="caption"><strong>Figure 2.</strong> Mean and p95 search latency and average capture latency (host release build, 250 memories). Bar widths for search/p95 are scaled to 34.1 ms; capture is scaled separately to fit.</p>
+</div>
+<p>These numbers measure speed only. The synthetic benchmark has no relevance labels, so we do not report recall, precision or nDCG; semantic mode is a hashed n-gram similarity baseline, not a neural retriever. Device latency on a phone is unmeasured because no device or emulator was available.</p>
+
+<h3>6.4 What was not verified</h3>
+<ul>
+<li><strong>Android runtime:</strong> UI navigation/rendering, AndroidKeyStore wrap/unwrap, JNI calls, share-sheet import, backup file picker, haptics/sounds and accessibility have not been executed on Android. Only the build and APK artifact inspection succeeded.</li>
+<li><strong>Cloudflare deployment:</strong> no Cloudflare credentials were present, so the Worker was not deployed. Local shims do not reproduce Workers CPU limits, D1 throughput/consistency, R2 semantics or live OAuth with an SDK MCP client.</li>
+<li><strong>Security audit:</strong> no external penetration test, fuzzing campaign or dependency CVE scan was run in this environment; no Android Keystore hardware attestation was tested.</li>
+<li><strong>Scale:</strong> benchmark is one host, 250 memories. Larger vaults and low-end phones remain to be measured.</li>
+</ul>
+
+<h2>7. Limitations and Future Work</h2>
+<p><strong>Neural retrieval.</strong> Hashed n-grams are fast and private but limited in semantic generalization. A future version could add an optional on-device quantized embedding model whose vectors are encrypted at rest, while retaining the lexical baseline and evaluating recall on a labeled corpus. <strong>Background sync.</strong> v0.1.0 sync is explicit; a WorkManager-based scheduler with retry/backoff, conflict UI and attachment binary sync is needed for seamless multi-device use. <strong>Key management.</strong> Key rotation, multi-device key sharing with user-held keys, and recovery flows are future work; the gateway would need a re-encryption migration to rotate <code>DATA_ENCRYPTION_KEY</code>. <strong>True E2EE remote MCP.</strong> End-to-end encryption would require either client-side execution of tools or confidential computing/secure enclaves at the gateway; v0.1.0 chooses transparent server-side application encryption and excludes locked memories. <strong>Abuse controls.</strong> Turnstile, email verification, Durable Object-backed rate limits and anomaly alerts are recommended before public registration. <strong>Production Android.</strong> A private release keystore, Play/App Bundle signing, device-matrix instrumentation tests, TalkBack audit and dependency/CI security gates are required before calling the app production-distributed rather than an engineering preview.</p>
+
+<h2>8. Conclusion</h2>
+<p>SecretVault demonstrates that a local-first, Rust-first personal AI memory system can combine field-level encryption, deterministic offline retrieval, a tightly scoped MCP boundary and an optional server-encrypted cloud gateway without overstating its guarantees. The v0.1.0 preview passes 25 Rust tests and 63 Worker assertions, builds a signed arm64 APK, and retrieves from 250 encrypted memories in roughly 10–11 ms mean on the host. Its most important properties are as much architectural as algorithmic: AI never sees locked memories, the cloud encryption model is stated plainly, and every unverified runtime claim is disclosed rather than papered over.</p>
+
+<h2>References</h2>
+<ol class="refs">
+<li>Arciszewski, S. <em>XChaCha: eXtended-nonce ChaCha and AEAD_XChaCha20_Poly1305</em>. IETF CFRG Internet-Draft draft-irtf-cfrg-xchacha, 2019/2020.</li>
+<li>Krawczyk, H., Eronen, P. <em>HMAC-based Extract-and-Expand Key Derivation Function (HKDF)</em>. RFC 5869, IETF, 2010.</li>
+<li>Biryukov, A., Dinu, D., Khovratovich, D., Josefsson, S. <em>Argon2 Memory-Hard Function for Password Hashing and Proof-of-Work Applications</em>. RFC 9106, IETF, 2021.</li>
+<li>Model Context Protocol. <em>Specification, revision 2025-06-18</em> (Streamable HTTP transport; tools, resources, prompts). modelcontextprotocol.io, 2025.</li>
+<li>Hardt, D., Parecki, A., Lodderstedt, T. <em>The OAuth 2.1 Authorization Framework</em>. IETF draft-ietf-oauth-v2-1, 2024–2025.</li>
+<li>Sakimura, N., Bradley, J., Jones, M., de Medeiros, B., Mortimore, C. <em>Proof Key for Code Exchange by OAuth Public Clients</em>. RFC 7636, IETF, 2015.</li>
+<li>Richer, J., Jones, M., de Medeiros, B., Mortimore, C. <em>OAuth 2.0 Dynamic Client Registration Protocol</em>. RFC 7591, IETF, 2015.</li>
+<li>Lodderstedt, T. (ed.). <em>OAuth 2.0 Token Revocation</em>. RFC 7009, IETF, 2013.</li>
+<li>Jones, M., Hunt, P., Parecki, A. <em>Protected Resource Metadata</em>. RFC 9728, IETF, 2025.</li>
+<li>Dworkin, M. <em>Recommendation for Block Cipher Modes of Operation: Galois/Counter Mode (GCM) and GMAC</em>. NIST Special Publication 800-38D, 2007.</li>
+<li>OWASP. <em>Mobile Application Security Verification Standard (MASVS)</em>. OWASP Foundation.</li>
+<li>Android Developers. <em>Android Keystore system</em> and <em>Work with data more securely</em>. developer.android.com.</li>
+<li>SQLite. <em>SQLite Documentation: Atomic Commit, WAL, and PRAGMA reference</em>. sqlite.org.</li>
+<li>Cloudflare. <em>Workers, D1, and R2 Documentation</em>. developers.cloudflare.com.</li>
+</ol>
+
+</body>
+</html>
