@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.SecretVault" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#07060B</item>
+        <item name="android:statusBarColor">#07060B</item>
+        <item name="android:navigationBarColor">#07060B</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
