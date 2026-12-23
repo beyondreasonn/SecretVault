@@ -32,3 +32,6 @@
 /secrets/
 .env
 .env.*
+
+# Release staging directory
+/dist/
