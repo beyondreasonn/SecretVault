@@ -1,0 +1,98 @@
+//! Android JNI facade. All business logic lives in `secretvault-core`; this
+//! crate only converts Java strings to Rust and holds the open vault handle.
+
+use std::sync::{Arc, Mutex};
+
+use jni::objects::{JClass, JString};
+use jni::sys::jstring;
+use jni::JNIEnv;
+use secretvault_core::api::dispatch;
+use secretvault_core::Vault;
+
+struct Handle {
+    vault: Arc<Vault>,
+}
+
+static HANDLE: Mutex<Option<Handle>> = Mutex::new(None);
+
+fn to_jstring(env: &mut JNIEnv, s: String) -> jstring {
+    match env.new_string(s) {
+        Ok(js) => js.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_secretvault_app_core_NativeBridge_nativeOpen(
+    mut env: JNIEnv,
+    _class: JClass,
+    db_path: JString,
+    attachments_dir: JString,
+    key_hex: JString,
+) -> jstring {
+    let result = (|| -> Result<String, jni::errors::Error> {
+        let db_path: String = env.get_string(&db_path)?.into();
+        let attachments_dir: String = env.get_string(&attachments_dir)?.into();
+        let key_hex: String = env.get_string(&key_hex)?.into();
+        let mut guard = HANDLE.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+        match Vault::open_hex(&db_path, &attachments_dir, &key_hex) {
+            Ok(vault) => {
+                let info = serde_json::json!({
+                    "ok": true,
+                    "data": {
+                        "version": env!("CARGO_PKG_VERSION"),
+                        "db_path": vault.db_path.display().to_string()
+                    }
+                });
+                *guard = Some(Handle { vault: Arc::new(vault) });
+                Ok(info.to_string())
+            }
+            Err(e) => Ok(serde_json::json!({"ok": false, "error": e.body()}).to_string()),
+        }
+    })();
+    match result {
+        Ok(s) => to_jstring(&mut env, s),
+        Err(e) => to_jstring(&mut env, serde_json::json!({"ok": false, "error": {"code": "jni_error", "message": e.to_string()}}).to_string()),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_secretvault_app_core_NativeBridge_nativeCall(
+    mut env: JNIEnv,
+    _class: JClass,
+    op: JString,
+    args_json: JString,
+) -> jstring {
+    let result = (|| -> Result<String, jni::errors::Error> {
+        let op: String = env.get_string(&op)?.into();
+        let args_json: String = env.get_string(&args_json)?.into();
+        let args: serde_json::Value = serde_json::from_str(&args_json).unwrap_or(serde_json::json!({}));
+        let guard = HANDLE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(handle) = guard.as_ref() else {
+            return Ok(serde_json::json!({"ok": false, "error": {"code": "vault_locked", "message": "vault is not open"}}).to_string());
+        };
+        Ok(dispatch(&handle.vault, &op, &args).to_string())
+    })();
+    match result {
+        Ok(s) => to_jstring(&mut env, s),
+        Err(e) => to_jstring(&mut env, serde_json::json!({"ok": false, "error": {"code": "jni_error", "message": e.to_string()}}).to_string()),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_secretvault_app_core_NativeBridge_nativeClose(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    let mut guard = HANDLE.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = None;
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_secretvault_app_core_NativeBridge_nativeVersion(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    to_jstring(&mut env, env!("CARGO_PKG_VERSION").to_string())
+}

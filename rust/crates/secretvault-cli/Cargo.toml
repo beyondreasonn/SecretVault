@@ -1,0 +1,17 @@
+[package]
+name = "secretvault-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SecretVault command-line interface: capture, search, MCP, sync and benchmarks"
+
+[[bin]]
+name = "secretvault"
+path = "src/main.rs"
+
+[dependencies]
+secretvault-core = { path = "../secretvault-core" }
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+getrandom.workspace = true
