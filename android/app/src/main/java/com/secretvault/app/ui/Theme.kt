@@ -2,6 +2,7 @@ package com.secretvault.app.ui
 
 import android.content.Context
 import android.media.SoundPool
+import android.provider.Settings
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -13,9 +14,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
-import android.provider.Settings
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -23,43 +25,76 @@ import androidx.compose.ui.unit.sp
 import com.secretvault.app.R
 import java.util.concurrent.ConcurrentHashMap
 
-// Muted semantic accents. Violet is the restrained brand accent; the greens,
-// ambers and rose are only used for state meaning, never as decoration.
-val Violet = Color(0xFF8A70F5)
-val VioletBright = Color(0xFFB1A2FF)
-val VioletDeep = Color(0xFF6A4FE0)
-val Mint = Color(0xFF66C89A)
-val Amber = Color(0xFFD9AE66)
-val Rose = Color(0xFFE27D90)
-val Cyan = Color(0xFF6FB5D4)
+// Cosmic violet palette derived from the 17-screen visual reference. Violet is
+// the brand and action colour; mint / amber / rose / cyan carry state meaning.
+val Violet = Color(0xFF8B5CF6)
+val VioletBright = Color(0xFFC4A7FF)
+val VioletDeep = Color(0xFF5B2BD9)
+val VioletPink = Color(0xFFC084FC)
+val Mint = Color(0xFF4ADEA0)
+val Amber = Color(0xFFF7B955)
+val Rose = Color(0xFFFB7185)
+val Cyan = Color(0xFF5AD8F5)
+val Gold = Color(0xFFF8C45B)
 
-val Ink = Color(0xFF08080A)
-val InkSurface = Color(0xFF0F0F13)
-val InkCard = Color(0xFF15151B)
-val InkCardHigh = Color(0xFF1B1B23)
-val InkOutline = Color(0xFF2B2B35)
-val InkOutlineSoft = Color(0xFF202027)
+val Ink = Color(0xFF07050E)
+val InkSurface = Color(0xFF0D091A)
+val InkCard = Color(0xFF151026)
+val InkCardHigh = Color(0xFF1D1536)
+val InkOutline = Color(0xFF3C2A66)
+val InkOutlineSoft = Color(0xFF281D47)
+val InkText = Color(0xFFF7F3FF)
+val InkMuted = Color(0xFFA79BC7)
+
+// Colourful rounded icon tiles used for folders, documents, projects and nav.
+val TileOrange = Color(0xFFFF9F5A)
+val TileBlue = Color(0xFF4EA8FF)
+val TileYellow = Color(0xFFFFD166)
+val TileCyan = Color(0xFF38D6E8)
+val TileMint = Color(0xFF4ADEA0)
+val TilePurple = Color(0xFFA66BFF)
+val TilePink = Color(0xFFF472B6)
+val TileIndigo = Color(0xFF7C83FF)
+
+object SvPalette {
+    val folderTones = listOf(TileYellow, TileBlue, TileOrange, TileCyan, TileCyan, TileOrange, TileMint, TilePink, TileBlue, TilePurple, TileYellow)
+    val allTones = listOf(TilePurple, TileBlue, TileCyan, TileMint, TileYellow, TileOrange, TilePink, TileIndigo)
+}
+
+object SvGradients {
+    val primary = listOf(Color(0xFFA66BFF), Color(0xFF6D3DF5))
+    val primaryBrush = Brush.horizontalGradient(primary)
+    val primaryDiagonal = Brush.linearGradient(listOf(Color(0xFFB27CFF), Color(0xFF6D3DF5)))
+    val pinkViolet = Brush.horizontalGradient(listOf(Color(0xFFD08CFF), Color(0xFFA66BFF)))
+    val card = Brush.linearGradient(listOf(Color(0xFF1B1334), Color(0xFF110B21)))
+    val hero = Brush.linearGradient(listOf(Color(0xFF2A1B55), Color(0xFF160F2C)))
+    val mint = Brush.horizontalGradient(listOf(Color(0xFF56E3A8), Color(0xFF2FBF87)))
+    val cyan = Brush.horizontalGradient(listOf(Color(0xFF6FE4FA), Color(0xFF3BA8F5)))
+    val amber = Brush.horizontalGradient(listOf(Color(0xFFFFCC6B), Color(0xFFF59E42)))
+    val rose = Brush.horizontalGradient(listOf(Color(0xFFFF8AA0), Color(0xFFEF5A78)))
+    val darkBlue = Brush.linearGradient(listOf(Color(0xFF182448), Color(0xFF0F1830)))
+}
 
 private val DarkColors = darkColorScheme(
     primary = Violet,
-    onPrimary = Color(0xFF100C24),
-    primaryContainer = Color(0xFF241D45),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF2A1D52),
     onPrimaryContainer = VioletBright,
-    secondary = VioletBright,
-    onSecondary = Color(0xFF141021),
-    secondaryContainer = Color(0xFF211A3B),
-    onSecondaryContainer = Color(0xFFE2DBFF),
+    secondary = VioletPink,
+    onSecondary = Color(0xFF1B102F),
+    secondaryContainer = Color(0xFF281A48),
+    onSecondaryContainer = Color(0xFFEEE4FF),
     tertiary = Cyan,
     background = Ink,
-    onBackground = Color(0xFFF1EFF6),
+    onBackground = InkText,
     surface = InkSurface,
-    onSurface = Color(0xFFF1EFF6),
+    onSurface = InkText,
     surfaceVariant = InkCard,
-    onSurfaceVariant = Color(0xFFA6A2B2),
+    onSurfaceVariant = InkMuted,
     outline = InkOutline,
     outlineVariant = InkOutlineSoft,
     error = Rose,
-    onError = Color(0xFF1B0D11),
+    onError = Color(0xFF260A11),
     surfaceContainer = InkCard,
     surfaceContainerHigh = InkCardHigh,
     surfaceContainerLow = InkSurface,
@@ -67,28 +102,28 @@ private val DarkColors = darkColorScheme(
 )
 
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF5B43C9),
+    primary = Color(0xFF6A43E8),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFEAE4FF),
-    onPrimaryContainer = Color(0xFF24115F),
-    secondary = Color(0xFF5B43C9),
+    primaryContainer = Color(0xFFEDE5FF),
+    onPrimaryContainer = Color(0xFF2B1467),
+    secondary = Color(0xFF8B4FE8),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFF0ECFB),
-    onSecondaryContainer = Color(0xFF24115F),
-    tertiary = Color(0xFF266C86),
-    background = Color(0xFFF7F6F9),
-    onBackground = Color(0xFF17151D),
+    secondaryContainer = Color(0xFFF3EAFE),
+    onSecondaryContainer = Color(0xFF2B1467),
+    tertiary = Color(0xFF147C93),
+    background = Color(0xFFF7F4FD),
+    onBackground = Color(0xFF1A132B),
     surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF17151D),
+    onSurface = Color(0xFF1A132B),
     surfaceVariant = Color(0xFFFFFFFF),
-    onSurfaceVariant = Color(0xFF625C70),
-    outline = Color(0xFFD8D4E0),
-    outlineVariant = Color(0xFFE8E5EE),
-    error = Color(0xFFB8324B),
+    onSurfaceVariant = Color(0xFF675C7D),
+    outline = Color(0xFFD9D0EA),
+    outlineVariant = Color(0xFFEAE3F5),
+    error = Color(0xFFC22D4A),
     onError = Color.White,
     surfaceContainer = Color(0xFFFFFFFF),
-    surfaceContainerHigh = Color(0xFFF1EFF5),
-    surfaceContainerLow = Color(0xFFFAF9FC),
+    surfaceContainerHigh = Color(0xFFF2EDFA),
+    surfaceContainerLow = Color(0xFFFBF9FE),
     surfaceContainerLowest = Color.White,
 )
 
@@ -112,16 +147,18 @@ object SvSpacing {
     val sm = 8.dp
     val md = 12.dp
     val lg = 16.dp
-    val xl = 24.dp
-    val xxl = 32.dp
+    val xl = 20.dp
+    val xxl = 28.dp
 }
 
-/** Corner radii: compact, technical, never pill-shaped for large cards. */
+/** Corner radii: rounded reference cards, rows and fully rounded pills. */
 object SvRadius {
-    val chip = 8.dp
-    val control = 10.dp
-    val card = 14.dp
-    val pane = 16.dp
+    val chip = 50.dp
+    val tile = 15.dp
+    val control = 18.dp
+    val card = 22.dp
+    val pane = 26.dp
+    val sheet = 30.dp
 }
 
 /** Semantic palette roles, documented in docs/DESIGN_SYSTEM.md. */
@@ -137,7 +174,7 @@ object SvDesign {
     val warning = Amber
     val danger = Rose
     val info = Cyan
-    val bodyMuted = Color(0xFFA6A2B2)
+    val bodyMuted = InkMuted
 }
 
 /**
@@ -183,77 +220,108 @@ class SoundCues private constructor(context: Context) {
     }
 }
 
+val Outfit = FontFamily(
+    Font(R.font.outfit_regular, FontWeight.Normal),
+    Font(R.font.outfit_medium, FontWeight.Medium),
+    Font(R.font.outfit_semibold, FontWeight.SemiBold),
+    Font(R.font.outfit_bold, FontWeight.Bold),
+    Font(R.font.outfit_extrabold, FontWeight.ExtraBold),
+)
+
 private val SvTypography = Typography(
+    displayLarge = TextStyle(
+        fontFamily = Outfit,
+        fontWeight = FontWeight.ExtraBold,
+        fontSize = 38.sp,
+        lineHeight = 44.sp,
+        letterSpacing = (-0.5).sp,
+    ),
     displaySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 28.sp,
-        lineHeight = 34.sp,
-        letterSpacing = (-0.2).sp,
+        fontFamily = Outfit,
+        fontWeight = FontWeight.Bold,
+        fontSize = 32.sp,
+        lineHeight = 38.sp,
+        letterSpacing = (-0.4).sp,
     ),
     headlineMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 22.sp,
-        lineHeight = 28.sp,
-        letterSpacing = (-0.1).sp,
+        fontFamily = Outfit,
+        fontWeight = FontWeight.Bold,
+        fontSize = 26.sp,
+        lineHeight = 32.sp,
+        letterSpacing = (-0.3).sp,
     ),
     headlineSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = Outfit,
+        fontWeight = FontWeight.Bold,
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        letterSpacing = (-0.2).sp,
+    ),
+    titleLarge = TextStyle(
+        fontFamily = Outfit,
         fontWeight = FontWeight.SemiBold,
         fontSize = 19.sp,
         lineHeight = 25.sp,
     ),
-    titleLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 17.sp,
-        lineHeight = 23.sp,
-    ),
     titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = Outfit,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 15.sp,
-        lineHeight = 20.sp,
-    ),
-    bodyLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
+        fontSize = 16.sp,
         lineHeight = 22.sp,
     ),
-    bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 13.sp,
-        lineHeight = 19.sp,
-    ),
-    bodySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 17.sp,
-    ),
-    labelLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+    titleSmall = TextStyle(
+        fontFamily = Outfit,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 19.sp,
     ),
+    bodyLarge = TextStyle(
+        fontFamily = Outfit,
+        fontWeight = FontWeight.Normal,
+        fontSize = 15.sp,
+        lineHeight = 23.sp,
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = Outfit,
+        fontWeight = FontWeight.Normal,
+        fontSize = 13.5.sp,
+        lineHeight = 20.sp,
+    ),
+    bodySmall = TextStyle(
+        fontFamily = Outfit,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 18.sp,
+    ),
+    labelLarge = TextStyle(
+        fontFamily = Outfit,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 19.sp,
+        letterSpacing = 0.1.sp,
+    ),
     labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = Outfit,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 15.sp,
+        fontSize = 11.5.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.2.sp,
+    ),
+    labelSmall = TextStyle(
+        fontFamily = Outfit,
+        fontWeight = FontWeight.Medium,
+        fontSize = 10.5.sp,
+        lineHeight = 14.sp,
+        letterSpacing = 0.25.sp,
     ),
 )
 
 private val SvShapes = Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(8.dp),
-    medium = RoundedCornerShape(12.dp),
-    large = RoundedCornerShape(16.dp),
-    extraLarge = RoundedCornerShape(20.dp),
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(28.dp),
 )
 
 @Composable

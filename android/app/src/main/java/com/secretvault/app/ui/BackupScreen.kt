@@ -3,13 +3,17 @@ package com.secretvault.app.ui
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -20,8 +24,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.secretvault.app.data.VaultRepository
@@ -33,6 +39,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BackupScreen(repo: VaultRepository, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -100,56 +107,139 @@ fun BackupScreen(repo: VaultRepository, onBack: () -> Unit) {
         }
     }
 
-    SvScaffold(title = "Backup & restore", subtitle = "Portable encrypted export", onBack = onBack) { padding ->
+    SvScaffold(
+        title = "Backup & restore",
+        subtitle = "Portable encrypted export",
+        onBack = onBack,
+    ) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         ) {
             ErrorBanner(error) { error = null }
             if (info != null) {
-                GlassCard(accent = Mint) { Text(info!!, style = MaterialTheme.typography.bodyMedium) }
-                Spacer(Modifier.height(8.dp))
+                GlassCard(accent = Mint, padding = 14.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        IconTile(icon = SvIcons.check_circle, tint = Mint, size = 38.dp, iconSize = 19.dp, corner = 12.dp)
+                        Text(info!!, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
             }
+
             val sum = summary
             if (sum != null) {
-                GlassCard {
-                    MetaRow("Memories in file", sum.optInt("memories").toString())
-                    MetaRow("Projects in file", sum.optInt("projects").toString())
-                    MetaRow("Relationships", sum.optInt("relationships").toString())
+                GlassCard(accent = Mint, padding = 14.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        IconTile(icon = SvIcons.restore, tint = Mint, size = 40.dp, iconSize = 20.dp, corner = 13.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text("Import summary", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "${sum.optInt("imported")} imported · ${sum.optInt("skipped")} skipped · ${sum.optInt("conflicts")} conflicts",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Pill("${sum.optInt("memories")} memories", Violet)
+                        Pill("${sum.optInt("projects")} projects", Cyan)
+                        Pill("${sum.optInt("relationships")} links", VioletBright)
+                    }
+                    Spacer(Modifier.height(6.dp))
                     MetaRow("Imported", sum.optInt("imported").toString())
                     MetaRow("Skipped", sum.optInt("skipped").toString())
                     MetaRow("Conflicts", sum.optInt("conflicts").toString())
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
             }
-            GlassCard(accent = Violet) {
-                Text("Encrypted backup", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(4.dp))
+
+            CardWithHeader(
+                icon = SvIcons.lock,
+                tint = Violet,
+                accent = Violet,
+                title = "Sealed export",
+                subtitle = "One file you save and move yourself",
+            ) {
                 Text(
-                    "With a passphrase (12+ characters), the export is encrypted with a key derived via Argon2id and sealed with XChaCha20-Poly1305. Without a passphrase, export is plain JSON containing all decrypted memory text — only use that for local debugging.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    "Set a passphrase (12+ characters) to seal the export with Argon2id + XChaCha20-Poly1305. Leaving it blank produces plain JSON containing decrypted memory text — only for local debugging.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                SvTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it },
+                    label = "Backup passphrase (optional for plain export)",
+                    leadingIcon = SvIcons.key,
+                    visualTransformation = PasswordVisualTransformation(),
+                )
+                Spacer(Modifier.height(4.dp))
+                ToggleRow("Include attachment bytes", "Base64-encodes decrypted attachments into the backup; larger files", includeAttachments) { includeAttachments = it }
+                Spacer(Modifier.height(8.dp))
+                PrimaryButton(
+                    text = if (loading) "Working…" else "Export encrypted backup",
+                    modifier = Modifier.fillMaxWidth(),
+                    loading = loading,
+                    onClick = { doExport() },
+                )
+                Spacer(Modifier.height(8.dp))
+                SecondaryButton(
+                    "Import backup file",
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !loading,
+                ) { importer.launch(arrayOf("application/json", "application/octet-stream", "*/*")) }
+                if (passphrase.isBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SvIcon(SvIcons.warning, null, Modifier.size(16.dp), tint = Amber)
+                        Text(
+                            "No passphrase set: the exported JSON will be unencrypted.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Amber,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            CollapsibleCard(
+                title = "How import handles conflicts",
+                subtitle = "Preserves newer work and locked records",
+                icon = SvIcons.info,
+                iconTint = Cyan,
+                initiallyExpanded = false,
+            ) {
+                Text(
+                    "Imports preserve existing records, merge newer unlocked updates using updated_at/revision, skip older changes and record conflicts. Locked local memories are never overwritten. Previous versions are stored in history before an import overwrites a memory.",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Spacer(Modifier.height(10.dp))
-            SvTextField(passphrase, { passphrase = it }, "Backup passphrase (optional for plain export)")
-            Spacer(Modifier.height(4.dp))
-            ToggleRow("Include attachment bytes", "Base64-encodes decrypted attachments into the backup; larger files", includeAttachments) { includeAttachments = it }
-            Spacer(Modifier.height(6.dp))
-            PrimaryButton(if (loading) "Working…" else "Export encrypted backup", loading = loading) { doExport() }
-            Spacer(Modifier.height(8.dp))
-            SecondaryButton(
-                "Import backup file",
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !loading,
-            ) { importer.launch(arrayOf("application/json", "application/octet-stream", "*/*")) }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "Imports preserve existing records, merge newer unlocked updates using updated_at/revision, skip older changes and record conflicts. Locked local memories are never overwritten. Previous versions are stored in history before an import overwrites a memory.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(24.dp))
         }
+    }
+}
+
+@Composable
+private fun CardWithHeader(
+    icon: Int,
+    tint: androidx.compose.ui.graphics.Color,
+    accent: androidx.compose.ui.graphics.Color,
+    title: String,
+    subtitle: String,
+    content: @Composable () -> Unit,
+) {
+    GlassCard(accent = accent, padding = 16.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            IconTile(icon = icon, tint = tint, size = 44.dp, iconSize = 22.dp, corner = 14.dp)
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleLarge)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        content()
     }
 }
 

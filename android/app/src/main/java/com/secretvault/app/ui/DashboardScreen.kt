@@ -1,20 +1,22 @@
 package com.secretvault.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,8 +26,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.secretvault.app.data.VaultRepository
 import com.secretvault.app.data.arr
 import com.secretvault.app.data.obj
@@ -38,13 +47,14 @@ fun DashboardScreen(
     repo: VaultRepository,
     onLock: () -> Unit,
     onOpenMemory: (String) -> Unit,
-    onGoCapture: () -> Unit,
     onGoSearch: () -> Unit,
     onGoProjects: () -> Unit,
     onGoReview: () -> Unit,
     onGoMcp: () -> Unit,
     onGoGraph: () -> Unit,
     onOpenProject: (String) -> Unit,
+    onGoMemories: () -> Unit = {},
+    onGoStorage: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val runner = remember { ActionRunner(scope) }
@@ -63,13 +73,16 @@ fun DashboardScreen(
 
     SvScaffold(
         title = "Home",
-        subtitle = "Your local second brain · encrypted on this phone",
+        subtitle = "Everything stays on this phone",
         actions = {
-            IconButton(onClick = {
-                refinishLock(repo, onLock)
-            }) {
-                Icon(Icons.Default.Lock, contentDescription = "Lock vault")
-            }
+            SvGlassIconButton(
+                icon = SvIcons.lock,
+                contentDescription = "Lock vault",
+                onClick = {
+                    repo.lock()
+                    onLock()
+                },
+            )
         },
     ) { padding ->
         LazyColumn(
@@ -79,123 +92,312 @@ fun DashboardScreen(
             item {
                 val d = data
                 if (d == null && loading) {
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(4.dp))
                     SkeletonList(3)
-                    LoadingRow("Opening vault statistics…")
+                    LoadingRow("Opening encrypted vault…")
                 }
                 ErrorBanner(error) { error = null }
                 if (d != null) {
+                    VaultPulseCard(d)
+                    Spacer(Modifier.height(11.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        QuickActionTile(
+                            icon = SvIcons.search,
+                            label = "Search",
+                            tint = Cyan,
+                            onClick = onGoSearch,
+                            modifier = Modifier.weight(1f),
+                        )
+                        QuickActionTile(
+                            icon = SvIcons.rocket,
+                            label = "Projects",
+                            tint = TileOrange,
+                            onClick = onGoProjects,
+                            modifier = Modifier.weight(1f),
+                        )
+                        QuickActionTile(
+                            icon = SvIcons.graph,
+                            label = "Graph",
+                            tint = TilePurple,
+                            onClick = onGoGraph,
+                            modifier = Modifier.weight(1f),
+                        )
+                        QuickActionTile(
+                            icon = SvIcons.task,
+                            label = "Review",
+                            tint = Mint,
+                            badge = d.optInt("needs_review_count").takeIf { it > 0 }?.toString(),
+                            onClick = onGoReview,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     Spacer(Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        StatTile("Memories", d.optInt("total_memories").toString(), Violet, Modifier.weight(1f))
-                        StatTile("Projects", d.optInt("total_projects").toString(), Cyan, Modifier.weight(1f))
-                        StatTile("Locked", d.optInt("locked_count").toString(), Amber, Modifier.weight(1f))
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        StatTile("Review", d.optInt("needs_review_count").toString(), Rose, Modifier.weight(1f))
-                        StatTile("Decisions", d.optInt("decision_count").toString(), Mint, Modifier.weight(1f))
-                        StatTile("Clients", d.optInt("active_clients").toString(), VioletBright, Modifier.weight(1f))
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        PrimaryButton("Quick capture", Modifier.weight(1f), onClick = onGoCapture)
-                        SecondaryButton("Search", Modifier.weight(1f), onClick = onGoSearch)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        SecondaryButton("Projects", Modifier.weight(1f), onClick = onGoProjects)
-                        SecondaryButton("Review queue", Modifier.weight(1f), onClick = onGoReview)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        SecondaryButton("AI connections", Modifier.weight(1f), onClick = onGoMcp)
-                        SecondaryButton("Knowledge graph", Modifier.weight(1f), onClick = onGoGraph)
-                    }
-                    Spacer(Modifier.height(10.dp))
                     val m = mcp
                     val running = m?.optBoolean("running", false) == true
-                    GlassCard(onClick = onGoMcp, accent = if (running) Mint else Amber) {
-                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    GlassCard(onClick = onGoMcp, accent = if (running) Mint else Violet) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            IconTile(
+                                icon = SvIcons.terminal,
+                                tint = if (running) Mint else TilePurple,
+                                size = 42.dp,
+                                iconSize = 21.dp,
+                                corner = 13.dp,
+                            )
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    if (running) "Local MCP service running" else "Local MCP service stopped",
+                                    if (running) "Local AI connection is live" else "Connect a local AI",
                                     style = MaterialTheme.typography.titleMedium,
                                 )
                                 Text(
                                     if (running) "${m?.str("endpoint").orEmpty()} · ${m?.str("mode", "loopback")}"
-                                    else "Tap to start the phone-hosted server or create a client token.",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    else "Phone-hosted MCP · scoped tokens · loopback by default",
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Pill(if (running) "LIVE" else "OFF", if (running) Mint else Amber)
+                            Pill(if (running) "LIVE" else "SETUP", if (running) Mint else VioletBright)
+                            SvIcon(SvIcons.chevron_right, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                     val projects = d.arr("active_projects").objects()
                     if (projects.isNotEmpty()) {
-                        SectionTitle("Important projects")
-                        projects.take(3).forEach { p ->
-                            GlassCard(onClick = { onOpenProject(p.str("id")) }, accent = Cyan) {
-                                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(p.str("name", "Project"), style = MaterialTheme.typography.titleMedium)
-                                        Text(
-                                            p.str("description").ifBlank { "Active project" },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 2,
-                                        )
-                                    }
-                                    Pill(p.str("status", "active"), Cyan)
-                                }
-                            }
-                            Spacer(Modifier.height(8.dp))
-                        }
+                        SectionHeader("Active projects", actionLabel = "See all", onAction = onGoProjects)
                     }
-                    SectionTitle("Recent memories")
+                } else if (!loading) {
+                    Spacer(Modifier.height(20.dp))
                 }
             }
             if (data != null) {
-                val recent = data!!.arr("recent_memories").objects()
+                val d = data!!
+                val projects = d.arr("active_projects").objects()
+                if (projects.isNotEmpty()) {
+                    items(projects.take(3).size) { index ->
+                        val p = projects[index]
+                        val accent = parseHexColor(p.str("color", "#8B5CF6"))
+                        GlassCard(onClick = { onOpenProject(p.str("id")) }, accent = accent, padding = 12.dp) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                IconTile(icon = SvIcons.folder_managed, tint = accent, size = 42.dp, iconSize = 21.dp, corner = 13.dp)
+                                Column(Modifier.weight(1f)) {
+                                    Text(p.str("name", "Project"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "${p.optInt("memory_count")} memories · ${p.optInt("decision_count")} decisions",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                                SvIcon(SvIcons.chevron_right, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+                item {
+                    SectionHeader("Recent memories", actionLabel = "View all", onAction = onGoMemories)
+                }
+                val recent = d.arr("recent_memories").objects()
                 if (recent.isEmpty()) {
-                    item { EmptyState("No memories yet", "Capture your first thought, link, or file.") }
+                    item { EmptyState("No memories yet", "Capture your first thought, link or file.", icon = SvIcons.note_add) }
                 }
                 items(recent.size) { index ->
                     val m = recent[index]
                     MemoryCard(m, onClick = { onOpenMemory(m.str("id")) })
                 }
                 item {
-                    val storage = data!!.obj("storage")
-                    SectionTitle("Storage")
-                    GlassCard {
-                        MetaRow("Database", formatBytes(storage.optLong("db_bytes")))
-                        MetaRow("Attachments", formatBytes(storage.optLong("attachments_bytes")))
-                        MetaRow("Total", formatBytes(storage.optLong("total_bytes")))
-                        MetaRow("Memories", storage.optInt("memory_count").toString())
-                        MetaRow("Files", storage.optInt("attachment_count").toString())
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    Text(
-                        "Local-first · field-encrypted at rest · no analytics",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(18.dp))
-                }
-            }
-            item {
-                if (data != null && !loading) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    val storage = d.obj("storage")
+                    SectionHeader("Storage", actionLabel = "Manage", onAction = onGoStorage)
+                    StorageOverviewCard(storage)
+                    Spacer(Modifier.height(12.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                         SecondaryButton("Refresh", onClick = { refresh() })
                     }
+                    Spacer(Modifier.height(4.dp))
+                    BrandPromiseStrip()
                 }
             }
         }
     }
 }
 
-private fun refinishLock(repo: VaultRepository, onLock: () -> Unit) {
-    repo.lock()
-    onLock()
+@Composable
+private fun VaultPulseCard(d: JSONObject) {
+    val total = d.optInt("total_memories")
+    val raw = d.optInt("raw_count")
+    val processed = d.optInt("processed_count")
+    val longTerm = d.optInt("long_term_count")
+    val decisions = d.optInt("decision_count")
+    val layers = listOf(
+        Triple("Raw", raw, Violet),
+        Triple("Processed", processed, Cyan),
+        Triple("Long-term", longTerm, Mint),
+        Triple("Decisions", decisions, Amber),
+    )
+    GlassCard(accent = Violet, padding = 18.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            IconTile(icon = SvIcons.gem, tint = Violet, size = 46.dp, iconSize = 24.dp, corner = 14.dp)
+            Column(Modifier.weight(1f)) {
+                Text("Vault pulse", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "Encrypted locally · ${d.optInt("total_projects")} project${if (d.optInt("total_projects") == 1) "" else "s"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Pill("SEALED", Mint)
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                total.toString(),
+                style = MaterialTheme.typography.displaySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (total == 1) "memory" else "memories",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 5.dp),
+            )
+            Spacer(Modifier.weight(1f))
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    if (d.optInt("needs_review_count") > 0) "${d.optInt("needs_review_count")} to review" else "All caught up",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (d.optInt("needs_review_count") > 0) Amber else Mint,
+                )
+                Text(
+                    "${d.optInt("active_clients")} active AI token${if (d.optInt("active_clients") == 1) "" else "s"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        // Truthful layer distribution derived from real Rust counts. No target or quota.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            if (total > 0) {
+                layers.forEach { (_, count, color) ->
+                    if (count > 0) {
+                        Box(
+                            modifier = Modifier
+                                .weight(count.toFloat())
+                                .fillMaxHeight()
+                                .background(color),
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+            layers.filter { it.second > 0 }.take(4).forEach { (name, count, color) ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(color),
+                    )
+                    Text("$name $count", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (total == 0) {
+                Text("Capture a note to begin", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickActionTile(
+    icon: Int,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    badge: String? = null,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f))
+            .svPressScale(interactionSource = interaction)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(vertical = 12.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Box {
+            IconTile(icon = icon, tint = tint, size = 40.dp, iconSize = 20.dp, corner = 13.dp)
+            if (badge != null) {
+                Text(
+                    badge,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = Color(0xFF1A1033),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .clip(RoundedCornerShape(50))
+                        .background(Amber)
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
+        }
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun StorageOverviewCard(storage: JSONObject) {
+    val db = storage.optLong("db_bytes").coerceAtLeast(0)
+    val attachments = storage.optLong("attachments_bytes").coerceAtLeast(0)
+    val total = (db + attachments).coerceAtLeast(1)
+    GlassCard(padding = 14.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            IconTile(icon = SvIcons.storage, tint = Cyan, size = 40.dp, iconSize = 20.dp, corner = 13.dp)
+            Column(Modifier.weight(1f)) {
+                Text(formatBytes(storage.optLong("total_bytes")), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "${storage.optInt("memory_count")} memories · ${storage.optInt("attachment_count")} files",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(formatBytes(db), style = MaterialTheme.typography.labelMedium, color = VioletBright)
+                Text(formatBytes(attachments), style = MaterialTheme.typography.labelMedium, color = Cyan)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            if (db > 0) Box(Modifier.weight(db.toFloat() / total).fillMaxHeight().background(Violet))
+            if (attachments > 0) Box(Modifier.weight(attachments.toFloat() / total).fillMaxHeight().background(Cyan))
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Database", style = MaterialTheme.typography.labelSmall, color = VioletBright)
+            Text("Attachments", style = MaterialTheme.typography.labelSmall, color = Cyan)
+        }
+    }
 }
 
 fun formatBytes(bytes: Long): String {
@@ -218,7 +420,7 @@ fun relativeTime(ms: Long): String {
     }
 }
 
-fun layerColor(layer: String): androidx.compose.ui.graphics.Color = when (layer) {
+fun layerColor(layer: String): Color = when (layer) {
     "decision", "historical_decision" -> Mint
     "long_term" -> Cyan
     "project_context" -> VioletBright
@@ -226,32 +428,84 @@ fun layerColor(layer: String): androidx.compose.ui.graphics.Color = when (layer)
     else -> Violet
 }
 
+fun kindColor(kind: String): Color = when (kind) {
+    "document", "pdf" -> TileBlue
+    "image", "screenshot" -> TilePink
+    "audio", "voice" -> TileOrange
+    "url" -> TileCyan
+    "conversation" -> TileIndigo
+    "decision" -> TileMint
+    "project" -> TilePurple
+    "concept" -> TileYellow
+    "person", "entity" -> TileCyan
+    "topic" -> TileOrange
+    else -> TilePurple
+}
+
+fun kindIcon(kind: String): Int = when (kind) {
+    "document", "pdf" -> SvIcons.document
+    "image", "screenshot" -> SvIcons.library
+    "audio", "voice" -> SvIcons.volume
+    "url" -> SvIcons.link
+    "conversation" -> SvIcons.forum
+    "decision" -> SvIcons.verified
+    "project" -> SvIcons.task
+    "concept" -> SvIcons.lightbulb
+    "person", "entity" -> SvIcons.account
+    "topic" -> SvIcons.tag
+    else -> SvIcons.notes
+}
+
 @Composable
 fun MemoryCard(m: JSONObject, onClick: () -> Unit) {
     val layer = m.str("layer", "raw")
-    GlassCard(onClick = onClick, accent = layerColor(layer)) {
-        Row(modifier = Modifier.fillMaxWidth()) {
+    val kind = m.str("kind", "note")
+    val accent = kindColor(kind)
+    GlassCard(onClick = onClick, accent = layerColor(layer), padding = 12.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            IconTile(icon = kindIcon(kind), tint = accent, size = 44.dp, iconSize = 22.dp, corner = 14.dp)
             Column(modifier = Modifier.weight(1f)) {
-                Text(m.str("title", "Untitled"), style = MaterialTheme.typography.titleMedium, maxLines = 2)
-                Spacer(Modifier.height(3.dp))
                 Text(
-                    m.str("summary"),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    m.str("title", "Untitled"),
+                    style = MaterialTheme.typography.titleMedium,
                     maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                val summary = m.str("summary")
+                if (summary.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.height(7.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Pill(layer.replace('_', ' '), layerColor(layer))
+                    if (m.optBoolean("locked")) Pill("locked", Amber)
+                    if (m.optBoolean("pinned")) Pill("pinned", VioletBright)
+                    if (m.str("sensitivity", "normal") != "normal") Pill(m.str("sensitivity"), Rose)
+                    if (m.optInt("attachment_count") > 0) Pill("${m.optInt("attachment_count")} files", Cyan)
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        relativeTime(m.optLong("updated_at")),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
             }
-            Spacer(Modifier.height(1.dp))
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Pill(layer.replace('_', ' '), layerColor(layer))
-            Pill(m.str("kind", "note"), MaterialTheme.colorScheme.primary)
-            if (m.optBoolean("locked")) Pill("locked", Amber)
-            if (m.str("sensitivity", "normal") != "normal") Pill(m.str("sensitivity"), Rose)
-            if (m.optInt("attachment_count") > 0) Pill("${m.optInt("attachment_count")} files", Cyan)
-            Spacer(Modifier.weight(1f))
-            Text(relativeTime(m.optLong("updated_at")), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SvIcon(SvIcons.chevron_right, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

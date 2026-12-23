@@ -109,6 +109,11 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
             let filter: ListFilter = from_args(args)?;
             Ok(serde_json::to_value(vault.list_memories(&filter)?)?)
         }
+        "folders.list" => Ok(serde_json::to_value(vault.folder_overview()?)?),
+        "documents.list" => {
+            let limit = opt_i64(args, "limit");
+            Ok(serde_json::to_value(vault.list_documents(limit)?)?)
+        }
         "memories.get" => {
             let id = arg_str(args, "id")?;
             let include_deleted = opt_bool(args, "include_deleted").unwrap_or(false);

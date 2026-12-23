@@ -17,14 +17,14 @@
 
 ## Lifecycle
 
-1. User taps **Start service** on the **AI connections** screen (or boot recovery runs with explicit opt-in).
+1. User taps **Start service** on the **MCP Connections** screen (or boot recovery runs with explicit opt-in).
 2. `ContextCompat.startForegroundService` launches `McpService` with `ACTION_START`, port and LAN flag.
 3. `onStartCommand` immediately calls `startForeground` with a low-importance notification ("Starting local MCP service"), then a single background executor starts the Rust server.
 4. On success the notification updates to "SecretVault MCP is running" with the endpoint/mode and **Open SecretVault** / **Stop service** actions.
 5. On failure `last_error` is stored, the foreground notification is removed, the service stops, and the UI shows an honest error instead of claiming the server is running.
 6. `onDestroy` stops the Rust server handle and marks state stopped (only if a wrapped key still exists, so a completed vault wipe is never repopulated with service preferences). `ACTION_STOP` marks stopping and calls `stopSelf()`.
 
-The notification tap opens `MainActivity` with `open_route=mcp`, navigating to the **AI connections** screen.
+The notification tap opens `MainActivity` with `open_route=mcp`, navigating to the **MCP Connections** screen.
 
 ## Manifest declarations
 
@@ -35,7 +35,7 @@ The notification tap opens `MainActivity` with `open_route=mcp`, navigating to t
 
 ## Notification permission
 
-On Android 13+ the **AI connections** screen requests `POST_NOTIFICATIONS` before starting the service. Denial is surfaced honestly: Android may hide the notification and the service may be less reliable; the UI does not pretend permission was granted.
+On Android 13+ the **MCP Connections** screen requests `POST_NOTIFICATIONS` before starting the service. Denial is surfaced honestly: Android may hide the notification and the service may be less reliable; the UI does not pretend permission was granted.
 
 ## Boot recovery
 
@@ -49,7 +49,7 @@ Wiping the vault stops the service, stops the native service handle, deletes vau
 
 - Android can stop the foreground service on low memory, force-stop, or OEM battery restrictions (some OEMs are aggressive even for foreground services).
 - Notification permission denial can affect reliability and notification visibility.
-- No 24/7 uptime guarantee is made. Users should check **AI connections** if a client disconnects.
+- No 24/7 uptime guarantee is made. Users should check **MCP Connections** if a client disconnects.
 - Boot recovery requires the user to have unlocked the app at least once so the wrapped key exists.
 - Runtime verification of service lifecycle, notification actions, boot receiver and JNI on a physical device was **not possible in this environment** (no device/emulator/adb); these paths are implemented and compile into the release APK but require device testing before production claims.
 
@@ -61,5 +61,5 @@ Wiping the vault stops the service, stops the native service handle, deletes vau
 4. Kill app / reboot with "Resume after restart" on → confirm recovery; repeat with it off → confirm no auto-start.
 5. Deny notification permission on Android 13+ → confirm honest warning and behavior.
 6. Enable LAN mode → confirm private peer works, public IP/host mismatch or wrong Host port is rejected, token still required.
-7. Run **Test connection** on **AI connections** with and without a valid token → confirm health/auth results.
+7. Run **Test connection** on **MCP Connections** with and without a valid token → confirm health/auth results.
 8. Wipe the vault → confirm service stops, cache and preferences are cleared, and onboarding returns without auto-restarting the service.

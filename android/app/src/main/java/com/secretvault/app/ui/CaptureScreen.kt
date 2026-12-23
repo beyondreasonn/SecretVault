@@ -1,15 +1,16 @@
 package com.secretvault.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -20,19 +21,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.secretvault.app.data.VaultRepository
-import com.secretvault.app.data.arr
 import com.secretvault.app.data.str
-import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
 private val KINDS = listOf("note", "text", "url", "document", "conversation", "decision", "concept", "person", "topic", "other")
 private val LAYERS = listOf("raw", "processed", "long_term", "project_context", "decision")
 
+/**
+ * Quick capture composer. Content is handed to the Rust core, which encrypts
+ * and indexes it before any bytes reach SQLite.
+ */
 @Composable
 fun CaptureScreen(repo: VaultRepository, initialContent: String = "", onSaved: (String) -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -54,7 +58,12 @@ fun CaptureScreen(repo: VaultRepository, initialContent: String = "", onSaved: (
     var error by remember { mutableStateOf<String?>(null) }
     var savedId by remember { mutableStateOf<String?>(null) }
 
-    SvScaffold(title = "Quick capture", subtitle = "Encrypted before it touches disk", onBack = onBack) { padding ->
+    SvScaffold(
+        title = "Quick capture",
+        subtitle = "Encrypted before it touches disk",
+        onBack = onBack,
+        actions = { Pill("LOCAL", Mint) },
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -64,35 +73,76 @@ fun CaptureScreen(repo: VaultRepository, initialContent: String = "", onSaved: (
         ) {
             ErrorBanner(error) { error = null }
             if (savedId != null) {
-                GlassCard(accent = Mint) {
-                    Text("Saved", style = MaterialTheme.typography.titleMedium, color = Mint)
-                    Text("Memory ${savedId!!.take(8)}… stored locally and queued for processing.", style = MaterialTheme.typography.bodyMedium)
+                GlassCard(accent = Mint, padding = 14.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        IconTile(icon = SvIcons.check_circle, tint = Mint, size = 40.dp, iconSize = 20.dp, corner = 13.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text("Saved to your vault", style = MaterialTheme.typography.titleMedium, color = Mint)
+                            Text(
+                                "Memory ${savedId!!.take(8)}… is stored locally and queued for processing.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
             }
-            SvTextField(title, { title = it }, "Title (optional)")
-            Spacer(Modifier.height(10.dp))
-            SvTextField(
-                content, { content = it }, "What do you want to remember?",
-                singleLine = false, minLines = 6, maxLines = 14,
-            )
-            Spacer(Modifier.height(12.dp))
+
+            GlassCard(accent = Violet, padding = 16.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    IconTile(icon = SvIcons.note_add, tint = TilePurple, size = 44.dp, iconSize = 22.dp, corner = 14.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text("What do you want to keep?", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            "Notes, snippets, links and decisions — all sealed on this phone.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                SvTextField(title, { title = it }, "Title (optional)")
+                Spacer(Modifier.height(8.dp))
+                SvTextField(
+                    content, { content = it }, "Write a note, paste a link, record a thought…",
+                    singleLine = false, minLines = 6, maxLines = 16,
+                )
+            }
+
             SectionTitle("Type")
             ChoiceRow(options = KINDS, selected = kind, onSelect = { kind = it }, color = Violet)
             SectionTitle("Layer")
             ChoiceRow(options = LAYERS, selected = layer, onSelect = { layer = it }, color = Cyan)
-            Spacer(Modifier.height(10.dp))
-            SvTextField(project, { project = it }, "Project (optional, created if new)")
-            Spacer(Modifier.height(10.dp))
-            SvTextField(tags, { tags = it }, "Tags, comma separated")
-            Spacer(Modifier.height(12.dp))
-            SectionTitle("Sensitivity")
-            ChoiceRow(options = listOf("normal", "sensitive", "restricted"), selected = sensitivity, onSelect = { sensitivity = it }, color = Rose)
-            Spacer(Modifier.height(6.dp))
-            ToggleRow("Lock from AI", "Locked memories never appear in MCP responses or backups", locked) { locked = it }
-            ToggleRow("Pin", "Pinned memories rank higher on the dashboard", pinned) { pinned = it }
-            Spacer(Modifier.height(10.dp))
-            PrimaryButton("Capture memory", loading = loading, onClick = {
+
+            Spacer(Modifier.height(14.dp))
+            CollapsibleCard(
+                title = "Organize & privacy",
+                subtitle = "Project, tags, sensitivity and AI lock",
+                icon = SvIcons.tune,
+                iconTint = Amber,
+                accent = Amber,
+                initiallyExpanded = project.isNotBlank() || tags.isNotBlank() || locked || pinned || sensitivity != "normal",
+            ) {
+                SvTextField(project, { project = it }, "Project (optional, created if new)", leadingIcon = SvIcons.folder_managed)
+                Spacer(Modifier.height(8.dp))
+                SvTextField(tags, { tags = it }, "Tags, comma separated", leadingIcon = SvIcons.tag)
+                Spacer(Modifier.height(10.dp))
+                Text("Sensitivity", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                ChoiceRow(
+                    options = listOf("normal", "sensitive", "restricted"),
+                    selected = sensitivity,
+                    onSelect = { sensitivity = it },
+                    color = Rose,
+                )
+                Spacer(Modifier.height(4.dp))
+                ToggleRow("Lock from AI", "Locked memories never appear in MCP responses or backups", locked) { locked = it }
+                ToggleRow("Pin", "Pinned memories rank higher on the dashboard", pinned) { pinned = it }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            PrimaryButton("Capture memory", modifier = Modifier.fillMaxWidth(), loading = loading, onClick = {
                 if (content.isBlank()) {
                     error = "Write something to remember first."
                     return@PrimaryButton
@@ -115,16 +165,19 @@ fun CaptureScreen(repo: VaultRepository, initialContent: String = "", onSaved: (
                     title = ""; content = ""; tags = ""; locked = false; pinned = false
                 }
             })
-            Spacer(Modifier.height(8.dp))
             if (savedId != null) {
-                SecondaryButton("Open saved memory", modifier = Modifier.fillMaxWidth(), onClick = { onSaved(savedId!!) })
                 Spacer(Modifier.height(8.dp))
+                SecondaryButton("Open saved memory", modifier = Modifier.fillMaxWidth(), onClick = { onSaved(savedId!!) })
             }
-            Text(
-                "Decision lines like “Decision: …” are extracted into reviewable decision memories. Duplicate content is detected locally via a keyed hash.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SvIcon(SvIcons.lightbulb, null, Modifier.size(15.dp), tint = Amber)
+                Text(
+                    "Lines starting with “Decision:” become reviewable decision memories. Duplicate content is detected locally with a keyed hash.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -144,4 +197,3 @@ fun ChoiceRow(options: List<String>, selected: String, onSelect: (String) -> Uni
         }
     }
 }
-

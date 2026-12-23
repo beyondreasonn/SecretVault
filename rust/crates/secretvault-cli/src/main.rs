@@ -921,6 +921,49 @@ fn run_benchmark(count: usize, queries: usize) -> Result<(), String> {
         );
     }
 
+    // Rust-side UI aggregate queries replace loading/decrypting hundreds of
+    // full memory rows over JNI just to show folder or document lists.
+    let mut ui_overview = serde_json::Map::new();
+    for (name, op, args) in [
+        ("folders_list", "folders.list", json!({})),
+        ("documents_list", "documents.list", json!({"limit": 500})),
+    ] {
+        let mut samples = Vec::with_capacity(20);
+        let mut payload_bytes = 0usize;
+        let mut item_count = 0usize;
+        for i in 0..20 {
+            let start = Instant::now();
+            let res = dispatch(&vault, op, &args);
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            if i == 0 {
+                payload_bytes = serde_json::to_vec(&res).map(|v| v.len()).unwrap_or(0);
+                let data = res.get("data");
+                item_count = if name == "folders_list" {
+                    data.and_then(|d| d.get("folders"))
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.len())
+                        .unwrap_or(0)
+                } else {
+                    data.and_then(|v| v.as_array())
+                        .map(|a| a.len())
+                        .unwrap_or(0)
+                };
+            }
+            samples.push(elapsed);
+        }
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        ui_overview.insert(
+            name.to_string(),
+            json!({
+                "samples": samples.len(),
+                "p50_ms": percentile(&samples, 0.50),
+                "p95_ms": percentile(&samples, 0.95),
+                "items": item_count,
+                "payload_bytes": payload_bytes,
+            }),
+        );
+    }
+
     let db_bytes = fs::metadata(tmp.join("bench.db"))
         .map(|m| m.len())
         .unwrap_or(0);
@@ -945,6 +988,7 @@ fn run_benchmark(count: usize, queries: usize) -> Result<(), String> {
         "peak_rss_kb": peak_rss_kb,
         "search": results,
         "global_search": global_results,
+        "ui_overview": ui_overview,
         "environment": {
             "version": env!("CARGO_PKG_VERSION"),
             "target_arch": std::env::consts::ARCH,

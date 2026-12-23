@@ -1,5 +1,7 @@
 package com.secretvault.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -10,8 +12,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -25,8 +30,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.secretvault.app.data.VaultRepository
 import com.secretvault.app.data.obj
@@ -62,6 +71,7 @@ fun ConnectedClientsScreen(
     var selectedScopes by remember { mutableStateOf(setOf("memory:read")) }
     var createdToken by remember { mutableStateOf<String?>(null) }
     var createdName by remember { mutableStateOf("") }
+    var copied by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
     fun load() {
@@ -72,12 +82,14 @@ fun ConnectedClientsScreen(
     }
     LaunchedEffect(Unit) { load() }
 
+    val running = status?.optBoolean("running") == true
+
     SvScaffold(
         title = "Connected clients",
         subtitle = "Scoped bearer tokens · hashed at rest",
         onBack = onBack,
         actions = {
-            TextButton(onClick = onOpenPermissions) { Text("Permissions") }
+            SvGlassIconButton(icon = SvIcons.shield, contentDescription = "Permissions", onClick = onOpenPermissions)
         },
     ) { padding ->
         LazyColumn(
@@ -86,73 +98,141 @@ fun ConnectedClientsScreen(
         ) {
             item {
                 ErrorBanner(error) { error = null }
-                val s = status
-                GlassCard(accent = if (s?.optBoolean("running") == true) Mint else Violet) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                GlassCard(accent = if (running) Mint else Violet, padding = 16.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        IconTile(
+                            icon = SvIcons.terminal,
+                            tint = if (running) Mint else TilePurple,
+                            size = 44.dp,
+                            iconSize = 22.dp,
+                            corner = 14.dp,
+                        )
                         Column(Modifier.weight(1f)) {
-                            Text("Local MCP service", style = MaterialTheme.typography.titleMedium)
+                            Text("Local MCP service", style = MaterialTheme.typography.titleLarge)
                             Text(
-                                if (s?.optBoolean("running") == true) "${s.optInt("active_clients")} active client(s) · ${s.str("endpoint")}"
+                                if (running) "${status?.optInt("active_clients") ?: 0} active client(s) · ${status?.str("endpoint").orEmpty()}"
                                 else "Stopped — tokens are kept, but no AI client can connect until the service starts.",
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Pill(if (s?.optBoolean("running") == true) "LIVE" else "OFF", if (s?.optBoolean("running") == true) Mint else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Pill(if (running) "LIVE" else "OFF", if (running) Mint else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    Spacer(Modifier.height(12.dp))
+                    PrimaryButton("New client token", modifier = Modifier.fillMaxWidth()) {
+                        showCreate = true; createdToken = null; copied = false; error = null
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    SecondaryButton("Review permissions", modifier = Modifier.fillMaxWidth(), onClick = onOpenPermissions)
                 }
-                Spacer(Modifier.height(6.dp))
-                PrimaryButton("New client token", Modifier.fillMaxWidth()) {
-                    showCreate = true; createdToken = null; error = null
-                }
+
                 val token = createdToken
                 if (token != null) {
-                    GlassCard(accent = Amber) {
-                        Text("Token for ${createdName.ifBlank { "client" }}", style = MaterialTheme.typography.titleMedium, color = Amber)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Shown once. Only a SHA-256 hash is stored in the encrypted vault.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(token, style = MaterialTheme.typography.bodyMedium)
-                        Spacer(Modifier.height(6.dp))
-                        SecondaryButton("Copy token", modifier = Modifier.fillMaxWidth()) {
-                            clipboard.setText(AnnotatedString(token))
+                    Spacer(Modifier.height(10.dp))
+                    GlassCard(accent = Amber, padding = 16.dp) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            IconTile(icon = SvIcons.key, tint = Amber, size = 40.dp, iconSize = 20.dp, corner = 13.dp)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "Token for ${createdName.ifBlank { "client" }}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Amber,
+                                )
+                                Text(
+                                    "Shown once. Only a SHA-256 hash is stored in the encrypted vault.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
-                        Spacer(Modifier.height(4.dp))
-                        SecondaryButton("Dismiss token", modifier = Modifier.fillMaxWidth()) { createdToken = null }
+                        Spacer(Modifier.height(10.dp))
+                        SelectionContainer {
+                            Text(
+                                token,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.background)
+                                    .border(1.dp, Amber.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                    .padding(12.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            PrimaryButton(if (copied) "Copied" else "Copy token", Modifier.weight(1f)) {
+                                clipboard.setText(AnnotatedString(token))
+                                copied = true
+                            }
+                            SecondaryButton("Dismiss", Modifier.weight(1f)) { createdToken = null }
+                        }
                     }
                 }
-                SectionTitle("Clients (${clients.size})")
+                SectionHeader("Clients", actionLabel = "Refresh", onAction = { load() })
             }
-            if (clients.isEmpty() && !loading) {
-                item { EmptyState("No AI clients yet", "Create a scoped bearer token for an MCP-compatible AI on this phone.") }
+
+            if (loading && clients.isEmpty()) {
+                item {
+                    SkeletonList(3)
+                    LoadingRow("Opening client registry…")
+                }
+            } else if (clients.isEmpty()) {
+                item {
+                    EmptyState(
+                        title = "No AI clients yet",
+                        detail = "Create a scoped bearer token for an MCP-compatible AI running locally or on your private Wi-Fi.",
+                        icon = SvIcons.devices,
+                    )
+                }
             }
+
             items(clients, key = { it.str("id") }) { c ->
                 val active = c.optBoolean("active")
-                GlassCard(accent = if (active) Mint else MaterialTheme.colorScheme.outline) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                GlassCard(accent = if (active) Mint else MaterialTheme.colorScheme.outline, padding = 14.dp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        IconTile(
+                            icon = if (active) SvIcons.devices else SvIcons.lock,
+                            tint = if (active) Mint else MaterialTheme.colorScheme.outline,
+                            size = 42.dp,
+                            iconSize = 21.dp,
+                            corner = 13.dp,
+                        )
                         Column(Modifier.weight(1f)) {
-                            Text(c.str("name"), style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                c.str("name"),
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             Text(
                                 "Prefix ${c.str("token_prefix")} · created ${relativeTime(c.optLong("created_at"))}" +
                                     (c.optLong("last_used_at").takeIf { it > 0 }?.let { " · used ${relativeTime(it)}" } ?: ""),
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Pill(if (active) "active" else "revoked", if (active) Mint else Rose)
                     }
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        c.optJSONArray("scopes")?.let { arr ->
-                            for (i in 0 until arr.length()) Pill(arr.optString(i), VioletBright)
+                        val scopes = c.optJSONArray("scopes")
+                        if (scopes == null || scopes.length() == 0) {
+                            Pill("no scopes", Amber)
+                        } else {
+                            for (i in 0 until scopes.length()) Pill(scopes.optString(i), VioletBright)
                         }
                     }
                     if (active) {
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             SecondaryButton("Revoke", Modifier.weight(1f)) {
                                 runner.run({ }, { error = it }) {
@@ -173,36 +253,41 @@ fun ConnectedClientsScreen(
 
     if (showCreate) {
         AlertDialog(
-            onDismissRequest = { showCreate = false },
+            onDismissRequest = { if (!busy) showCreate = false },
+            shape = RoundedCornerShape(SvRadius.sheet),
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("New MCP client", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Column {
-                    SvTextField(newName, { newName = it }, "Client name (e.g. Claude Desktop)")
-                    Spacer(Modifier.height(8.dp))
-                    Text("Scopes", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.height(6.dp))
+                    ErrorBanner(error) { error = null }
+                    SvTextField(newName, { newName = it }, "Client name (e.g. Claude Code)", leadingIcon = SvIcons.devices)
+                    Spacer(Modifier.height(10.dp))
+                    Text("Scopes", style = MaterialTheme.typography.labelLarge, color = VioletBright)
+                    Spacer(Modifier.height(4.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         ALL_SCOPES.forEach { sc ->
                             val enabled = sc in selectedScopes
                             SvFilterChip(
                                 text = sc,
                                 selected = enabled,
-                                color = Violet,
+                                color = if (sc == "memory:read:sensitive") Amber else if (sc == "memory:delete") Rose else Violet,
                                 onClick = { selectedScopes = if (enabled) selectedScopes - sc else selectedScopes + sc },
                             )
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
                         "memory:read is usually required. memory:delete lets the AI soft-delete unlocked memories with explicit confirm=true. Locked memories are never visible.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = selectedScopes.isNotEmpty(),
+                    enabled = selectedScopes.isNotEmpty() && !busy,
                     onClick = {
                         val scopes = selectedScopes.toList()
                         runner.run({ busy = it }, { error = it }) {
@@ -212,16 +297,20 @@ fun ConnectedClientsScreen(
                             )
                             createdToken = res.str("token")
                             createdName = res.obj("client").str("name")
+                            copied = false
                             showCreate = false
                             newName = ""
                             selectedScopes = setOf("memory:read")
                             load()
                         }
                     },
-                ) { Text(if (busy) "Creating…" else "Create token") }
+                ) { Text(if (busy) "Creating…" else "Create token", color = MaterialTheme.colorScheme.primary) }
             },
-            dismissButton = { TextButton(onClick = { showCreate = false }) { Text("Cancel") } },
-            containerColor = MaterialTheme.colorScheme.surface,
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { showCreate = false }) {
+                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
         )
     }
 }

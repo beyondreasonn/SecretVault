@@ -3,12 +3,16 @@ package com.secretvault.app.ui
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -25,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.secretvault.app.data.VaultRepository
@@ -36,7 +41,7 @@ import org.json.JSONObject
 
 private val DOCUMENT_KINDS = setOf("document", "pdf", "image", "screenshot", "audio", "voice", "url")
 
-/** Screen 10 of 17: Document viewer. Lists imported material and displays a memory/document with attachments. */
+/** Screen 10 of 17: Document viewer. Lists imported material and displays documents. */
 @Composable
 fun DocumentViewerScreen(
     repo: VaultRepository,
@@ -52,6 +57,7 @@ fun DocumentViewerScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DocumentLibrary(repo: VaultRepository, onBack: () -> Unit, onOpenDocument: (String) -> Unit) {
     val scope = rememberCoroutineScope()
@@ -59,52 +65,113 @@ private fun DocumentLibrary(repo: VaultRepository, onBack: () -> Unit, onOpenDoc
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var docs by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var filter by remember { mutableStateOf("all") }
 
-    LaunchedEffect(Unit) {
+    fun load() {
         runner.run({ loading = it }, { error = it }) {
-            val all = repo.callArray("memories.list", JSONObject().put("limit", 500)).objects()
-            docs = all.filter {
-                it.str("kind") in DOCUMENT_KINDS || it.str("source_type") == "import" ||
-                    it.str("source_type") == "starter" || it.optInt("attachment_count") > 0
-            }.sortedByDescending { it.optLong("updated_at") }
+            docs = repo.callArray("documents.list", JSONObject().put("limit", 500)).objects()
         }
     }
-    SvScaffold(title = "Document viewer", subtitle = "Read imported notes, files and references", onBack = onBack) { padding ->
+    LaunchedEffect(Unit) { load() }
+
+    val visible = docs.filter { d ->
+        when (filter) {
+            "files" -> d.optInt("attachment_count") > 0
+            "docs" -> d.str("kind") in DOCUMENT_KINDS && d.str("kind") != "url"
+            "links" -> d.str("kind") == "url"
+            else -> true
+        }
+    }
+
+    SvScaffold(
+        title = "Document Viewer",
+        subtitle = "${visible.size} of ${docs.size} local items",
+        onBack = onBack,
+        actions = {
+            SvGlassIconButton(icon = SvIcons.refresh, contentDescription = "Refresh documents", onClick = { load() })
+        },
+    ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             ErrorBanner(error) { error = null }
-            GlassCard(accent = Cyan) {
-                Text("A local reading view", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Open Markdown notes, imported documents, URLs and attachments. Attachment bytes are encrypted at rest and can be exported to another app with your explicit action.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            GlassCard(accent = Cyan, padding = 14.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    IconTile(icon = SvIcons.document, tint = TileCyan, size = 44.dp, iconSize = 22.dp, corner = 14.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text("A local reading view", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            "Markdown notes, imports and attachments. Files stay encrypted until you export them.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
             Spacer(Modifier.height(10.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("all" to "All", "docs" to "Documents", "files" to "With files", "links" to "Links").forEach { (key, label) ->
+                    SvFilterChip(
+                        text = label,
+                        selected = filter == key,
+                        color = Cyan,
+                        onClick = { filter = key },
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             if (loading && docs.isEmpty()) {
-                SkeletonList(4); LoadingRow("Indexing documents…")
+                SkeletonList(4)
+                LoadingRow("Indexing documents…")
             } else if (docs.isEmpty()) {
-                EmptyState("No documents yet", "Import a file from Memory details or import the Starter Vault to read sample notes.")
+                EmptyState(
+                    title = "No documents yet",
+                    detail = "Import a file from Memory details or import the Starter Vault to read sample notes.",
+                    icon = SvIcons.document,
+                )
+            } else if (visible.isEmpty()) {
+                EmptyState(
+                    title = "Nothing in this filter",
+                    detail = "Choose All or another filter to see local documents.",
+                    icon = SvIcons.filter,
+                )
             } else {
-                androidx.compose.foundation.lazy.LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(docs, key = { it.str("id") }) { d ->
-                        GlassCard(onClick = { onOpenDocument(d.str("id")) }, accent = if (d.optInt("attachment_count") > 0) Cyan else Violet) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(visible, key = { it.str("id") }) { d ->
+                        val kind = d.str("kind", "note")
+                        val accent = if (d.optInt("attachment_count") > 0) TileBlue else kindColor(kind)
+                        GlassCard(onClick = { onOpenDocument(d.str("id")) }, accent = accent, padding = 12.dp) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                IconTile(icon = kindIcon(kind), tint = accent, size = 44.dp, iconSize = 22.dp, corner = 14.dp)
                                 Column(Modifier.weight(1f)) {
-                                    Text(d.str("title"), style = MaterialTheme.typography.titleMedium, maxLines = 2)
-                                    Text(d.str("summary"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
-                                }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Pill(d.str("kind", "note"), Violet)
-                                    if (d.optInt("attachment_count") > 0) {
-                                        Spacer(Modifier.height(4.dp))
-                                        Pill("${d.optInt("attachment_count")} file", Cyan)
+                                    Text(
+                                        d.str("title"),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val summary = d.str("summary")
+                                    if (summary.isNotBlank()) {
+                                        Text(
+                                            summary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
+                                    Spacer(Modifier.height(5.dp))
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Pill(kind, Violet)
+                                        if (d.optInt("attachment_count") > 0) Pill("${d.optInt("attachment_count")} file", Cyan)
+                                        if (d.str("folder").isNotBlank()) Pill(d.str("folder"), VioletBright)
+                                    }
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        relativeTime(d.optLong("updated_at")),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
-                            }
-                            if (d.str("folder").isNotBlank()) {
-                                Spacer(Modifier.height(4.dp))
-                                Text(d.str("folder"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                SvIcon(SvIcons.chevron_right, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -115,6 +182,7 @@ private fun DocumentLibrary(repo: VaultRepository, onBack: () -> Unit, onOpenDoc
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DocumentDetail(repo: VaultRepository, memoryId: String, onBack: () -> Unit, onOpenMemory: (String) -> Unit) {
     val context = LocalContext.current
@@ -133,12 +201,16 @@ private fun DocumentDetail(repo: VaultRepository, memoryId: String, onBack: () -
     LaunchedEffect(memoryId) { load() }
 
     SvScaffold(
-        title = "Document viewer",
+        title = "Document Viewer",
         subtitle = detail?.str("title")?.take(40) ?: "Loading",
         onBack = onBack,
         actions = {
             if (detail != null) {
-                androidx.compose.material3.TextButton(onClick = { onOpenMemory(memoryId) }) { Text("Edit") }
+                SvGlassIconButton(
+                    icon = SvIcons.edit,
+                    contentDescription = "Open editable memory details",
+                    onClick = { onOpenMemory(memoryId) },
+                )
             }
         },
     ) { padding ->
@@ -147,24 +219,41 @@ private fun DocumentDetail(repo: VaultRepository, memoryId: String, onBack: () -
         ) {
             ErrorBanner(error) { error = null }
             if (info != null) {
-                Text(info!!, style = MaterialTheme.typography.bodyMedium, color = Mint)
-                Spacer(Modifier.height(6.dp))
+                GlassCard(accent = Mint, padding = 12.dp) {
+                    Text(info!!, style = MaterialTheme.typography.bodyMedium, color = Mint)
+                }
+                Spacer(Modifier.height(8.dp))
             }
             if (loading && detail == null) {
-                SkeletonList(4); LoadingRow("Decrypting document…")
+                SkeletonList(4)
+                LoadingRow("Decrypting document…")
             }
             val d = detail
             if (d != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Pill(d.str("kind"), Violet)
-                    Pill(d.str("layer").replace('_', ' '), layerColor(d.str("layer")))
-                    if (d.str("folder").isNotBlank()) Pill(d.str("folder"), Cyan)
-                    if (d.optBoolean("locked")) Pill("locked", Amber)
+                val kind = d.str("kind", "note")
+                val layer = d.str("layer", "raw")
+                GlassCard(accent = layerColor(layer), padding = 16.dp) {
+                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        IconTile(icon = kindIcon(kind), tint = kindColor(kind), size = 48.dp, iconSize = 24.dp, corner = 15.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text(d.str("title"), style = MaterialTheme.typography.headlineSmall)
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Pill(kind, Violet)
+                                Pill(layer.replace('_', ' '), layerColor(layer))
+                                if (d.str("folder").isNotBlank()) Pill(d.str("folder"), Cyan)
+                                if (d.optBoolean("locked")) Pill("locked", Amber)
+                            }
+                        }
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
-                Text(d.str("title"), style = MaterialTheme.typography.headlineSmall)
-                Spacer(Modifier.height(8.dp))
-                GlassCard {
+                GlassCard(padding = 16.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SvIcon(SvIcons.book, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Document", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.height(7.dp))
                     SelectionContainer {
                         Text(
                             d.str("content").ifBlank { "This document has no extracted text. See its attachments below." },
@@ -174,16 +263,24 @@ private fun DocumentDetail(repo: VaultRepository, memoryId: String, onBack: () -
                 }
                 val attachments = d.arr("attachments").objects()
                 if (attachments.isNotEmpty()) {
-                    SectionTitle("Attachments (${attachments.size})")
+                    SectionHeader("Attachments (${attachments.size})")
                     attachments.forEach { a ->
-                        GlassCard(accent = Cyan) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                        GlassCard(accent = Cyan, padding = 12.dp) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                IconTile(icon = SvIcons.attach, tint = TileCyan, size = 38.dp, iconSize = 18.dp, corner = 12.dp)
                                 Column(Modifier.weight(1f)) {
-                                    Text(a.str("filename", "attachment"), style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        a.str("filename", "attachment"),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                     Text(
                                         "${a.str("mime", "application/octet-stream")} · ${formatBytes(a.optLong("size"))}",
-                                        style = MaterialTheme.typography.labelMedium,
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 SecondaryButton("Export") {

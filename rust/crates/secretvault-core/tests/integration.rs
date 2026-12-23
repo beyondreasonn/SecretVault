@@ -2152,3 +2152,84 @@ fn local_mcp_probe_reports_health_and_accepts_valid_token() {
 
     vault.stop_http_server().unwrap();
 }
+
+#[test]
+fn folder_overview_and_document_list_use_real_rust_counts() {
+    let dir = TempDir::new().unwrap();
+    let vault = Arc::new(open_vault(dir.path()));
+
+    let capture_in =
+        |title: &str, kind: &str, folder: Option<&str>, source_type: &str, source_ref: &str| {
+            vault
+                .capture_memory(
+                    &CaptureInput {
+                        title: title.into(),
+                        content: format!("content for {title}"),
+                        kind: kind.into(),
+                        folder: folder.map(str::to_string),
+                        source_type: source_type.into(),
+                        source_ref: source_ref.into(),
+                        ..Default::default()
+                    },
+                    "user",
+                )
+                .unwrap()
+        };
+
+    capture_in(
+        "Starter note",
+        "note",
+        Some("Projects"),
+        "starter",
+        "starter://Projects/one.md",
+    );
+    capture_in(
+        "Second project note",
+        "note",
+        Some("Projects"),
+        "manual",
+        "",
+    );
+    let doc = capture_in(
+        "Imported PDF",
+        "pdf",
+        Some("Research"),
+        "import",
+        "import://paper.pdf",
+    );
+    capture_in("Loose note", "note", None, "manual", "");
+    let removed = capture_in(
+        "Deleted doc",
+        "document",
+        Some("Projects"),
+        "starter",
+        "starter://Projects/deleted.md",
+    );
+    vault.delete_memory(&removed.summary.id, "user").unwrap();
+
+    let folder_res = dispatch(&vault, "folders.list", &json!({}));
+    assert_eq!(folder_res["ok"], true);
+    let overview = &folder_res["data"];
+    assert_eq!(overview["total_memories"], 4);
+    assert_eq!(overview["starter_count"], 1);
+    let folders = overview["folders"].as_array().unwrap();
+    let find = |name: &str| {
+        folders
+            .iter()
+            .find(|f| f["name"] == name)
+            .unwrap_or_else(|| panic!("missing folder {name}: {folders:?}"))
+    };
+    assert_eq!(find("Projects")["count"], 2);
+    assert_eq!(find("Research")["count"], 1);
+    assert_eq!(find("Unfiled")["count"], 1);
+    assert!(find("Research")["last_updated_at"].as_i64().unwrap() > 0);
+
+    let doc_res = dispatch(&vault, "documents.list", &json!({"limit": 50}));
+    assert_eq!(doc_res["ok"], true);
+    let docs = doc_res["data"].as_array().unwrap();
+    // The imported PDF plus starter notes have document source types; plain manual notes do not.
+    let ids: Vec<&str> = docs.iter().map(|d| d["id"].as_str().unwrap()).collect();
+    assert!(ids.contains(&doc.summary.id.as_str()));
+    assert!(!ids.contains(&removed.summary.id.as_str()));
+    assert!(docs.iter().all(|d| d["title"] != "Loose note"));
+}

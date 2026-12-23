@@ -80,7 +80,7 @@ Allowed scopes: `memory:read`, `memory:write`, `memory:delete`, `memory:read:sen
 
 ## Verification
 
-- Rust unit/integration tests (23 integration tests plus unit tests) cover encrypted-at-rest plaintext scans (including WAL), wrong-key isolation, MCP scope/locked/sensitive enforcement, audit content exclusion, HTTP auth/Host/Origin/port/duplicate-header hardening, rate limits, starter ZIP adversarial cases, backup KDF bounds, token lifecycle and the local loopback probe.
+- Rust unit/integration tests (24 integration tests plus unit tests) cover encrypted-at-rest plaintext scans (including WAL), wrong-key isolation, MCP scope/locked/sensitive enforcement, audit content exclusion, HTTP auth/Host/Origin/port/duplicate-header hardening, rate limits, starter ZIP adversarial cases, backup KDF bounds, token lifecycle and the local loopback probe.
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and the Android release build pass in this environment.
 - Secret/private-material scans over tracked files, Git history and release assets are performed before release; `/dist/` and build outputs are ignored by Git.
 - Device-level verification checklist is in `docs/ANDROID_BACKGROUND_SERVICE.md`; it remains pending because no Android device is available in this environment.

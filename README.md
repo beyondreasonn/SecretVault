@@ -13,6 +13,7 @@ SecretVault is a free, local-first Android app for capturing notes, projects and
 - **Import an organized Starter Vault** — 11 Second Brain categories, 12 reusable templates and clearly fictional sample notes in a validated, checksum-verified ZIP.
 - **Export encrypted backups** with Argon2id + XChaCha20-Poly1305, or restore with conflict handling.
 - **No hidden cloud**: no automatic cloud sync, no remote MCP gateway, no analytics or tracking.
+- **17-screen cosmic-violet interface**: Outfit typography, original Canvas illustrations (gem, aurora mountains, rocket, shield, storage ring), Material Symbols Rounded icons, a central Capture FAB, truthful local-only labels and real Rust-backed counts/storage data.
 
 ## Why SecretVault
 
@@ -23,7 +24,7 @@ Most "AI memory" products are cloud services first. SecretVault keeps the vault,
 1. Download the release APK from the [v0.1.0 GitHub release](https://github.com/beyondreasonn/SecretVault/releases/tag/v0.1.0) and install it on an arm64 Android phone.
 2. Open SecretVault and tap **Create encrypted vault**. The master key is generated on-device and wrapped by Android Keystore.
 3. From **Vault**, import `SecretVault-Starter-Vault-v1.0.0.zip` using **Use bundled copy** or choose the ZIP from your files. Preview and validation happen before anything is written.
-4. Open **AI connections**, start the background service and create a scoped client token under **Connected clients**.
+4. Open **MCP Connections** (from Home's local AI card), start the background service and create a scoped client token under **Connected clients**.
 5. Follow [docs/AI_AGENT_SETUP.md](docs/AI_AGENT_SETUP.md) for the client you use. A local client on the same phone can use `http://127.0.0.1:8765/mcp`; a laptop/desktop client needs the explicit private-Wi-Fi **LAN mode** setting and the phone's private IP. ChatGPT/Claude web and mobile cloud connectors cannot reach a phone-local server, and SecretVault deliberately does not expose one publicly.
 
 ## Download in this release
@@ -54,7 +55,7 @@ The Starter Vault is an importable, fictional Second Brain template. It contains
 - [Starter Vault & ZIP import](docs/STARTER_VAULT.md)
 - [Performance](docs/PERFORMANCE.md)
 - [Design system](docs/DESIGN_SYSTEM.md)
-- [Third-party design references & licenses](docs/ATTRIBUTIONS.md)
+- [Third-party references, assets & licenses](docs/ATTRIBUTIONS.md)
 - [Release guide](docs/RELEASE_GUIDE.md)
 - [Changelog](CHANGELOG.md)
 
@@ -64,4 +65,4 @@ Apache License 2.0 — see [LICENSE](LICENSE).
 
 ## Status and honest limits
 
-Version `0.1.0` (versionCode `1`), package `com.secretvault.app`. The Rust core, starter ZIP validation/import and MCP protocol behavior are covered by automated tests, and the Android release build is verified in this repository. This development environment has no Android device, emulator or display, so rendered UI, notifications, Keystore/JNI on-device behavior, battery use and real-device performance have **not** been visually or physically verified. Android/OEM battery policies can also stop the foreground service, so 24/7 uptime is not guaranteed. The current preview APK is signed with the Android debug key, not a production release key. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md) for host measurements and verification limits.
+Version `0.1.0` (versionCode `1`), package `com.secretvault.app`. The Rust core, starter ZIP validation/import and MCP protocol behavior are covered by automated tests, and the Android release build is verified in this repository. This development environment has no Android device, emulator or display, so rendered UI, notifications, Keystore/JNI on-device behavior, battery use and real-device performance have **not** been visually or physically verified. Android/OEM battery policies can also stop the foreground service, so 24/7 uptime is not guaranteed. The current preview APK is signed with the Android debug key, not a production release key. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md) for host measurements and verification limits, and [docs/ATTRIBUTIONS.md](docs/ATTRIBUTIONS.md) for bundled font/icon licenses.

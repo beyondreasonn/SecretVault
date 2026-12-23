@@ -3,17 +3,17 @@ package com.secretvault.app.ui
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -21,7 +21,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,9 +28,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.secretvault.app.data.VaultRepository
@@ -41,8 +43,9 @@ import com.secretvault.app.data.str
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-private val FILTER_LAYERS = listOf("all", "raw", "processed", "long_term", "decision", "historical_decision", "project_context")
+private val FILTER_LAYERS = listOf("all", "raw", "processed", "long_term", "decision")
 
+/** Screen 4 of 17: Memories. Calm filterable list of encrypted records. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MemoriesScreen(
@@ -56,6 +59,7 @@ fun MemoriesScreen(
     var layer by remember { mutableStateOf("all") }
     var folder by remember { mutableStateOf(initialFolder) }
     var queryText by remember { mutableStateOf("") }
+    var showFilters by remember { mutableStateOf(initialFolder.isNotBlank()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var items by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
@@ -74,16 +78,25 @@ fun MemoriesScreen(
         load()
     }
 
-    SvScaffold(title = "Memory browser", subtitle = "${items.size} shown${if (folder.isNotBlank()) " · $folder" else ""}") { padding ->
+    SvScaffold(
+        title = "Memories",
+        subtitle = "${items.size} shown${if (folder.isNotBlank()) " · $folder" else ""}",
+        actions = {
+            SvGlassIconButton(icon = SvIcons.note_add, contentDescription = "Capture memory", onClick = onGoCapture)
+        },
+    ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-            SvTextField(queryText, { queryText = it }, "Filter within list")
-            Spacer(Modifier.height(6.dp))
-            SvTextField(folder, { folder = it }, "Folder path (empty = all folders)")
+            SvSearchField(
+                value = queryText,
+                onValueChange = { queryText = it },
+                placeholder = "Filter this list",
+                onSearch = { load() },
+            )
             Spacer(Modifier.height(8.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("all", "raw", "long_term", "decision", "processed").forEach { l ->
+                FILTER_LAYERS.forEach { l ->
                     SvFilterChip(
-                        text = l.replace('_', ' ').replaceFirstChar { it.uppercase() },
+                        text = if (l == "all") "All" else l.replace('_', ' ').replaceFirstChar { it.uppercase() },
                         selected = layer == l,
                         color = layerColor(l),
                         onClick = { layer = l },
@@ -91,19 +104,39 @@ fun MemoriesScreen(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                PrimaryButton("Capture", Modifier.weight(1f), onClick = onGoCapture)
-                SecondaryButton("Apply filter", Modifier.weight(1f), onClick = { load() })
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SvFilterChip(
+                    text = if (folder.isBlank()) "All folders" else "Folder · ${folder.take(18)}",
+                    selected = showFilters || folder.isNotBlank(),
+                    color = Cyan,
+                    onClick = { showFilters = !showFilters },
+                )
+                Spacer(Modifier.weight(1f))
+                SmallActionLabel("Refresh", color = VioletBright) { load() }
             }
-            Spacer(Modifier.height(6.dp))
+            if (showFilters) {
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SvTextField(folder, { folder = it }, "Folder path", modifier = Modifier.weight(1f))
+                    SecondaryButton("Apply", onClick = { load() })
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             ErrorBanner(error) { error = null }
             if (loading && items.isEmpty()) {
                 SkeletonList(4)
                 LoadingRow("Decrypting memories…")
             } else if (items.isEmpty()) {
-                EmptyState("Nothing here yet", "Capture a note or import a document to get started.")
+                EmptyState(
+                    title = "Nothing here yet",
+                    detail = "Capture a note or adjust the filters above.",
+                    icon = SvIcons.notes,
+                    action = {
+                        PrimaryButton("Capture memory", onClick = onGoCapture)
+                    },
+                )
             } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(items, key = { it.str("id") }) { m ->
                         MemoryCard(m, onClick = { onOpenMemory(m.str("id")) })
                     }
@@ -114,6 +147,7 @@ fun MemoriesScreen(
     }
 }
 
+/** Screen 5 of 17: Memory details. Read, edit, lock, attach, inspect history. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Unit, onDeleted: () -> Unit) {
@@ -150,19 +184,27 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
     }
 
     SvScaffold(
-        title = "Memory details",
-        subtitle = detail?.str("title")?.take(42)?.ifBlank { "Loading" } ?: "Loading",
+        title = "Memory",
+        subtitle = "Decrypted locally",
         onBack = onBack,
         actions = {
             val d = detail
             if (d != null) {
-                TextButton(onClick = {
-                    editTitle = d.str("title")
-                    editContent = d.str("content")
-                    editTags = d.arr("tags").let { a -> (0 until a.length()).mapNotNull { a.optString(it).ifBlank { null } }.joinToString(", ") }
-                    editFolder = d.str("folder")
-                    editing = !editing
-                }) { Text(if (editing) "Close edit" else "Edit") }
+                SvGlassIconButton(
+                    icon = if (editing) SvIcons.close else SvIcons.edit,
+                    contentDescription = if (editing) "Close edit" else "Edit",
+                    onClick = {
+                        if (!editing) {
+                            editTitle = d.str("title")
+                            editContent = d.str("content")
+                            editTags = d.arr("tags").let { a ->
+                                (0 until a.length()).mapNotNull { a.optString(it).ifBlank { null } }.joinToString(", ")
+                            }
+                            editFolder = d.str("folder")
+                        }
+                        editing = !editing
+                    },
+                )
             }
         },
     ) { padding ->
@@ -180,34 +222,72 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
             }
             val d = detail
             if (d != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    Pill(d.str("layer").replace('_', ' '), layerColor(d.str("layer")))
-                    Pill(d.str("kind"), Violet)
-                    Pill(d.str("status"), if (d.str("status") == "needs_review") Amber else Mint)
-                    if (d.optBoolean("locked")) Pill("locked", Amber)
-                    if (d.str("sensitivity") != "normal") Pill(d.str("sensitivity"), Rose)
-                }
-                if (d.str("folder").isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text("Folder · ${d.str("folder")}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Spacer(Modifier.height(12.dp))
-                if (!editing) {
-                    Text(d.str("title"), style = MaterialTheme.typography.headlineSmall)
-                    Spacer(Modifier.height(10.dp))
-                    if (d.str("summary").isNotBlank()) {
-                        GlassCard(accent = VioletBright) {
-                            Text("Summary", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val layer = d.str("layer", "raw")
+                val kind = d.str("kind", "note")
+                GlassCard(accent = layerColor(layer), padding = 16.dp) {
+                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        IconTile(icon = kindIcon(kind), tint = kindColor(kind), size = 48.dp, iconSize = 24.dp, corner = 15.dp)
+                        Column(Modifier.weight(1f)) {
+                            if (!editing) {
+                                Text(d.str("title"), style = MaterialTheme.typography.headlineSmall)
+                            } else {
+                                Text("Editing memory", style = MaterialTheme.typography.headlineSmall)
+                            }
                             Spacer(Modifier.height(4.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Pill(layer.replace('_', ' '), layerColor(layer))
+                                Pill(d.str("status", "active").replace('_', ' '), if (d.str("status") == "needs_review") Amber else Mint)
+                                if (d.optBoolean("locked")) Pill("locked from AI", Amber)
+                                if (d.optBoolean("pinned")) Pill("pinned", VioletBright)
+                                if (d.str("sensitivity", "normal") != "normal") Pill(d.str("sensitivity"), Rose)
+                            }
+                            if (d.str("folder").isNotBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    SvIcon(SvIcons.folder, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        d.str("folder"),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    val tags = d.arr("tags")
+                    val entities = d.arr("entities")
+                    if (tags.length() > 0 || entities.length() > 0) {
+                        Spacer(Modifier.height(10.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (i in 0 until minOf(tags.length(), 8)) Pill(tags.optString(i), Cyan)
+                            for (i in 0 until minOf(entities.length(), 6)) Pill(entities.optString(i), Mint)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+
+                if (!editing) {
+                    if (d.str("summary").isNotBlank()) {
+                        GlassCard(accent = VioletBright, padding = 14.dp) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SvIcon(SvIcons.sparkle, null, Modifier.size(15.dp), tint = VioletBright)
+                                Text("Summary", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Spacer(Modifier.height(5.dp))
                             SelectionContainer {
                                 Text(d.str("summary"), style = MaterialTheme.typography.bodyLarge)
                             }
                         }
                         Spacer(Modifier.height(10.dp))
                     }
-                    GlassCard {
-                        Text("Content", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(6.dp))
+                    GlassCard(padding = 16.dp) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SvIcon(SvIcons.notes, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Content", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Spacer(Modifier.height(7.dp))
                         SelectionContainer {
                             Text(
                                 d.str("content").ifBlank { "(no text content — see attachments)" },
@@ -216,7 +296,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                         }
                     }
                 } else {
-                    GlassCard(accent = Violet) {
+                    GlassCard(accent = Violet, padding = 14.dp) {
                         SvTextField(editTitle, { editTitle = it }, "Title")
                         Spacer(Modifier.height(8.dp))
                         SvTextField(editContent, { editContent = it }, "Content", singleLine = false, minLines = 6, maxLines = 16)
@@ -225,7 +305,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                         Spacer(Modifier.height(8.dp))
                         SvTextField(editFolder, { editFolder = it }, "Folder path")
                         Spacer(Modifier.height(10.dp))
-                        PrimaryButton("Save changes", loading = busy, onClick = {
+                        PrimaryButton("Save changes", modifier = Modifier.fillMaxWidth(), loading = busy, onClick = {
                             runner.run({ busy = it }, { error = it }) {
                                 val patch = JSONObject()
                                     .put("title", editTitle)
@@ -256,7 +336,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                         },
                     )
                     SecondaryButton(
-                        text = if (d.str("status") == "confirmed") "Mark needs review" else "Confirm",
+                        text = if (d.str("status") == "confirmed") "Needs review" else "Confirm",
                         modifier = Modifier.weight(1f),
                         onClick = {
                             runner.run({ busy = it }, { error = it }) {
@@ -277,11 +357,149 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                         }
                     })
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 SecondaryButton("Delete memory", modifier = Modifier.fillMaxWidth(), onClick = { showDelete = true })
+                Spacer(Modifier.height(8.dp))
 
-                SectionTitle("Provenance")
-                GlassCard {
+                val attachments = d.arr("attachments").objects()
+                if (attachments.isNotEmpty()) {
+                    CollapsibleCard(
+                        title = "Attachments (${attachments.size})",
+                        subtitle = "Encrypted files stored on this phone",
+                        icon = SvIcons.attach,
+                        iconTint = Cyan,
+                        accent = Cyan,
+                        initiallyExpanded = false,
+                    ) {
+                        attachments.forEach { att ->
+                            GlassCard(accent = Cyan, padding = 12.dp) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    IconTile(icon = SvIcons.document, tint = TileCyan, size = 38.dp, iconSize = 18.dp, corner = 12.dp)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(att.str("filename"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            "${att.str("mime")} · ${formatBytes(att.optLong("size"))}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                SecondaryButton("Decrypt & open", modifier = Modifier.fillMaxWidth(), onClick = {
+                                    runner.run({ busy = it }, { error = it }) {
+                                        val file = repo.exportAttachment(att.str("id"), att.str("filename"))
+                                        val uri = FileProvider.getUriForFile(context, "com.secretvault.app.fileprovider", file)
+                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(uri, att.str("mime", "application/octet-stream"))
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(intent, "Open decrypted attachment"))
+                                    }
+                                })
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                val rels = d.arr("relationships").objects()
+                CollapsibleCard(
+                    title = "Relationships (${rels.size})",
+                    subtitle = if (rels.isEmpty()) "No links yet" else "Inferred and confirmed links",
+                    icon = SvIcons.graph,
+                    iconTint = Violet,
+                    accent = if (rels.isEmpty()) null else Violet,
+                    initiallyExpanded = false,
+                ) {
+                    if (rels.isEmpty()) {
+                        Text(
+                            "No relationships yet.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    rels.forEach { rel ->
+                        val confirmed = rel.optBoolean("confirmed")
+                        GlassCard(accent = if (confirmed) Mint else Amber, padding = 12.dp) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Pill(rel.str("relation").replace('_', ' '), if (confirmed) Mint else Amber)
+                                Pill(if (confirmed) "confirmed" else "inferred", if (confirmed) Mint else Amber)
+                                Pill("%.2f".format(rel.optDouble("confidence")), Violet)
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            val other = if (rel.str("from_id") == memoryId) rel.str("to_label") else rel.str("from_label")
+                            Text(other.ifBlank { rel.str("to_id") }, style = MaterialTheme.typography.titleMedium)
+                            if (rel.str("evidence").isNotBlank()) {
+                                Text(
+                                    rel.str("evidence"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+
+                val versions = d.arr("versions").objects()
+                CollapsibleCard(
+                    title = "History (${versions.size})",
+                    subtitle = "Earlier revisions and restore",
+                    icon = SvIcons.history,
+                    iconTint = Amber,
+                    initiallyExpanded = false,
+                ) {
+                    if (versions.isEmpty()) {
+                        Text(
+                            "No earlier revisions.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    versions.forEach { v ->
+                        GlassCard(padding = 12.dp) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                IconTile(icon = SvIcons.timeline, tint = TileYellow, size = 34.dp, iconSize = 17.dp, corner = 11.dp)
+                                Column(Modifier.weight(1f)) {
+                                    Text("Rev ${v.optInt("revision")} · ${v.str("change_reason", "update")}", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "${v.str("changed_by")} · ${relativeTime(v.optLong("created_at"))}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    if (v.str("summary").isNotBlank()) {
+                                        Text(
+                                            v.str("summary").take(120),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                        )
+                                    }
+                                }
+                                SmallActionLabel("Restore", color = VioletBright) {
+                                    runner.run({ busy = it }, { error = it }) {
+                                        repo.call("memories.restore_version", JSONObject().put("memory_id", memoryId).put("version_id", v.optLong("id")))
+                                        load()
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+
+                CollapsibleCard(
+                    title = "Provenance",
+                    subtitle = "Source, timestamps and confidence",
+                    icon = SvIcons.info,
+                    iconTint = VioletBright,
+                    initiallyExpanded = false,
+                ) {
                     MetaRow("Source type", d.str("source_type"))
                     MetaRow("Source ref", d.str("source_ref").ifBlank { "—" })
                     MetaRow("Project", d.str("project_name", "—"))
@@ -290,106 +508,9 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                     MetaRow("Importance", "%.2f".format(d.optDouble("importance")))
                     MetaRow("Confidence", "%.2f".format(d.optDouble("confidence")))
                     MetaRow("Revision", d.optInt("revision").toString())
-                    if (d.arr("duplicate_ids").length() > 0) MetaRow("Duplicates", "${d.arr("duplicate_ids").length()} possible")
-                }
-
-                val tags = d.arr("tags")
-                if (tags.length() > 0) {
-                    SectionTitle("Tags")
-                    androidx.compose.foundation.layout.FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        for (i in 0 until minOf(tags.length(), 8)) {
-                            Pill(tags.optString(i), Cyan)
-                        }
+                    if (d.arr("duplicate_ids").length() > 0) {
+                        MetaRow("Duplicates", "${d.arr("duplicate_ids").length()} possible")
                     }
-                }
-                val entities = d.arr("entities")
-                if (entities.length() > 0) {
-                    SectionTitle("Entities")
-                    androidx.compose.foundation.layout.FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        for (i in 0 until minOf(entities.length(), 6)) {
-                            Pill(entities.optString(i), Mint)
-                        }
-                    }
-                }
-
-                val attachments = d.arr("attachments").objects()
-                if (attachments.isNotEmpty()) {
-                    SectionTitle("Attachments")
-                    attachments.forEach { att ->
-                        GlassCard(accent = Cyan) {
-                            Text(att.str("filename"), style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "${att.str("mime")} · ${formatBytes(att.optLong("size"))} · sha256 ${att.str("sha256").take(12)}…",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            SecondaryButton("Decrypt & open", onClick = {
-                                runner.run({ busy = it }, { error = it }) {
-                                    val file = repo.exportAttachment(att.str("id"), att.str("filename"))
-                                    val uri = FileProvider.getUriForFile(context, "com.secretvault.app.fileprovider", file)
-                                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(uri, att.str("mime", "application/octet-stream"))
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(Intent.createChooser(intent, "Open decrypted attachment"))
-                                }
-                            })
-                        }
-                        Spacer(Modifier.height(8.dp))
-                    }
-                }
-
-                val rels = d.arr("relationships").objects()
-                SectionTitle("Relationships (${rels.size})")
-                if (rels.isEmpty()) {
-                    Text("No relationships yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                rels.forEach { rel ->
-                    GlassCard(accent = if (rel.optBoolean("confirmed")) Mint else Amber) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Pill(rel.str("relation").replace('_', ' '), if (rel.optBoolean("confirmed")) Mint else Amber)
-                            Pill(if (rel.optBoolean("confirmed")) "confirmed" else "inferred", if (rel.optBoolean("confirmed")) Mint else Amber)
-                            Pill("%.2f".format(rel.optDouble("confidence")), Violet)
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        val other = if (rel.str("from_id") == memoryId) rel.str("to_label") else rel.str("from_label")
-                        Text(other.ifBlank { rel.str("to_id") }, style = MaterialTheme.typography.titleMedium)
-                        if (rel.str("evidence").isNotBlank()) {
-                            Text(rel.str("evidence"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                }
-
-                val versions = d.arr("versions").objects()
-                SectionTitle("History (${versions.size})")
-                if (versions.isEmpty()) {
-                    Text("No earlier revisions.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                versions.forEach { v ->
-                    GlassCard {
-                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Revision ${v.optInt("revision")} · ${v.str("change_reason", "update")}", style = MaterialTheme.typography.titleMedium)
-                                Text("${v.str("changed_by")} · ${relativeTime(v.optLong("created_at"))}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(v.str("summary").take(120), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            TextButton(onClick = {
-                                runner.run({ busy = it }, { error = it }) {
-                                    repo.call("memories.restore_version", JSONObject().put("memory_id", memoryId).put("version_id", v.optLong("id")))
-                                    load()
-                                }
-                            }) { Text("Restore") }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
                 }
                 Spacer(Modifier.height(24.dp))
             }

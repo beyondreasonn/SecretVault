@@ -360,6 +360,23 @@ pub struct SearchResponse {
     pub took_ms: u64,
 }
 
+/// Real folder counts for the Knowledge Vault screen. Folders are encrypted
+/// per record, so counts come from decrypting only the folder column in Rust
+/// instead of loading full memory rows into Kotlin.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderSummary {
+    pub name: String,
+    pub count: i64,
+    pub last_updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderOverview {
+    pub total_memories: i64,
+    pub starter_count: i64,
+    pub folders: Vec<FolderSummary>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CountItem {
     pub name: String,

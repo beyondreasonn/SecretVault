@@ -33,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -40,6 +41,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -53,14 +55,15 @@ import org.json.JSONObject
 
 /**
  * AI Connections hub (MCP setup). Controls the phone-hosted Rust MCP server
- * through the Android foreground service and gives beginner-friendly setup,
- * client compatibility, copyable snippets, a live probe and troubleshooting.
+ * through the Android foreground service and keeps setup details in compact
+ * collapsible sections.
  */
 @Composable
 fun McpScreen(
     repo: VaultRepository,
     onOpenClients: () -> Unit,
     onOpenPermissions: () -> Unit,
+    onBack: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -172,8 +175,12 @@ fun McpScreen(
     """.trimIndent()
 
     SvScaffold(
-        title = "AI connections",
-        subtitle = "Phone-hosted MCP · never exposed to the public internet",
+        title = "MCP Connections",
+        subtitle = "Phone-hosted AI bridge",
+        onBack = onBack,
+        actions = {
+            SvGlassIconButton(icon = SvIcons.refresh, contentDescription = "Refresh MCP status", onClick = { scope.launch { refresh() } })
+        },
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
@@ -181,22 +188,25 @@ fun McpScreen(
         ) {
             item {
                 ErrorBanner(error) { error = null }
-                GlassCard(accent = if (running) Mint else Violet) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                GlassCard(accent = if (running) Mint else Violet, padding = 16.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        IconTile(icon = SvIcons.terminal, tint = if (running) Mint else TilePurple, size = 46.dp, iconSize = 23.dp, corner = 14.dp)
                         Column(Modifier.weight(1f)) {
                             Text(
-                                if (running) "MCP service running" else "MCP service stopped",
+                                if (running) "AI bridge running" else "AI bridge stopped",
                                 style = MaterialTheme.typography.titleLarge,
                             )
                             Text(
-                                if (running) endpoint else "Not listening yet",
-                                style = MaterialTheme.typography.bodyMedium,
+                                if (running) endpoint else "Not listening yet · loops back to this phone",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Pill(if (running) "LIVE" else "OFF", if (running) Mint else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Pill(status?.str("mode")?.ifBlank { "loopback" } ?: "loopback", VioletBright)
                         Pill("${status?.optInt("active_clients") ?: 0} active tokens", Cyan)
@@ -206,11 +216,11 @@ fun McpScreen(
                     Text(
                         status?.str("note")?.ifBlank { null } ?: if (running)
                             "Rust serves MCP in an Android foreground service. Locking or leaving the UI does not stop it."
-                        else "Start the service, then connect an MCP client running on this phone or your private Wi-Fi.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        else "Start the service, then connect a local MCP client or a private Wi-Fi device.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         if (running) {
                             SecondaryButton("Stop service", Modifier.weight(1f), enabled = !busy) {
@@ -231,17 +241,25 @@ fun McpScreen(
                             scope.launch { refresh() }
                         }
                     }
+                    if (info != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(info!!, style = MaterialTheme.typography.bodySmall, color = Mint)
+                    }
                 }
-                if (info != null) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(info!!, style = MaterialTheme.typography.bodyMedium, color = Mint)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    SecondaryButton("Connected clients", Modifier.weight(1f), onClick = onOpenClients)
+                    SecondaryButton("Permissions", Modifier.weight(1f), onClick = onOpenPermissions)
                 }
             }
 
             item {
-                GlassCard(accent = VioletBright) {
-                    Text("How your data flows", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(8.dp))
+                GlassCard(padding = 14.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SvIcon(SvIcons.swap, null, Modifier.size(18.dp), tint = VioletBright)
+                        Text("How your data flows", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Spacer(Modifier.height(10.dp))
                     FlowDiagram(
                         left = "AI client",
                         right = "Rust MCP",
@@ -257,7 +275,7 @@ fun McpScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "ChatGPT / Claude web & mobile are cloud-brokered clients: they cannot reach 127.0.0.1 on your phone. SecretVault intentionally offers no public gateway or tunnel. Use a client that runs on the same phone (e.g. a terminal client) or a desktop/CLI client on your private Wi-Fi with LAN mode explicitly enabled.",
+                        "ChatGPT / Claude web & mobile are cloud-brokered and cannot reach 127.0.0.1 on your phone. SecretVault intentionally has no public gateway or tunnel. Use an on-device client or a desktop/CLI client on your private Wi-Fi with LAN mode enabled.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -265,11 +283,15 @@ fun McpScreen(
             }
 
             item {
-                GlassCard {
-                    Text("1 · Server settings", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(6.dp))
+                CollapsibleCard(
+                    title = "Server settings",
+                    subtitle = "Port, private LAN mode, boot recovery",
+                    icon = SvIcons.tune,
+                    iconTint = Cyan,
+                    initiallyExpanded = !running,
+                ) {
                     SvTextField(port, { port = it.filter { ch -> ch.isDigit() }.take(5) }, "Port (1024–65535)")
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(6.dp))
                     ToggleRow(
                         "Allow same-Wi-Fi LAN access",
                         "Binds 0.0.0.0 for devices on your private Wi-Fi only. Rejects non-private peers and mismatched Host/Origin; still requires a bearer token. Off = loopback 127.0.0.1 only.",
@@ -284,15 +306,19 @@ fun McpScreen(
             }
 
             item {
-                GlassCard(accent = Cyan) {
-                    Text("2 · Authorize a client", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
+                CollapsibleCard(
+                    title = "Authorize a client",
+                    subtitle = "One scoped bearer token per AI client",
+                    icon = SvIcons.key,
+                    iconTint = Amber,
+                    initiallyExpanded = false,
+                ) {
                     Text(
-                        "Create a separate bearer token for every AI client. Tokens are shown once and stored only as a SHA-256 hash. Grant only the scopes that client needs.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        "Tokens are shown once and stored only as a SHA-256 hash. Grant only the scopes that client needs.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     Bullet("memory:read", "Search and read unlocked normal memories; needed for tools, resources and prompts.")
                     Bullet("memory:write", "Capture new memories and update existing unlocked ones.")
                     Bullet("memory:delete", "Soft-delete unlocked memories, only with explicit confirm=true.")
@@ -307,9 +333,13 @@ fun McpScreen(
             }
 
             item {
-                GlassCard(accent = Amber) {
-                    Text("3 · Supported clients", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
+                CollapsibleCard(
+                    title = "Supported clients",
+                    subtitle = "Direct local clients vs cloud-brokered limits",
+                    icon = SvIcons.devices,
+                    iconTint = VioletBright,
+                    initiallyExpanded = false,
+                ) {
                     ClientRow("Claude Code (CLI / IDE)", "Direct Streamable HTTP + Bearer; same phone via loopback or laptop over private LAN", Mint)
                     ClientRow("OpenAI Codex CLI / ChatGPT desktop", "Direct Streamable HTTP + Bearer via shared Codex config; laptop over private LAN", Mint)
                     ClientRow("On-device terminal MCP clients", "Direct · http://127.0.0.1:<port>/mcp if your terminal can run the client", Mint)
@@ -318,7 +348,7 @@ fun McpScreen(
                     ClientRow("Claude web / mobile / cloud connectors", "Not direct · Anthropic cloud connects over public HTTPS 443", Rose)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Client support changes over time. The built-in guide docs/AI_AGENT_SETUP.md records official sources and limits. Never expose this server to the public internet to make a cloud app work.",
+                        "Client support changes over time. docs/AI_AGENT_SETUP.md records official sources and limits. Never expose this server to the public internet to make a cloud app work.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -326,20 +356,24 @@ fun McpScreen(
             }
 
             item {
-                GlassCard(accent = Violet) {
-                    Text("4 · Copyable setup snippets", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
+                CollapsibleCard(
+                    title = "Setup snippets",
+                    subtitle = "Claude Code · Codex · generic HTTP",
+                    icon = SvIcons.terminal,
+                    iconTint = Violet,
+                    initiallyExpanded = false,
+                ) {
                     Text(
-                        "Replace sv_YOUR_TOKEN with a token you just created. The endpoint below assumes loopback; with LAN mode use your phone's private Wi-Fi IP instead. Validate setup on the same computer or phone that runs the client.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        "Replace sv_YOUR_TOKEN with a newly created token. Endpoint assumes loopback; with LAN mode use your phone's private Wi-Fi IP instead.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     Snippet("Claude Code CLI", claudeCommand) { copy(claudeCommand, "Claude Code command") }
                     Snippet("Claude Code .mcp.json / generic Streamable HTTP JSON", jsonSnippet) { copy(jsonSnippet, "JSON config") }
                     Snippet("Codex config.toml", codexSnippet) { copy(codexSnippet, "Codex config") }
                     Text(
-                        "Codex reads the token from the SECRETVAULT_MCP_TOKEN environment variable so it does not sit in config.toml.",
+                        "Codex reads the token from SECRETVAULT_MCP_TOKEN so it does not sit in config.toml.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -349,12 +383,17 @@ fun McpScreen(
             }
 
             item {
-                GlassCard(accent = Mint) {
-                    Text("5 · Test connection", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
+                CollapsibleCard(
+                    title = "Test connection",
+                    subtitle = "Rust loopback health + token probe",
+                    icon = SvIcons.bolt,
+                    iconTint = Mint,
+                    accent = Mint,
+                    initiallyExpanded = false,
+                ) {
                     Text(
-                        "Runs a Rust loopback probe: first /health, then an MCP initialize request if a token is provided. The token is only held in memory for this test.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        "Runs a Rust loopback probe: /health first, then MCP initialize if a token is provided. The token stays in memory only for this test.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(6.dp))
@@ -363,6 +402,7 @@ fun McpScreen(
                             value = testPort,
                             onValueChange = { testPort = it.filter { ch -> ch.isDigit() }.take(5) },
                             label = "Port",
+                            leadingIcon = SvIcons.tune,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -371,14 +411,11 @@ fun McpScreen(
                         value = testToken,
                         onValueChange = { testToken = it.trim() },
                         label = "Client token (optional)",
+                        leadingIcon = SvIcons.key,
                         visualTransformation = PasswordVisualTransformation(),
                     )
                     Spacer(Modifier.height(8.dp))
-                    PrimaryButton(
-                        "Test now",
-                        Modifier.fillMaxWidth(),
-                        loading = testing,
-                    ) {
+                    PrimaryButton("Test now", Modifier.fillMaxWidth(), loading = testing) {
                         error = null
                         testResult = null
                         testing = true
@@ -400,7 +437,7 @@ fun McpScreen(
                         val ok = r.optBoolean("health_ok")
                         val authOk = r.optBoolean("auth_ok")
                         val tokenTested = r.optBoolean("token_tested")
-                        GlassCard(accent = if (ok && (!tokenTested || authOk)) Mint else Rose) {
+                        GlassCard(accent = if (ok && (!tokenTested || authOk)) Mint else Rose, padding = 12.dp) {
                             Text(
                                 when {
                                     !ok -> "Reachable but health check failed"
@@ -411,10 +448,10 @@ fun McpScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = if (ok && (!tokenTested || authOk)) Mint else Rose,
                             )
-                            Spacer(Modifier.height(4.dp))
+                            Spacer(Modifier.height(3.dp))
                             Text(
                                 r.str("message"),
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -423,21 +460,30 @@ fun McpScreen(
             }
 
             item {
-                GlassCard(accent = Amber) {
-                    Text("Security warnings", style = MaterialTheme.typography.titleMedium, color = Amber)
-                    Spacer(Modifier.height(4.dp))
+                CollapsibleCard(
+                    title = "Security warnings",
+                    subtitle = "Never expose publicly · tokens are passwords",
+                    icon = SvIcons.shield,
+                    iconTint = Amber,
+                    accent = Amber,
+                    initiallyExpanded = false,
+                ) {
                     Bullet("No public exposure", "Never port-forward, tunnel or reverse-proxy this HTTP server. There is no TLS because it is designed for loopback/private LAN.")
-                    Bullet("Tokens are passwords", "Anyone with a token can perform its scopes. Create one per client, store it like a password, and revoke it here when unused.")
+                    Bullet("Tokens are passwords", "Anyone with a token can perform its scopes. Create one per client, store it like a password, and revoke it when unused.")
                     Bullet("LAN mode risk", "Private Wi-Fi peers could reach the port if they know a token. Use loopback unless you genuinely need another device; turn LAN mode off afterwards.")
-                    Bullet("Prompt injection", "Connected AI clients can call write/delete tools with their granted scopes. Review client approvals and avoid memory:delete unless you need it.")
+                    Bullet("Prompt injection", "Connected AI clients can call write/delete tools with their granted scopes. Review client approvals and avoid memory:delete unless needed.")
                     Bullet("Sensitive memories", "memory:read:sensitive exposes sensitive records to that client. Locked records remain blocked. Check the audit log if in doubt.")
                 }
             }
 
             item {
-                GlassCard(accent = Cyan) {
-                    Text("Troubleshooting", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
+                CollapsibleCard(
+                    title = "Troubleshooting",
+                    subtitle = "Common errors and fixes",
+                    icon = SvIcons.help,
+                    iconTint = Cyan,
+                    initiallyExpanded = false,
+                ) {
                     Bullet("Service stops", "Android battery optimization or low memory can stop the foreground service. Open SecretVault, start it again, then refresh this screen.")
                     Bullet("401 / invalid token", "Token was mistyped, revoked or belongs to a different vault. Create a fresh token and copy it immediately (shown only once).")
                     Bullet("403 / invalid host or origin", "The client sent a Host/Origin that is not loopback or the phone's exact LAN IP and port. Use the endpoint shown above.")
@@ -450,11 +496,14 @@ fun McpScreen(
 
             item {
                 GlassCard(accent = Amber) {
-                    Text("Honest background limits", style = MaterialTheme.typography.titleMedium, color = Amber)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SvIcon(SvIcons.warning, null, Modifier.size(18.dp), tint = Amber)
+                        Text("Honest background limits", style = MaterialTheme.typography.titleMedium, color = Amber)
+                    }
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "Android can still stop the service under low-memory conditions, force-stop, or aggressive OEM battery management. SecretVault uses a foreground notification and optional boot recovery, but cannot guarantee uninterrupted 24/7 uptime. Open the app and check this screen if a client disconnects.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -476,24 +525,24 @@ private fun Bullet(title: String, detail: String) {
                 .padding(top = 6.dp)
                 .size(6.dp)
                 .clip(RoundedCornerShape(3.dp))
-                .background(MaterialTheme.colorScheme.primary)
+                .background(Violet),
         )
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(title, style = MaterialTheme.typography.titleSmall)
             Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
 @Composable
-private fun ClientRow(name: String, status: String, color: androidx.compose.ui.graphics.Color) {
+private fun ClientRow(name: String, status: String, color: Color) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Text(name, style = MaterialTheme.typography.titleMedium)
+            Text(name, style = MaterialTheme.typography.titleSmall)
             Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Pill(if (color == Mint) "DIRECT" else if (color == Amber) "LAN" else "NO", color)
@@ -510,35 +559,35 @@ private fun FlowDiagram(left: String, leftDetail: String, right: String, rightDe
         Column(
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.primaryContainer)
-                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .background(Violet.copy(alpha = 0.16f))
+                .border(1.dp, Violet.copy(alpha = 0.38f), RoundedCornerShape(14.dp))
                 .padding(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(left, style = MaterialTheme.typography.labelLarge, color = VioletBright, textAlign = TextAlign.Center)
             Text(leftDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         }
-        Text("→", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+        Text("→", style = MaterialTheme.typography.titleLarge, color = Violet)
         Column(
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                 .padding(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(right, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
-            Text(rightDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+            Text(rightDetail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         }
-        Text("→", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+        Text("→", style = MaterialTheme.typography.titleLarge, color = Violet)
         Column(
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .background(Mint.copy(alpha = 0.12f))
+                .border(1.dp, Mint.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
                 .padding(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -551,22 +600,28 @@ private fun FlowDiagram(left: String, leftDetail: String, right: String, rightDe
 @Composable
 private fun Snippet(label: String, code: String, onCopy: () -> Unit) {
     Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            SmallActionLabel("Copy", color = VioletBright, onClick = onCopy)
+        }
+        Spacer(Modifier.height(2.dp))
         SelectionContainer {
             Text(
                 code,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(MaterialTheme.colorScheme.background)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                     .padding(10.dp),
                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                 fontWeight = FontWeight.Normal,
             )
         }
-        Spacer(Modifier.height(4.dp))
-        SecondaryButton("Copy", Modifier.fillMaxWidth(), onClick = onCopy)
     }
 }

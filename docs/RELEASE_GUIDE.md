@@ -75,5 +75,5 @@ sha256sum -c SHA256SUMS.txt
 - Confirm `https://discord.gg/csnXKkxdt` is the only community invite link in shipped docs/app copy.
 - Inspect the APK contents: no private docs, tooling, credentials or unused native architectures; record versionName/versionCode, size, signature scheme and checksum.
 - Install APK on a real arm64 Android device where possible.
-- Verify unlock, vault creation, starter ZIP picker/preview/import, memory search/edit, **AI connections** service/notification actions, token creation/revocation, connection tester, LAN rejection, backup export/restore and wipe.
+- Verify unlock, vault creation, starter ZIP picker/preview/import, memory search/edit, **MCP Connections** service/notification actions, token creation/revocation, connection tester, LAN rejection, backup export/restore and wipe.
 - Record honestly any checks not possible in the environment (for example no device/emulator available).

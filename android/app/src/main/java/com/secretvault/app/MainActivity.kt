@@ -5,19 +5,27 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -30,9 +38,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -70,7 +82,12 @@ import com.secretvault.app.ui.SecretVaultTheme
 import com.secretvault.app.ui.SecurityScreen
 import com.secretvault.app.ui.SoundCues
 import com.secretvault.app.ui.StorageScreen
+import com.secretvault.app.ui.SvGradients
+import com.secretvault.app.ui.SvIcon
+import com.secretvault.app.ui.SvIcons
 import com.secretvault.app.ui.SynchronizationScreen
+import com.secretvault.app.ui.Violet
+import com.secretvault.app.ui.VioletBright
 import com.secretvault.app.ui.loadSettings
 import kotlinx.coroutines.launch
 import java.net.URLDecoder
@@ -144,7 +161,10 @@ class MainActivity : ComponentActivity() {
                             settings = settings,
                             onSettingsChange = { settings = it },
                             onLock = { unlocked = false },
-                            onWiped = { unlocked = false },
+                            onWiped = {
+                                settings = loadSettings(context)
+                                unlocked = false
+                            },
                             pendingText = pendingText,
                             pendingStream = pendingStream,
                             pendingRoute = pendingRoute,
@@ -162,17 +182,19 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class Tab(val route: String, val label: String, val icon: ImageVector)
+private data class Tab(val route: String, val label: String, val icon: Int)
 
-private val TABS = listOf(
-    Tab("dashboard", "Home", Icons.Default.Home),
-    Tab("vault", "Vault", Icons.Default.Lock),
-    Tab("capture", "Capture", Icons.Default.Add),
-    Tab("search", "Search", Icons.Default.Search),
-    Tab("account", "Account", Icons.Default.Settings),
+private val LEFT_TABS = listOf(
+    Tab("dashboard", "Home", SvIcons.home),
+    Tab("vault", "Vault", SvIcons.folder_open),
 )
 
-private const val TAB_ROUTES = "dashboard,vault,capture,search,account"
+private val RIGHT_TABS = listOf(
+    Tab("graph", "Graph", SvIcons.graph),
+    Tab("account", "Account", SvIcons.settings),
+)
+
+private const val TAB_ROUTES = "dashboard,vault,capture,search,graph,account"
 
 @Composable
 private fun MainNavigation(
@@ -195,6 +217,16 @@ private fun MainNavigation(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
+    fun navigateTab(target: String) {
+        if (baseRoute != target) {
+            nav.navigate(target) {
+                popUpTo("dashboard") { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
     LaunchedEffect(pendingText) {
         if (!pendingText.isNullOrBlank()) {
             nav.navigate("capture?text=${encode(pendingText)}")
@@ -215,55 +247,44 @@ private fun MainNavigation(
     }
     LaunchedEffect(pendingRoute) {
         val target = pendingRoute ?: return@LaunchedEffect
-        if (target in setOf("mcp", "clients", "permissions", "sync", "security", "storage", "account", "vault", "documents", "projects")) {
+        if (target in setOf("mcp", "clients", "permissions", "sync", "security", "storage", "account", "vault", "documents", "projects", "graph")) {
             nav.navigate(target)
         }
         onPendingConsumed()
     }
 
     Scaffold(
-        containerColor = Color.Transparent,
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             if (showTabs) {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
-                    TABS.forEach { tab ->
-                        NavigationBarItem(
-                            selected = baseRoute == tab.route,
-                            onClick = {
-                                if (baseRoute != tab.route) {
-                                    nav.navigate(tab.route) {
-                                        popUpTo("dashboard") { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                }
-                            },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label, fontSize = 11.sp, fontWeight = FontWeight.Medium) },
-                        )
-                    }
-                }
+                SvBottomBar(
+                    selectedRoute = baseRoute,
+                    onSelect = { navigateTab(it) },
+                    onCapture = { nav.navigate("capture") },
+                )
             }
         },
     ) { padding ->
         NavHost(
             navController = nav,
             startDestination = "dashboard",
-            modifier = Modifier.fillMaxSize().padding(padding),
+            modifier = Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding()),
         ) {
             composable("dashboard") {
                 DashboardScreen(
                     repo = repo,
                     onLock = onLock,
                     onOpenMemory = { nav.navigate("memory/$it") },
-                    onGoCapture = { nav.navigate("capture") },
                     onGoSearch = { nav.navigate("search") },
                     onGoProjects = { nav.navigate("projects") },
                     onGoReview = { nav.navigate("review") },
                     onGoMcp = { nav.navigate("mcp") },
                     onGoGraph = { nav.navigate("graph") },
                     onOpenProject = { nav.navigate("project/$it") },
+                    onGoMemories = { nav.navigate("memories") },
+                    onGoStorage = { nav.navigate("storage") },
                 )
             }
             composable("vault") {
@@ -274,6 +295,7 @@ private fun MainNavigation(
                     },
                     onGoGraph = { nav.navigate("graph") },
                     onOpenDocuments = { nav.navigate("documents") },
+                    onGoSearch = { nav.navigate("search") },
                 )
             }
             composable(
@@ -420,6 +442,92 @@ private fun MainNavigation(
                 ReviewScreen(repo, onBack = { nav.popBackStack() }, onOpenMemory = { nav.navigate("memory/$it") })
             }
         }
+    }
+}
+
+@Composable
+private fun SvBottomBar(
+    selectedRoute: String,
+    onSelect: (String) -> Unit,
+    onCapture: () -> Unit,
+) {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val barColor = if (dark) Color(0xFF0A0715) else MaterialTheme.colorScheme.surface
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(barColor)
+            .navigationBarsPadding(),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Brush.horizontalGradient(listOf(Color.Transparent, Violet.copy(alpha = 0.55f), Color.Transparent))),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().height(76.dp).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceEvenly) {
+                LEFT_TABS.forEach { tab ->
+                    BottomTabItem(tab, selectedRoute == tab.route) { onSelect(tab.route) }
+                }
+            }
+            Box(modifier = Modifier.width(72.dp), contentAlignment = Alignment.Center) {
+                val shape = CircleShape
+                Box(
+                    modifier = Modifier
+                        .offset(y = (-6).dp)
+                        .size(58.dp)
+                        .shadow(14.dp, shape, ambientColor = Violet, spotColor = Violet)
+                        .clip(shape)
+                        .background(SvGradients.primaryDiagonal)
+                        .border(2.dp, Color.White.copy(alpha = 0.24f), shape)
+                        .clickable(onClick = onCapture),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SvIcon(SvIcons.add, "Capture", Modifier.size(30.dp), tint = Color.White)
+                }
+            }
+            Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceEvenly) {
+                RIGHT_TABS.forEach { tab ->
+                    BottomTabItem(tab, selectedRoute == tab.route) { onSelect(tab.route) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BottomTabItem(tab: Tab, selected: Boolean, onClick: () -> Unit) {
+    val tint = if (selected) VioletBright else MaterialTheme.colorScheme.onSurfaceVariant
+    val interaction = remember { MutableInteractionSource() }
+    Column(
+        modifier = Modifier
+            .width(64.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(if (selected) Violet.copy(alpha = 0.18f) else Color.Transparent)
+                .padding(horizontal = 12.dp, vertical = 3.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            SvIcon(tab.icon, tab.label, Modifier.size(22.dp), tint = tint)
+        }
+        Text(
+            tab.label,
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = tint,
+        )
     }
 }
 

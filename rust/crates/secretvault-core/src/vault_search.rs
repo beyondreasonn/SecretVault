@@ -143,6 +143,84 @@ impl Vault {
         self.list_memories_conn(&conn, filter)
     }
 
+    /// Aggregate folder counts using only the encrypted folder path, source
+    /// type and update timestamp. Avoids decrypting summaries/tags/content in
+    /// Kotlin for every memory just to show folder rows.
+    pub fn folder_overview(&self) -> Result<FolderOverview> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
+        let mut stmt = conn.prepare(
+            "SELECT folder_enc, source_type, updated_at FROM memories WHERE deleted_at IS NULL",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut counts: std::collections::HashMap<String, (i64, i64)> =
+            std::collections::HashMap::new();
+        let mut total_memories = 0i64;
+        let mut starter_count = 0i64;
+        for row in rows {
+            let (folder_enc, source_type, updated_at) = row?;
+            let resolved = self.dec(&folder_enc)?;
+            let name = if resolved.trim().is_empty() {
+                "Unfiled".to_string()
+            } else {
+                resolved
+            };
+            total_memories += 1;
+            if source_type == "starter" {
+                starter_count += 1;
+            }
+            let entry = counts.entry(name).or_insert((0, 0));
+            entry.0 += 1;
+            if updated_at > entry.1 {
+                entry.1 = updated_at;
+            }
+        }
+        let mut folders: Vec<FolderSummary> = counts
+            .into_iter()
+            .map(|(name, (count, last_updated_at))| FolderSummary {
+                name,
+                count,
+                last_updated_at,
+            })
+            .collect();
+        folders.sort_by_key(|a| a.name.to_lowercase());
+        Ok(FolderOverview {
+            total_memories,
+            starter_count,
+            folders,
+        })
+    }
+
+    /// List documents/imported material in Rust so the viewer does not fetch
+    /// and filter hundreds of unrelated memories in Kotlin. Ordering matches
+    /// the previous viewer (most recently updated first).
+    pub fn list_documents(&self, limit: Option<i64>) -> Result<Vec<MemorySummary>> {
+        let limit = limit.unwrap_or(500).clamp(1, 500);
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
+        let sql = format!(
+            "{MEMORY_SELECT} WHERE m.deleted_at IS NULL AND (m.kind IN ('document','pdf','image','screenshot','audio','voice','url') OR m.source_type IN ('import','starter') OR EXISTS (SELECT 1 FROM attachments a WHERE a.memory_id=m.id)) ORDER BY m.updated_at DESC, m.id DESC LIMIT ?1"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([limit], RawMemory::from_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let raw = row?;
+            out.push(self.summary_from_raw(&conn, &raw)?);
+        }
+        Ok(out)
+    }
+
     pub fn list_tags(&self) -> Result<Vec<TagCount>> {
         let conn = self
             .conn

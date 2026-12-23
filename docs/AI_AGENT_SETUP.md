@@ -52,18 +52,18 @@ A phone-local server at `http://127.0.0.1:8765/mcp` is reachable only from insid
 ## 2. Start the server in SecretVault
 
 1. Unlock SecretVault.
-2. Open **Home → AI connections**.
+2. Open Home's local AI/MCP card to open **MCP Connections**.
 3. Keep the default port `8765` unless you need another (1024–65535).
 4. Leave **Allow same-Wi-Fi LAN access** **off** if the AI client runs on this same phone. Turn it on only when a trusted computer on your private Wi-Fi needs to connect; turn it off again when finished.
 5. Tap **Start service**. On Android 13+ allow notifications so the required foreground notification is visible; it includes **Stop service** and **Open SecretVault** actions.
-6. Confirm the card says **MCP service running** and shows the endpoint.
+6. Confirm the status card says **AI bridge running** with a **LIVE** pill and shows the endpoint.
 
 The server runs in an Android foreground service with its own Rust handle. Locking or leaving the app UI does **not** stop it; stopping the service or force-stopping the app does. Android/OEM battery management can still stop it; see section 9.
 
 ### Create a token
 
-1. On **AI connections**, tap **Connected clients**.
-2. Tap **New MCP client**.
+1. On **MCP Connections**, tap **Connected clients**.
+2. Tap **New client token** (the **New MCP client** dialog).
 3. Give it a clear client name (e.g. `Laptop Claude Code`).
 4. Pick only the scopes it needs:
    - `memory:read` — search/read unlocked normal memories and project context; required for MCP resources and prompts too.
@@ -76,7 +76,7 @@ Use a separate token for each client so you can revoke one without disrupting ot
 
 ### Test before configuring the client
 
-1. On **AI connections**, open **Test connection**.
+1. On **MCP Connections**, open **Test connection**.
 2. Enter the port (default `8765`) and, optionally, paste the token you just created.
 3. Tap **Test now**. SecretVault's Rust core performs a loopback probe:
    - `/health` must return HTTP 200.
@@ -256,7 +256,7 @@ Rust enforces all authorization; Kotlin/Compose only displays state and calls JN
 
 | Symptom | What to check |
 |---|---|
-| Service stops immediately or says stopped | Unlock SecretVault once so the Keystore-wrapped key exists; check the port is free; check `last_error` on **AI connections**. |
+| Service stops immediately or says stopped | Unlock SecretVault once so the Keystore-wrapped key exists; check the port is free; check `last_error` on **MCP Connections**. |
 | `Test connection` cannot reach the listener | Tap **Start service**, confirm **LIVE**, and verify the test port matches the endpoint. |
 | Client gets `401` / invalid token | Copy the token again or create a fresh one. Tokens are shown once; a revoked token fails immediately. Check the `Authorization: Bearer ...` header exactly (the scheme is case-insensitive; the token is not). |
 | Client gets `403` invalid host/origin | Use `127.0.0.1`/`localhost`/`::1` for loopback, or the phone's exact private Wi-Fi IP with LAN mode on and the same port. Client `Origin` headers, if sent, must be exactly `http://<host-or-ip>:<port>` on that listen port. |
@@ -285,7 +285,7 @@ More protocol details are in [MCP_SETUP.md](MCP_SETUP.md).
 
 ## 9. Background service limits
 
-SecretVault uses an Android foreground service with a persistent notification and optional explicit boot recovery (**Resume after restart**). Android can still stop the process under low memory, force-stop, or aggressive OEM battery management. No 24/7 uptime guarantee is made. If a client disconnects, open SecretVault and check **AI connections**.
+SecretVault uses an Android foreground service with a persistent notification and optional explicit boot recovery (**Resume after restart**). Android can still stop the process under low memory, force-stop, or aggressive OEM battery management. No 24/7 uptime guarantee is made. If a client disconnects, open SecretVault and check **MCP Connections**.
 
 ---
 

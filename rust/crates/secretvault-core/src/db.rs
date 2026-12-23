@@ -55,6 +55,7 @@ CREATE INDEX IF NOT EXISTS idx_memories_hash ON memories(content_hash);
 CREATE INDEX IF NOT EXISTS idx_memories_deleted ON memories(deleted_at);
 CREATE INDEX IF NOT EXISTS idx_memories_project_layer ON memories(project_id, layer);
 CREATE INDEX IF NOT EXISTS idx_memories_filter ON memories(deleted_at, sensitivity, locked, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_memories_kind_updated ON memories(deleted_at, kind, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS memory_tokens (
     memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
