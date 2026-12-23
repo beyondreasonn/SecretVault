@@ -1,11 +1,13 @@
 package com.secretvault.app.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -13,7 +15,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +29,7 @@ import com.secretvault.app.data.objects
 import com.secretvault.app.data.str
 import org.json.JSONObject
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit) {
     val scope = rememberCoroutineScope()
@@ -54,7 +56,6 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit) {
             searched = true
         }
     }
-    LaunchedEffect(Unit) { }
 
     SvScaffold(title = "Search", subtitle = "Hybrid encrypted retrieval") { padding ->
         LazyColumn(
@@ -64,12 +65,13 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit) {
             item {
                 SvTextField(query, { query = it }, "Search memories and source references")
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("keyword", "semantic", "hybrid").forEach { m ->
-                        Pill(
-                            text = m,
-                            color = if (mode == m) Violet else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.clickable { mode = m }
+                        SvFilterChip(
+                            text = m.replaceFirstChar { it.uppercase() },
+                            selected = mode == m,
+                            color = Violet,
+                            onClick = { mode = m },
                         )
                     }
                 }
@@ -97,7 +99,7 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit) {
             }
             items(hits, key = { it.obj("memory").str("id") + it.optDouble("score") }) { hit ->
                 GlassCard(onClick = { onOpenMemory(hit.obj("memory").str("id")) }, accent = Violet) {
-                    Row(modifier = Modifier.fillMaxSize()) {
+                    Row(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(hit.obj("memory").str("title"), style = MaterialTheme.typography.titleMedium, maxLines = 2)
                             Spacer(Modifier.height(3.dp))

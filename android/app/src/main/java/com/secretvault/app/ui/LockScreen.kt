@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
@@ -34,7 +35,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -70,13 +70,13 @@ fun LockScreen(repo: VaultRepository, onUnlocked: () -> Unit) {
             Spacer(Modifier.height(28.dp))
             Box(
                 modifier = Modifier
-                    .size(86.dp)
-                    .clip(CircleShape)
-                    .background(Brush.linearGradient(listOf(VioletDeep, Violet)))
-                    .border(1.dp, VioletBright.copy(alpha = 0.6f), CircleShape),
+                    .size(76.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Default.Lock, contentDescription = null, tint = Color.White, modifier = Modifier.size(38.dp))
+                Icon(Icons.Default.Lock, contentDescription = null, tint = VioletBright, modifier = Modifier.size(32.dp))
             }
             Spacer(Modifier.height(18.dp))
             Text("SecretVault", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
@@ -124,13 +124,13 @@ fun LockScreen(repo: VaultRepository, onUnlocked: () -> Unit) {
                 if (initialized) {
                     Spacer(Modifier.height(8.dp))
                     SecondaryButton(
-                        text = if (showRecovery) "Hide recovery key" else "Show recovery key",
+                        text = if (showRecovery) "Hide master key" else "Show master key (recovery)",
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             if (!showRecovery) {
                                 runner.run({ loading = it }, { error = it }) {
                                     recoveryKey = repo.recoveryKeyHex()
-                                    if (recoveryKey == null) error = "Recovery key unavailable on this device"
+                                    if (recoveryKey == null) error = "Master key unavailable on this device"
                                 }
                             }
                             showRecovery = !showRecovery
@@ -142,19 +142,21 @@ fun LockScreen(repo: VaultRepository, onUnlocked: () -> Unit) {
             AnimatedVisibility(visible = showRecovery && recoveryKey != null) {
                 Column(modifier = Modifier.padding(top = 14.dp)) {
                     GlassCard(accent = Amber) {
-                        Text("Recovery key", style = MaterialTheme.typography.titleMedium, color = Amber)
+                        Text("Vault master key (64 hex characters)", style = MaterialTheme.typography.titleMedium, color = Amber)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Write this down and keep it offline. Anyone with this key and your database can decrypt your memories. It cannot be recovered if lost.",
+                            "This is the raw 256-bit key that encrypts your local vault. Normally it is wrapped by Android Keystore and never shown. Write it down and keep it offline: anyone with this key and a copy of the vault database or backup files can decrypt them. If the Keystore key is lost with this device, this is the only way to decrypt an exported database copy.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.height(10.dp))
-                        Text(
-                            recoveryKey ?: "",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                        )
+                        SelectionContainer {
+                            Text(
+                                recoveryKey ?: "",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
                     }
                 }
             }

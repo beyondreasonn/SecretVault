@@ -1,7 +1,8 @@
 package com.secretvault.app.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +31,7 @@ import com.secretvault.app.data.str
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReviewScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit) {
     val scope = rememberCoroutineScope()
@@ -62,17 +64,9 @@ fun ReviewScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit) {
 
     SvScaffold(title = "Review", subtitle = "Confirm AI-created and extracted knowledge") { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Pill(
-                    "Needs review",
-                    if (tab == "review") Amber else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.clickable { tab = "review" },
-                )
-                Pill(
-                    "Decisions",
-                    if (tab == "decisions") Mint else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.clickable { tab = "decisions" },
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                SvFilterChip("Needs review", tab == "review", Amber) { tab = "review" }
+                SvFilterChip("Decisions", tab == "decisions", Mint) { tab = "decisions" }
                 Spacer(Modifier.weight(1f))
                 Pill("${memories.size} items", Violet)
             }

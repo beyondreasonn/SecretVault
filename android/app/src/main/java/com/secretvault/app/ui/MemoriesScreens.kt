@@ -12,9 +12,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -40,6 +43,7 @@ import org.json.JSONObject
 
 private val FILTER_LAYERS = listOf("all", "raw", "processed", "long_term", "decision", "historical_decision", "project_context")
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MemoriesScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onGoCapture: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -64,12 +68,13 @@ fun MemoriesScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onGoCa
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             SvTextField(queryText, { queryText = it }, "Filter within list")
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("all", "raw", "long_term", "decision", "processed").forEach { l ->
-                    Pill(
-                        text = l.replace('_', ' '),
-                        color = if (layer == l) layerColor(l) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.clickable { layer = l },
+                    SvFilterChip(
+                        text = l.replace('_', ' ').replaceFirstChar { it.uppercase() },
+                        selected = layer == l,
+                        color = layerColor(l),
+                        onClick = { layer = l },
                     )
                 }
             }
@@ -97,6 +102,7 @@ fun MemoriesScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onGoCa
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Unit, onDeleted: () -> Unit) {
     val context = LocalContext.current
@@ -173,19 +179,23 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                     Spacer(Modifier.height(10.dp))
                     if (d.str("summary").isNotBlank()) {
                         GlassCard(accent = VioletBright) {
-                            Text("Summary", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            Text("Summary", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.height(4.dp))
-                            Text(d.str("summary"), style = MaterialTheme.typography.bodyLarge)
+                            SelectionContainer {
+                                Text(d.str("summary"), style = MaterialTheme.typography.bodyLarge)
+                            }
                         }
                         Spacer(Modifier.height(10.dp))
                     }
                     GlassCard {
-                        Text("Content", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Content", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(6.dp))
-                        Text(
-                            d.str("content").ifBlank { "(no text content — see attachments)" },
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
+                        SelectionContainer {
+                            Text(
+                                d.str("content").ifBlank { "(no text content — see attachments)" },
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
                     }
                 } else {
                     GlassCard(accent = Violet) {
@@ -265,7 +275,10 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                 val tags = d.arr("tags")
                 if (tags.length() > 0) {
                     SectionTitle("Tags")
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    androidx.compose.foundation.layout.FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         for (i in 0 until minOf(tags.length(), 8)) {
                             Pill(tags.optString(i), Cyan)
                         }
@@ -274,7 +287,10 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                 val entities = d.arr("entities")
                 if (entities.length() > 0) {
                     SectionTitle("Entities")
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    androidx.compose.foundation.layout.FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         for (i in 0 until minOf(entities.length(), 6)) {
                             Pill(entities.optString(i), Mint)
                         }

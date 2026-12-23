@@ -1,7 +1,8 @@
 package com.secretvault.app.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,6 +35,7 @@ import org.json.JSONObject
 
 private val ALL_SCOPES = listOf("memory:read", "memory:write", "memory:delete", "memory:read:sensitive", "sync")
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun McpScreen(repo: VaultRepository) {
     val scope = rememberCoroutineScope()
@@ -156,7 +158,7 @@ fun McpScreen(repo: VaultRepository) {
                         Pill(if (active) "active" else "revoked", if (active) Mint else Rose)
                     }
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         c.optJSONArray("scopes")?.let { arr ->
                             for (i in 0 until arr.length()) Pill(arr.optString(i), VioletBright)
                         }
@@ -186,20 +188,17 @@ fun McpScreen(repo: VaultRepository) {
                     Spacer(Modifier.height(8.dp))
                     Text("Scopes", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(6.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ALL_SCOPES.chunked(2).forEach { row ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                row.forEach { sc ->
-                                    val enabled = sc in selectedScopes
-                                    Pill(
-                                        sc.replace("memory:", ""),
-                                        if (enabled) Violet else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.clickable {
-                                            selectedScopes = if (enabled) selectedScopes - sc else selectedScopes + sc
-                                        },
-                                    )
-                                }
-                            }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ALL_SCOPES.forEach { sc ->
+                            val enabled = sc in selectedScopes
+                            SvFilterChip(
+                                text = sc,
+                                selected = enabled,
+                                color = Violet,
+                                onClick = {
+                                    selectedScopes = if (enabled) selectedScopes - sc else selectedScopes + sc
+                                },
+                            )
                         }
                     }
                     Spacer(Modifier.height(6.dp))

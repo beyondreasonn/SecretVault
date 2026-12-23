@@ -1,8 +1,9 @@
 package com.secretvault.app.ui
 
 import android.content.Context
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -59,6 +60,7 @@ fun saveSettings(context: Context, settings: AppSettings) {
         .apply()
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     repo: VaultRepository,
@@ -88,16 +90,17 @@ fun SettingsScreen(
             GlassCard {
                 Text("Theme", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
-                        ThemeMode.DARK to "Violet black",
+                        ThemeMode.DARK to "Dark",
                         ThemeMode.LIGHT to "Light",
                         ThemeMode.SYSTEM to "System",
                     ).forEach { (mode, label) ->
-                        Pill(
-                            label,
-                            if (settings.themeMode == mode) Violet else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.clickable { update(settings.copy(themeMode = mode)) },
+                        SvFilterChip(
+                            text = label,
+                            selected = settings.themeMode == mode,
+                            color = Violet,
+                            onClick = { update(settings.copy(themeMode = mode)) },
                         )
                     }
                 }

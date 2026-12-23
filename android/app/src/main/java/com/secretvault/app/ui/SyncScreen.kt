@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.secretvault.app.core.VaultKeys
 import com.secretvault.app.data.VaultRepository
 import com.secretvault.app.data.str
 import kotlinx.coroutines.Dispatchers
@@ -40,7 +41,16 @@ fun SyncScreen(repo: VaultRepository) {
     val runner = remember { ActionRunner(scope) }
     val prefs = remember { context.getSharedPreferences("secretvault_sync", Context.MODE_PRIVATE) }
     var gatewayUrl by remember { mutableStateOf(prefs.getString("gateway_url", "") ?: "") }
-    var syncToken by remember { mutableStateOf(prefs.getString("sync_token", "") ?: "") }
+    // The sync token is a bearer credential: keep it wrapped by Android Keystore,
+    // never in plain SharedPreferences. Drop any legacy plaintext value.
+    var syncToken by remember {
+        val legacy = prefs.getString("sync_token", null)
+        if (!legacy.isNullOrBlank()) {
+            VaultKeys.saveSyncToken(context, legacy)
+            prefs.edit().remove("sync_token").apply()
+        }
+        mutableStateOf(VaultKeys.loadSyncToken(context))
+    }
     var state by remember { mutableStateOf<JSONObject?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
@@ -55,8 +65,9 @@ fun SyncScreen(repo: VaultRepository) {
     LaunchedEffect(Unit) { refresh() }
 
     fun saveConfig() {
-        prefs.edit().putString("gateway_url", gatewayUrl.trim().trimEnd('/')).putString("sync_token", syncToken.trim()).apply()
-        info = "Sync configuration saved on this device."
+        prefs.edit().putString("gateway_url", gatewayUrl.trim().trimEnd('/')).remove("sync_token").apply()
+        VaultKeys.saveSyncToken(context, syncToken.trim())
+        info = "Sync configuration saved on this device (token wrapped by Android Keystore)."
     }
 
     fun syncNow() {
@@ -139,6 +150,7 @@ fun SyncScreen(repo: VaultRepository) {
             SecondaryButton("Disconnect cloud sync", modifier = Modifier.fillMaxWidth()) {
                 gatewayUrl = ""; syncToken = ""
                 prefs.edit().clear().apply()
+                VaultKeys.saveSyncToken(context, "")
                 info = "Cloud sync configuration removed from this device. Server-side records remain until deleted at the gateway."
             }
             Spacer(Modifier.height(10.dp))

@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Home
@@ -119,7 +120,7 @@ class MainActivity : ComponentActivity() {
     private fun SecretVaultApp() {
         val context = LocalContext.current
         val repo = remember { VaultRepository(context) }
-        val sound = remember { SoundCues(context) }
+        val sound = remember { SoundCues.get(context) }
         var settings by remember { mutableStateOf(loadSettings(context)) }
         var unlocked by remember { mutableStateOf(false) }
         val snackbar = remember { SnackbarHostState() }
@@ -232,7 +233,7 @@ private fun MainNavigation(
         NavHost(
             navController = nav,
             startDestination = "dashboard",
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().padding(padding),
         ) {
             composable("dashboard") {
                 DashboardScreen(

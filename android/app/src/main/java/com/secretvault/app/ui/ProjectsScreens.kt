@@ -1,7 +1,8 @@
 package com.secretvault.app.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,6 +34,7 @@ import com.secretvault.app.data.str
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit) {
     val scope = rememberCoroutineScope()
@@ -105,9 +107,14 @@ fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit) {
                     Spacer(Modifier.height(8.dp))
                     SvTextField(color, { color = it }, "Accent color (#RRGGBB)")
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("#8B5CF6", "#22D3EE", "#34D399", "#FBBF24", "#FB7185").forEach { c ->
-                            Pill(c, parseHexColor(c), modifier = Modifier.clickable { color = c })
+                            SvFilterChip(
+                                text = c,
+                                selected = color.equals(c, ignoreCase = true),
+                                color = parseHexColor(c),
+                                onClick = { color = c },
+                            )
                         }
                     }
                 }

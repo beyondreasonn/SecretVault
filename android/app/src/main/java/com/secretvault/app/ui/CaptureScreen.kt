@@ -1,7 +1,8 @@
 package com.secretvault.app.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -129,20 +130,17 @@ fun CaptureScreen(repo: VaultRepository, initialContent: String = "", onSaved: (
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChoiceRow(options: List<String>, selected: String, onSelect: (String) -> Unit, color: androidx.compose.ui.graphics.Color = Violet) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        options.chunked(3).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                row.forEach { option ->
-                    val isSelected = option == selected
-                    Pill(
-                        text = option.replace('_', ' '),
-                        color = if (isSelected) color else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.clickable { onSelect(option) }
-                    )
-                }
-            }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        options.forEach { option ->
+            SvFilterChip(
+                text = option.replace('_', ' ').replaceFirstChar { it.uppercase() },
+                selected = option == selected,
+                color = color,
+                onClick = { onSelect(option) },
+            )
         }
     }
 }

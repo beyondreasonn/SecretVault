@@ -28,6 +28,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import com.secretvault.app.data.VaultRepository
 import com.secretvault.app.data.arr
@@ -73,6 +74,7 @@ fun GraphScreen(repo: VaultRepository, projectId: String?, onBack: () -> Unit, o
                     Pill("dashed = inferred", Amber)
                 }
                 Spacer(Modifier.height(10.dp))
+                val labelArgb = MaterialTheme.colorScheme.onSurface.toArgb()
                 GlassCard(accent = Violet) {
                     val nodes = g.arr("nodes").objects()
                     val edges = g.arr("edges").objects()
@@ -85,7 +87,11 @@ fun GraphScreen(repo: VaultRepository, projectId: String?, onBack: () -> Unit, o
                             val p = positions[nid] ?: return null
                             return Offset(cx + p.first * maxR, cy + p.second * maxR)
                         }
-                        val paint = Paint().apply { isAntiAlias = true; textSize = 22f; color = android.graphics.Color.WHITE }
+                        val paint = Paint().apply {
+                            isAntiAlias = true
+                            textSize = 22f
+                            color = labelArgb
+                        }
                         edges.forEach { e ->
                             val a = point(e.str("from")) ?: return@forEach
                             val b = point(e.str("to")) ?: return@forEach
@@ -112,7 +118,7 @@ fun GraphScreen(repo: VaultRepository, projectId: String?, onBack: () -> Unit, o
                             }
                             val label = n.str("label").take(18)
                             val tw = paint.measureText(label)
-                            paint.color = android.graphics.Color.argb(230, 243, 240, 255)
+                            paint.alpha = 230
                             drawContext.canvas.nativeCanvas.drawText(label, p.x - tw / 2f, p.y + radius + 18f, paint)
                         }
                     }

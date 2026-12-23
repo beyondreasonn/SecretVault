@@ -2,8 +2,9 @@ package com.secretvault.app.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +32,7 @@ import org.json.JSONObject
 
 private val DOC_KINDS = setOf("document", "pdf", "image", "screenshot", "audio", "voice", "url")
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FilesScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit) {
     val scope = rememberCoroutineScope()
@@ -75,12 +77,13 @@ fun FilesScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit) {
                 onClick = { picker.launch(arrayOf("text/*", "application/pdf", "image/*", "audio/*", "application/json", "application/octet-stream")) },
             )
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("all", "pdf", "image", "document", "audio").forEach { f ->
-                    Pill(
-                        f,
-                        if (filter == f) Cyan else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.clickable { filter = f },
+                    SvFilterChip(
+                        text = f.replaceFirstChar { it.uppercase() },
+                        selected = filter == f,
+                        color = Cyan,
+                        onClick = { filter = f },
                     )
                 }
             }
