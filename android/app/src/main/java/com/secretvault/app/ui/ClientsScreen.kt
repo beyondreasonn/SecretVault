@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -51,7 +52,43 @@ private val ALL_SCOPES = listOf(
     "memory:read:sensitive",
 )
 
-/** Screen 12 of 17: Connected clients. Creates, inspects and revokes scoped MCP tokens. */
+private fun scopePurpose(scope: String): String = when (scope) {
+    "memory:read" -> "Search and read normal memories"
+    "memory:write" -> "Create and update memories and links"
+    "memory:delete" -> "Soft-delete unlocked memories with confirmation"
+    "memory:read:sensitive" -> "Read memories marked sensitive"
+    else -> "Scoped operation"
+}
+
+private fun clientStatus(client: JSONObject): Pair<String, Color> {
+    val revokedAt = if (client.isNull("revoked_at")) 0L else client.optLong("revoked_at")
+    val expiresAt = if (client.isNull("expires_at")) 0L else client.optLong("expires_at")
+    val expired = expiresAt > 0 && expiresAt <= System.currentTimeMillis()
+    return when {
+        revokedAt > 0 -> "revoked" to Rose
+        expired -> "expired" to Amber
+        client.optBoolean("active") -> "active" to Mint
+        else -> "inactive" to InkMuted
+    }
+}
+
+private fun expiryLabel(ms: Long): String {
+    val diff = ms - System.currentTimeMillis()
+    if (diff <= 0) return "expired ${relativeTime(ms)}"
+    val mins = diff / 60000
+    val hours = diff / 3600000
+    val days = diff / 86400000
+    return when {
+        mins < 1 -> "in under a minute"
+        mins < 60 -> "in $mins min"
+        hours < 48 -> "in $hours h"
+        else -> "in $days d"
+    }
+}
+
+private data class TokenDialog(val kind: String, val client: JSONObject? = null)
+
+/** Screen 12 of 17: Connected clients. Manages scoped MCP bearer tokens. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConnectedClientsScreen(
@@ -69,10 +106,27 @@ fun ConnectedClientsScreen(
     var showCreate by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var selectedScopes by remember { mutableStateOf(setOf("memory:read")) }
-    var createdToken by remember { mutableStateOf<String?>(null) }
-    var createdName by remember { mutableStateOf("") }
+    var expiryDays by remember { mutableStateOf(0) }
+    var issuedToken by remember { mutableStateOf<String?>(null) }
+    var issuedName by remember { mutableStateOf("") }
+    var issuedReason by remember { mutableStateOf("New token") }
     var copied by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf<TokenDialog?>(null) }
+
+    fun clearIssuedSecret(clearClipboard: Boolean = false) {
+        issuedToken = null
+        issuedName = ""
+        issuedReason = "New token"
+        copied = false
+        if (clearClipboard) {
+            runCatching { clipboard.setText(AnnotatedString("")) }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { clearIssuedSecret(clearClipboard = false) }
+    }
 
     fun load() {
         runner.run({ loading = it }, { error = it }) {
@@ -83,10 +137,11 @@ fun ConnectedClientsScreen(
     LaunchedEffect(Unit) { load() }
 
     val running = status?.optBoolean("running") == true
+    val activeCount = clients.count { it.optBoolean("active") }
 
     SvScaffold(
         title = "Connected clients",
-        subtitle = "Scoped bearer tokens · hashed at rest",
+        subtitle = "MCP bearer tokens",
         onBack = onBack,
         actions = {
             SvGlassIconButton(icon = SvIcons.shield, contentDescription = "Permissions", onClick = onOpenPermissions)
@@ -110,8 +165,8 @@ fun ConnectedClientsScreen(
                         Column(Modifier.weight(1f)) {
                             Text("Local MCP service", style = MaterialTheme.typography.titleLarge)
                             Text(
-                                if (running) "${status?.optInt("active_clients") ?: 0} active client(s) · ${status?.str("endpoint").orEmpty()}"
-                                else "Stopped — tokens are kept, but no AI client can connect until the service starts.",
+                                if (running) "${status?.optInt("active_clients") ?: 0} active · ${status?.str("endpoint").orEmpty()}"
+                                else "Stopped — tokens stay stored, but clients cannot connect.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2,
@@ -120,15 +175,31 @@ fun ConnectedClientsScreen(
                         }
                         Pill(if (running) "LIVE" else "OFF", if (running) Mint else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "MCP bearer tokens only. They never unlock the vault.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Spacer(Modifier.height(12.dp))
-                    PrimaryButton("New client token", modifier = Modifier.fillMaxWidth()) {
-                        showCreate = true; createdToken = null; copied = false; error = null
+                    PrimaryButton("Generate new token", modifier = Modifier.fillMaxWidth()) {
+                        showCreate = true
+                        clearIssuedSecret()
+                        error = null
+                        newName = ""
+                        selectedScopes = setOf("memory:read")
+                        expiryDays = 0
                     }
                     Spacer(Modifier.height(8.dp))
-                    SecondaryButton("Review permissions", modifier = Modifier.fillMaxWidth(), onClick = onOpenPermissions)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        SecondaryButton("Permissions", Modifier.weight(1f), onClick = onOpenPermissions)
+                        SecondaryButton("Revoke all", Modifier.weight(1f), enabled = activeCount > 0) {
+                            dialog = TokenDialog("revoke_all")
+                        }
+                    }
                 }
 
-                val token = createdToken
+                val token = issuedToken
                 if (token != null) {
                     Spacer(Modifier.height(10.dp))
                     GlassCard(accent = Amber, padding = 16.dp) {
@@ -136,12 +207,12 @@ fun ConnectedClientsScreen(
                             IconTile(icon = SvIcons.key, tint = Amber, size = 40.dp, iconSize = 20.dp, corner = 13.dp)
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    "Token for ${createdName.ifBlank { "client" }}",
+                                    "$issuedReason for ${issuedName.ifBlank { "client" }}",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = Amber,
                                 )
                                 Text(
-                                    "Shown once. Only a SHA-256 hash is stored in the encrypted vault.",
+                                    "Copy now. Shown once; only a hash is stored.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -167,39 +238,51 @@ fun ConnectedClientsScreen(
                                 clipboard.setText(AnnotatedString(token))
                                 copied = true
                             }
-                            SecondaryButton("Dismiss", Modifier.weight(1f)) { createdToken = null }
+                            SecondaryButton("Dismiss & clear", Modifier.weight(1f)) {
+                                clearIssuedSecret(clearClipboard = copied)
+                            }
                         }
                     }
                 }
-                SectionHeader("Clients", actionLabel = "Refresh", onAction = { load() })
+                SectionHeader("Tokens (${clients.size})", actionLabel = "Refresh", onAction = { load() })
             }
 
             if (loading && clients.isEmpty()) {
                 item {
                     SkeletonList(3)
-                    LoadingRow("Opening client registry…")
+                    LoadingRow("Opening token registry…")
                 }
             } else if (clients.isEmpty()) {
                 item {
                     EmptyState(
-                        title = "No AI clients yet",
-                        detail = "Create a scoped bearer token for an MCP-compatible AI running locally or on your private Wi-Fi.",
-                        icon = SvIcons.devices,
+                        title = "No MCP tokens yet",
+                        detail = "Create a scoped token for a local AI client.",
+                        icon = SvIcons.key,
                     )
                 }
             }
 
             items(clients, key = { it.str("id") }) { c ->
+                val (statusLabel, statusColor) = clientStatus(c)
                 val active = c.optBoolean("active")
-                GlassCard(accent = if (active) Mint else MaterialTheme.colorScheme.outline, padding = 14.dp) {
+                val scopes = c.optJSONArray("scopes")
+                val created = c.optLong("created_at")
+                val lastUsed = c.optLong("last_used_at")
+                val expires = c.optLong("expires_at")
+                GlassCard(accent = statusColor, padding = 14.dp) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         IconTile(
-                            icon = if (active) SvIcons.devices else SvIcons.lock,
-                            tint = if (active) Mint else MaterialTheme.colorScheme.outline,
+                            icon = when (statusLabel) {
+                                "active" -> SvIcons.devices
+                                "expired" -> SvIcons.history
+                                "revoked" -> SvIcons.lock
+                                else -> SvIcons.key
+                            },
+                            tint = statusColor,
                             size = 42.dp,
                             iconSize = 21.dp,
                             corner = 13.dp,
@@ -212,42 +295,77 @@ fun ConnectedClientsScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                "Prefix ${c.str("token_prefix")} · created ${relativeTime(c.optLong("created_at"))}" +
-                                    (c.optLong("last_used_at").takeIf { it > 0 }?.let { " · used ${relativeTime(it)}" } ?: ""),
+                                buildString {
+                                    append("Prefix ${c.str("token_prefix")}")
+                                    append(" · created ${if (created > 0) relativeTime(created) else "unknown"}")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                buildString {
+                                    append("Last used: ${if (lastUsed > 0) relativeTime(lastUsed) else "never"}")
+                                    append(if (expires > 0) " · ${expiryLabel(expires)}" else " · no expiry")
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Pill(if (active) "active" else "revoked", if (active) Mint else Rose)
+                        Pill(statusLabel, statusColor)
                     }
                     Spacer(Modifier.height(8.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val scopes = c.optJSONArray("scopes")
                         if (scopes == null || scopes.length() == 0) {
                             Pill("no scopes", Amber)
                         } else {
-                            for (i in 0 until scopes.length()) Pill(scopes.optString(i), VioletBright)
+                            for (i in 0 until scopes.length()) {
+                                val sc = scopes.optString(i)
+                                Pill(sc, if (sc == "memory:read:sensitive") Amber else if (sc == "memory:delete") Rose else VioletBright)
+                            }
+                        }
+                    }
+                    if (scopes != null && scopes.length() > 0) {
+                        Spacer(Modifier.height(6.dp))
+                        val summary = (0 until scopes.length())
+                            .map { scopePurpose(scopes.optString(it)) }
+                            .joinToString(" · ")
+                        Text(
+                            summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        SecondaryButton(
+                            if (statusLabel == "revoked" || statusLabel == "expired") "Rotate & reactivate" else "Rotate token",
+                            Modifier.weight(1f),
+                        ) { dialog = TokenDialog("rotate", c) }
+                        if (active) {
+                            SecondaryButton("Revoke", Modifier.weight(1f)) { dialog = TokenDialog("revoke", c) }
+                        } else {
+                            SecondaryButton("Delete permanently", Modifier.weight(1f)) { dialog = TokenDialog("delete", c) }
                         }
                     }
                     if (active) {
-                        Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            SecondaryButton("Revoke", Modifier.weight(1f)) {
-                                runner.run({ }, { error = it }) {
-                                    repo.call("clients.revoke", JSONObject().put("id", c.str("id")))
-                                    load()
-                                }
-                            }
-                            SecondaryButton("Edit scopes", Modifier.weight(1f)) {
-                                onOpenPermissions()
-                            }
-                        }
+                        Spacer(Modifier.height(6.dp))
+                        SmallActionLabel("Delete permanently", color = Rose) { dialog = TokenDialog("delete", c) }
                     }
                 }
             }
-            item { Spacer(Modifier.height(20.dp)) }
+            item {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Revoke blocks now · Rotate issues a new secret · Delete removes the record permanently.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(20.dp))
+            }
         }
     }
 
@@ -258,7 +376,7 @@ fun ConnectedClientsScreen(
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
             titleContentColor = MaterialTheme.colorScheme.onSurface,
             textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            title = { Text("New MCP client", style = MaterialTheme.typography.titleLarge) },
+            title = { Text("New MCP token", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Column {
                     ErrorBanner(error) { error = null }
@@ -278,8 +396,24 @@ fun ConnectedClientsScreen(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
+                    ALL_SCOPES.forEach { sc ->
+                        Text(
+                            "$sc — ${scopePurpose(sc)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("Expiry", style = MaterialTheme.typography.labelLarge, color = VioletBright)
+                    Spacer(Modifier.height(4.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0 to "No expiry", 7 to "7 days", 30 to "30 days").forEach { (days, label) ->
+                            SvFilterChip(label, expiryDays == days, Cyan) { expiryDays = days }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
                     Text(
-                        "memory:read is usually required. memory:delete lets the AI soft-delete unlocked memories with explicit confirm=true. Locked memories are never visible.",
+                        "Locked memories are never exposed. Deletion requires explicit confirmation.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -291,26 +425,100 @@ fun ConnectedClientsScreen(
                     onClick = {
                         val scopes = selectedScopes.toList()
                         runner.run({ busy = it }, { error = it }) {
-                            val res = repo.call(
-                                "clients.create",
-                                JSONObject().put("name", newName.ifBlank { "MCP client" }).put("scopes", JSONArray(scopes)),
-                            )
-                            createdToken = res.str("token")
-                            createdName = res.obj("client").str("name")
+                            val args = JSONObject().put("name", newName.ifBlank { "MCP client" }).put("scopes", JSONArray(scopes))
+                            if (expiryDays > 0) {
+                                args.put("expires_at", System.currentTimeMillis() + expiryDays * 86_400_000L)
+                            }
+                            val res = repo.call("clients.create", args)
+                            clearIssuedSecret()
+                            issuedToken = res.str("token")
+                            issuedName = res.obj("client").str("name")
+                            issuedReason = "New token"
                             copied = false
                             showCreate = false
                             newName = ""
                             selectedScopes = setOf("memory:read")
+                            expiryDays = 0
                             load()
                         }
                     },
-                ) { Text(if (busy) "Creating…" else "Create token", color = MaterialTheme.colorScheme.primary) }
+                ) { Text(if (busy) "Generating…" else "Generate token", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
                 TextButton(enabled = !busy, onClick = { showCreate = false }) {
                     Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
+        )
+    }
+
+    val pending = dialog
+    if (pending != null) {
+        val c = pending.client
+        val title: String
+        val message: String
+        val confirmLabel: String
+        when (pending.kind) {
+            "revoke" -> {
+                title = "Revoke token?"
+                message = "The token for ${c?.str("name").orEmpty()} stops authenticating immediately. The client row remains for audit and can be rotated later."
+                confirmLabel = "Revoke"
+            }
+            "delete" -> {
+                title = "Delete token permanently?"
+                message = "This removes the stored credential hash for ${c?.str("name").orEmpty()} and its rate-limit records. The token is invalid immediately and deletion cannot be undone."
+                confirmLabel = "Delete permanently"
+            }
+            "revoke_all" -> {
+                title = "Revoke all tokens?"
+                message = "Every active MCP token stops working immediately. You can rotate individual clients later to issue new secrets."
+                confirmLabel = "Revoke all"
+            }
+            else -> {
+                title = "Rotate token?"
+                message = "A new secret is generated for ${c?.str("name").orEmpty()}. The old token stops working immediately, the client is reactivated, and the new secret is shown only once."
+                confirmLabel = "Rotate token"
+            }
+        }
+        ConfirmDialog(
+            title = title,
+            message = message,
+            confirmLabel = confirmLabel,
+            destructive = pending.kind == "revoke" || pending.kind == "delete" || pending.kind == "revoke_all",
+            onConfirm = {
+                dialog = null
+                if (pending.kind == "revoke_all") {
+                    runner.run({ busy = it }, { error = it }) {
+                        repo.call("clients.revoke_all", JSONObject())
+                        clearIssuedSecret()
+                        load()
+                    }
+                } else {
+                    val id = c?.str("id").orEmpty()
+                    runner.run({ busy = it }, { error = it }) {
+                        when (pending.kind) {
+                            "revoke" -> {
+                                repo.call("clients.revoke", JSONObject().put("id", id))
+                                if (issuedToken != null) clearIssuedSecret()
+                            }
+                            "delete" -> {
+                                repo.call("clients.delete", JSONObject().put("id", id))
+                                if (issuedToken != null) clearIssuedSecret()
+                            }
+                            "rotate" -> {
+                                val res = repo.call("clients.rotate", JSONObject().put("id", id))
+                                clearIssuedSecret()
+                                issuedToken = res.str("token")
+                                issuedName = res.obj("client").str("name")
+                                issuedReason = "Rotated token"
+                                copied = false
+                            }
+                        }
+                        load()
+                    }
+                }
+            },
+            onDismiss = { dialog = null },
         )
     }
 }

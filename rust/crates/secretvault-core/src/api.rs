@@ -56,6 +56,47 @@ pub fn dispatch(vault: &Arc<Vault>, op: &str, args: &Value) -> Value {
     }
 }
 
+fn graph_scope_args(args: &Value) -> Result<(String, Option<String>, Option<String>)> {
+    let mut project_id = opt_str(args, "project_id");
+    let mut project = opt_str(args, "project");
+    let scope = match opt_str(args, "scope").as_deref() {
+        Some("global") => {
+            project_id = None;
+            project = None;
+            "global".to_string()
+        }
+        Some("project") => {
+            if project_id
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+                && project.as_deref().map(str::trim).unwrap_or("").is_empty()
+            {
+                return Err(SvError::invalid(
+                    "project_id or project is required for scope=project",
+                ));
+            }
+            "project".to_string()
+        }
+        Some(_) => return Err(SvError::invalid("scope must be project or global")),
+        None => {
+            if project_id
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+                && project.as_deref().map(str::trim).unwrap_or("").is_empty()
+            {
+                "global".to_string()
+            } else {
+                "project".to_string()
+            }
+        }
+    };
+    Ok((scope, project_id, project))
+}
+
 fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
     let actor = "user";
     match op {
@@ -218,6 +259,26 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
             )?;
             Ok(serde_json::to_value(g)?)
         }
+        "graph.preferences.get" => {
+            let (scope, pid, pname) = graph_scope_args(args)?;
+            let prefs = vault.get_graph_preferences_for(pid.as_deref(), pname.as_deref())?;
+            Ok(json!({"scope": scope, "preferences": prefs}))
+        }
+        "graph.preferences.save" => {
+            let (_scope, pid, pname) = graph_scope_args(args)?;
+            let raw = args
+                .get("preferences")
+                .cloned()
+                .unwrap_or_else(|| args.clone());
+            let prefs: GraphPreferences = from_args(&raw)?;
+            let saved = vault.save_graph_preferences_for(
+                pid.as_deref(),
+                pname.as_deref(),
+                &prefs,
+                actor,
+            )?;
+            Ok(serde_json::to_value(saved)?)
+        }
         "project.context" => {
             let include_sensitive = opt_bool(args, "include_sensitive").unwrap_or(false);
             let include_locked = opt_bool(args, "include_locked").unwrap_or(true);
@@ -309,6 +370,42 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
             Ok(serde_json::to_value(att)?)
         }
 
+        // ---------- portable project packages ----------
+        "project.package.export" | "project_package.export" => {
+            let project_id = arg_str(args, "project_id").or_else(|_| arg_str(args, "id"))?;
+            let dest = arg_str(args, "dest").or_else(|_| arg_str(args, "path"))?;
+            let overwrite = opt_bool(args, "overwrite").unwrap_or(false);
+            let cancel = opt_str(args, "cancel_file").map(std::path::PathBuf::from);
+            Ok(serde_json::to_value(vault.export_project_package(
+                &project_id,
+                Path::new(&dest),
+                overwrite,
+                cancel.as_deref(),
+            )?)?)
+        }
+        "project.package.inspect" | "project_package.inspect" => {
+            let path = arg_str(args, "path")?;
+            let source = opt_str(args, "filename");
+            Ok(serde_json::to_value(vault.inspect_project_package(
+                Path::new(&path),
+                source.as_deref(),
+            )?)?)
+        }
+        "project.package.import" | "project_package.import" => {
+            let path = arg_str(args, "path")?;
+            let opts = crate::packages::ProjectImportOptions {
+                name: opt_str(args, "name"),
+                description: opt_str(args, "description"),
+                color: opt_str(args, "color"),
+                conflict_mode: opt_str(args, "conflict_mode").unwrap_or_else(|| "copy".into()),
+                cancel_file: opt_str(args, "cancel_file").map(std::path::PathBuf::from),
+                source_filename: opt_str(args, "filename"),
+            };
+            Ok(serde_json::to_value(
+                vault.import_project_package(Path::new(&path), &opts)?,
+            )?)
+        }
+
         // ---------- backup ----------
         "backup.export" => {
             let passphrase = opt_str(args, "passphrase");
@@ -352,6 +449,22 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
             let scopes = opt_str_vec(args, "scopes");
             Ok(serde_json::to_value(
                 vault.update_client_scopes(&id, scopes, actor)?,
+            )?)
+        }
+        "clients.delete" => {
+            let id = arg_str(args, "id")?;
+            vault.delete_client(&id, actor)?;
+            Ok(json!({"deleted": true, "id": id}))
+        }
+        "clients.revoke_all" => {
+            let count = vault.revoke_all_clients(actor)?;
+            Ok(json!({"revoked": count}))
+        }
+        "clients.rotate" => {
+            let id = arg_str(args, "id")?;
+            let expires_at = opt_i64(args, "expires_at");
+            Ok(serde_json::to_value(
+                vault.rotate_client(&id, expires_at, actor)?,
             )?)
         }
 

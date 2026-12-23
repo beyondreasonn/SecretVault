@@ -244,6 +244,28 @@ impl Vault {
                 let device_id = crate::crypto::new_id();
                 vault.meta_set(&conn, "device_id", &device_id)?;
             }
+            // Interrupted-import recovery: remove encrypted attachment blobs
+            // that are not referenced by any committed attachment row. This
+            // only runs while opening the vault, before requests are served.
+            let mut referenced = HashSet::new();
+            {
+                let mut stmt = conn.prepare("SELECT storage_name FROM attachments")?;
+                let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+                for r in rows {
+                    referenced.insert(r?);
+                }
+            }
+            if let Ok(entries) = fs::read_dir(&vault.attachments_dir) {
+                for entry in entries.flatten() {
+                    if !entry.path().is_file() {
+                        continue;
+                    }
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.ends_with(".sv") && !referenced.contains(&name) {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
+            }
         }
         Ok(vault)
     }
@@ -691,8 +713,18 @@ impl Vault {
         if !exists {
             return Err(SvError::not_found("project"));
         }
-        conn.execute("DELETE FROM projects WHERE id=?1", [id])?;
-        self.audit_conn(&conn, actor, "project.delete", "project", id, "")?;
+        let tx = conn.unchecked_transaction()?;
+        // Memories keep their content and become unassigned via ON DELETE SET NULL.
+        // Project-scoped relationships survive as global links, while graph
+        // preferences for the removed project are discarded.
+        tx.execute(
+            "UPDATE relationships SET project_id=NULL WHERE project_id=?1",
+            [id],
+        )?;
+        tx.execute("DELETE FROM graph_preferences WHERE project_id=?1", [id])?;
+        tx.execute("DELETE FROM projects WHERE id=?1", [id])?;
+        self.audit_conn(&tx, actor, "project.delete", "project", id, "")?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -930,6 +962,34 @@ impl Vault {
         if from_id == to_id {
             return Ok(None);
         }
+        // Relationships are owned by one logical scope. Global (unassigned)
+        // memories may link to each other, and project memories may link within
+        // the same project, but never across a project boundary.
+        let from_project: Option<String> = conn
+            .query_row(
+                "SELECT project_id FROM memories WHERE id=?1",
+                [from_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let to_project: Option<String> = conn
+            .query_row(
+                "SELECT project_id FROM memories WHERE id=?1",
+                [to_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        if from_project.is_none() && !memory_exists(conn, from_id)? {
+            return Ok(None);
+        }
+        if to_project.is_none() && !memory_exists(conn, to_id)? {
+            return Ok(None);
+        }
+        if from_project != to_project {
+            return Ok(None);
+        }
         let existing: Option<String> = conn
             .query_row(
                 "SELECT id FROM relationships WHERE from_id=?1 AND to_id=?2 AND relation=?3",
@@ -938,15 +998,53 @@ impl Vault {
             )
             .optional()?;
         if existing.is_some() {
+            let _ = conn.execute(
+                "UPDATE relationships SET project_id=?1 WHERE from_id=?2 AND to_id=?3 AND relation=?4 AND project_id IS NULL",
+                params![from_project, from_id, to_id, relation],
+            );
             return Ok(None);
         }
         let id = crate::crypto::new_id();
         conn.execute(
-            "INSERT INTO relationships(id,from_id,to_id,relation,confidence,confirmed,origin,evidence_enc,created_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![id, from_id, to_id, relation, confidence, confirmed as i64, origin, self.enc(evidence)?, now_ms()],
+            "INSERT INTO relationships(id,from_id,to_id,relation,confidence,confirmed,origin,evidence_enc,created_at,project_id)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            params![id, from_id, to_id, relation, confidence, confirmed as i64, origin, self.enc(evidence)?, now_ms(), from_project],
         )?;
         Ok(Some(id))
+    }
+
+    pub(crate) fn cleanup_cross_project_relationships_conn(
+        &self,
+        conn: &Connection,
+        memory_id: &str,
+    ) -> Result<()> {
+        // Called when a memory's project membership changes. Any link that
+        // would now cross a project boundary is removed (not silently merged
+        // into another project), and remaining links are stamped with the
+        // shared project scope.
+        conn.execute(
+            "DELETE FROM relationships
+             WHERE (from_id=?1 OR to_id=?1)
+               AND COALESCE((SELECT project_id FROM memories WHERE id=relationships.from_id), '')
+                 <> COALESCE((SELECT project_id FROM memories WHERE id=relationships.to_id), '')",
+            [memory_id],
+        )?;
+        let new_project: Option<String> = conn
+            .query_row(
+                "SELECT project_id FROM memories WHERE id=?1",
+                [memory_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        conn.execute(
+            "UPDATE relationships SET project_id=?1
+             WHERE (from_id=?2 OR to_id=?2)
+               AND COALESCE((SELECT project_id FROM memories WHERE id=relationships.from_id), '')
+                 = COALESCE((SELECT project_id FROM memories WHERE id=relationships.to_id), '')",
+            params![new_project, memory_id],
+        )?;
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -970,6 +1068,14 @@ impl Vault {
         )?;
         Ok(())
     }
+}
+
+fn memory_exists(conn: &Connection, id: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM memories WHERE id=?1)",
+        [id],
+        |r| r.get(0),
+    )?)
 }
 
 pub(crate) fn restrict_dir(path: &Path) {

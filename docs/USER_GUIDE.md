@@ -17,6 +17,7 @@ This guide is written for everyday use first, then explains the more technical p
 | **Vault** | Your encrypted database and attachments stored only in this app's private storage on this phone. |
 | **Memory** | One saved item: a note, link, document, decision, conversation, concept, person or topic. |
 | **Project** | An optional named workspace that groups memories, decisions and a dedicated knowledge graph. |
+| **Project ZIP / package** | An unencrypted portable ZIP export of one project (memories, attachments, folders, links, graph view preferences). Import it on another SecretVault installation as a new independent project. Separate from full-vault encrypted backups. |
 | **Folder** | An optional encrypted text label on a memory (for example `Projects/Alpha`). Folders are labels, not separate vaults. |
 | **Layer** | The processing stage shown for a memory: `raw`, `processed`, `long_term`, `project_context` or `decision`. |
 | **Sensitive / restricted** | A sensitivity label. AI clients need the extra `memory:read:sensitive` scope to read or change sensitive records. |
@@ -24,7 +25,7 @@ This guide is written for everyday use first, then explains the more technical p
 | **Project graph** | An isolated graph showing only one project's memories, decisions, concepts and relationships. |
 | **Global graph** | An optional overview graph across all projects. You open it explicitly from the **Graph** tab or **Global graph** buttons; it is never mixed into a project graph. |
 | **MCP** | Model Context Protocol: the local JSON-RPC service that lets a compatible AI client ask SecretVault to search, capture or update memories within granted scopes. |
-| **Bearer token / client token** | A password-like token created for one AI client. It is shown once and stored only as a hash; you can revoke it. |
+| **Bearer token / client token** | A password-like token created for one AI client. It is shown once and stored only as a hash; you can rotate it, set an expiry, revoke it, revoke all active tokens or delete a token record permanently. It never unlocks the vault. |
 | **Loopback** | The phone talking to itself (`127.0.0.1`). The default MCP server only listens there. |
 | **LAN mode** | The opt-in **Allow same-Wi-Fi LAN access** setting that lets a computer on your trusted private Wi-Fi reach the phone's MCP server. Plain HTTP, bearer token still required. |
 | **Foreground service** | The Android service that keeps the local MCP server alive with a visible notification. Android/OEM battery management can still stop it. |
@@ -68,7 +69,9 @@ This guide is written for everyday use first, then explains the more technical p
 2. **Global graph:** tap the **Graph** tab in the bottom bar, or the **Global graph** button in **Knowledge Vault**.
    - The title is **Global graph** and the subtitle says **Opt-in overview across all projects**.
    - From a project graph you can tap **Open optional global overview** to jump to the separate global view.
-3. In either graph: drag to pan, pinch to zoom, or tap **Zoom out / Reset view / Zoom in**. Tap a node to open the **Selected node** card; for memory, decision and document nodes tap **Open memory details**. A scrollable memory list below the canvas offers the same entries without using the canvas.
+3. In either graph: drag to pan, pinch to zoom, or tap **Zoom out / Reset view / Zoom in**. Tap a node to open the **Selected node** card; for memory, decision and document nodes tap **Open memory details**, or toggle **Focus & hide unrelated** to dim the rest.
+4. Search nodes from the graph search field, hide node types from the legend chips, and open **Layout & appearance** to choose Force, Hierarchy, Radial or Clusters, node size, link thickness/opacity/style, background, colour scheme/accent, per-type node colours, labels and animation. Preferences are stored in Rust per project and remembered when you return.
+5. A scrollable memory list below the canvas offers the same entries without using the canvas.
 
 ### Step 6 — Make a safe backup
 1. Open **Account settings → Synchronization & transfer → Open backup & restore** (or **Storage management → Backup & restore**).
@@ -77,12 +80,14 @@ This guide is written for everyday use first, then explains the more technical p
 4. Tap the export button, then choose where to save/share the file.
 5. To restore, tap **Import backup file**, pick the file and enter its passphrase if encrypted. Review the **Import summary** (Imported / Skipped / Conflicts). Existing newer updates and locked local records are preserved.
 
+> **Backups vs project ZIPs:** a full-vault backup is restored into the same vault and can be encrypted. A project ZIP is a portable transfer/archive of **one project** and is **not encrypted**; it excludes tokens, keys and other projects. Use backups to preserve the whole vault, and project ZIPs to move or archive a single project between installations. Format details are in [PACKAGE_FORMAT.md](PACKAGE_FORMAT.md).
+
 ### Step 7 — Optional: connect an AI client
 This is optional. SecretVault works fully offline without any AI client. If you want one:
 1. Open **Home → Connect a local AI** (or **MCP Connections**).
 2. Leave **Allow same-Wi-Fi LAN access** off for a client running on the same phone. Tap **Start service**; allow notifications on Android 13+ if prompted.
 3. Confirm the status card says **AI bridge running** and shows a **LIVE** pill.
-4. Tap **Connected clients → New client token**, choose a name and the scopes it needs, then tap **Create token** and copy it immediately (shown once).
+4. Tap **Connected clients → Generate new token**, choose a name, scopes and optional expiry (`No expiry`, `7 days` or `30 days`), then tap **Generate token** and copy it immediately (shown once). The token list shows status, prefix, scopes, creation, expiry and last use; rotate, revoke, revoke all or delete tokens from the same screen.
 5. Open **Test connection** on **MCP Connections**, enter the port (default `8765`) and paste the token, then tap **Test now**.
 6. For client-specific setup, beginner compatibility notes and official references, read [AI_AGENT_SETUP.md](AI_AGENT_SETUP.md).
 
@@ -121,9 +126,12 @@ This is optional. SecretVault works fully offline without any AI client. If you 
 
 ### Projects and project details
 - **New project** opens the **New project** dialog: **Name** (required), **Description**, **Accent** color, then **Create**.
+- **Import ZIP** opens the system file picker, stages the file privately, validates it in Rust and shows a preview dialog. SecretVault packages show **Import project package**, format/app version and counts; generic archives show **Import ZIP archive**. You can edit **Project name**, **Description** and **Accent**, review warnings and unsupported files (preserved as encrypted attachments), then tap **Import as project**. If the project ID or name already exists, the preview explains that a separate copy with new IDs will be created; nothing existing is overwritten. Future format versions show an unsupported message instead of importing. While importing, **Cancel import** requests cancellation and rolls back partial data.
+- **Import complete** summarizes imported memories, attachments, remapping and warnings. Imported projects are normal editable projects, including their restored graph relationships/preferences (for SecretVault packages) or generated folder/link graph (for generic archives).
 - Project details show assigned **memories**, **decisions**, **long_term** knowledge, tags, **Assembled context** (the summary text handed to AI clients for this project), and collapsible sections.
 - **View graph** opens the isolated **Project graph**.
-- **Delete** asks **Delete project?**; **Delete project** removes the project and makes its memories keep their content but lose the project association. It does not delete the memories.
+- **Export ZIP** first asks **Export portable ZIP?** and warns that the ZIP is unencrypted and includes this project's memories (including locked, sensitive and soft-deleted ones), attachments, folders, graph and view preferences, while tokens, keys and other projects are excluded. Tap **Choose save location** to build and verify the package, then pick the destination in the system save dialog (the OS confirms overwriting an existing file). A progress row shows **Building and verifying package…** with **Cancel export**.
+- **Delete** asks **Delete project?**; **Delete project** removes the project and makes its memories keep their content but lose the project association. It also removes that project's relationships scope and saved graph preferences. It does not delete the memories.
 
 ### Project graph vs Global graph
 | | Project graph | Global graph |
@@ -136,11 +144,14 @@ This is optional. SecretVault works fully offline without any AI client. If you 
 | Empty state | **No memories in this project yet** | **Nothing to graph yet** |
 | Missing/deleted project | Returns a safe not-found error, never another project's data | n/a |
 | Locked/sensitive | Hidden by default (`include_locked=false`, `include_sensitive=false`) | Hidden by default |
-| Large graphs | UI asks for up to 90 nodes; an indicator appears when `truncated` is true; labels thin out on dense graphs | Same cap/throttling |
+| Large graphs | UI asks for up to 500 nodes; a pill shows **showing X of total_nodes** when truncated; labels thin out and force iterations drop on dense graphs | Same cap/throttling |
 
 Other graph facts:
-- Node colors: project = cyan, decision = mint, concept = amber, document = violet, other memories = pink. Inferred relationships ring inferred nodes/nodes and use amber edges.
-- The layout is a deterministic on-device radial layout, not a force-directed simulator, so it is stable and cheap on a phone.
+- Four layouts are available: **Force**, **Hierarchy**, **Radial** and **Clusters**. Force adapts its iteration count for larger graphs; the others are near-linear and cheaper for hundreds of nodes.
+- Default node colors: project = cyan, decision = mint, concept = amber, document = violet, other memories = pink; you can override per-type colors and the accent. Inferred relationships ring inferred nodes and use amber edges.
+- Search filters nodes by label/type, legend chips show/hide node types, and selecting a node highlights related nodes with an option to focus and hide unrelated nodes.
+- Up to 500 nodes are requested from Rust. When a project has more eligible memories, the screen shows an honest truncation pill with the total eligible count; use search/type filters or the memory list to narrow what you need.
+- Preferences (layout, node size, links, background, colour scheme, colors, labels, animation, hidden types) persist encrypted per project through `graph.preferences.save/get`. Defaults are force layout, aurora background, violet scheme, labels on, animation on.
 - The accessible list beneath the canvas lets you open memory nodes with normal taps.
 - A project graph is distinct in navigation (`project_graph/<id>`); the global graph is a top-level tab, so switching cannot reuse stale graph arguments or state.
 
@@ -159,8 +170,9 @@ Other graph facts:
 - **Supported clients**, **Setup snippets**, **Test connection** and **How your data flows** are collapsible cards. **Test now** runs a Rust loopback probe and reports **Health OK · token accepted**, **Health OK · token rejected**, **Health OK · type a token to test auth** or **Reachable but health check failed**.
 
 ### Connected clients and Permissions
-- **New client token** opens **New MCP client**: enter **Client name (e.g. Claude Code)**, toggle scope chips, then **Create token**. The token appears once in a card with **Copy token** and **Dismiss**.
-- Existing rows offer **Revoke** and **Edit scopes**. Revocation takes effect immediately.
+- The screen states **MCP bearer tokens only. They never unlock the vault.** It lists tokens with status (**active**, **expired**, **revoked**), prefix, created time, last used, expiry, scope chips and one-line scope purposes.
+- **Generate new token** opens **New MCP token**: enter a client name, toggle scope chips, choose expiry (`No expiry`, `7 days` or `30 days`), then **Generate token**. The secret appears once in a card with **Copy token** and **Dismiss & clear**; dismissing clears the secret from screen state and, if copied, clears the clipboard.
+- Each token row offers **Rotate token** (or **Rotate & reactivate** for revoked/expired tokens), **Revoke** while active, and **Delete permanently** (always available for inactive tokens and via the destructive link for active ones). **Revoke all** is on the service card. Each action opens a confirmation explaining consequences: revoke blocks immediately; rotate atomically issues a new secret shown once and invalidates the old one; delete permanently removes the credential hash, related rate-limit records and cannot be undone.
 - **Permissions** shows global guarantees (always enforced regardless of scopes), the scope catalog and per-client **Edit scopes** dialog.
 
 ### Synchronization & transfer and Backup & restore
@@ -202,13 +214,14 @@ Each field is encrypted with XChaCha20-Poly1305 using subkeys derived with HKDF-
 
 ### Performance notes
 - Folder and document lists are aggregated in Rust (`folders.list`, `documents.list`) instead of shipping hundreds of full records over JNI.
-- Graph queries are scoped and bulk-loaded in SQL: project existence is validated, project metadata is loaded only for projects in scope, entities/relationships are fetched with bounded `IN` queries and edges are capped at `limit * 8` (the UI asks for at most 90 nodes).
+- Graph queries are scoped and bulk-loaded in SQL: project existence is validated, project metadata is loaded only for projects in scope, entities/relationships are fetched with bounded `IN` queries and edges are capped at `limit * 8` (the UI asks for at most 500 nodes). Truncation totals report all eligible in-scope memories plus loaded project/entity nodes.
+- Project ZIP import/export, archive safety validation, checksum verification, PDF/DOCX text extraction and graph-preference/token lifecycle persistence all run in Rust. ZIP input is bounded by archive/extracted/entry/file-count/compression-ratio limits and is never extracted to disk. See [PACKAGE_FORMAT.md](PACKAGE_FORMAT.md).
 - List actions use `ActionRunner`, which cancels a superseded action, clears the previous loading state and ignores stale results/errors.
 - Host benchmark numbers and limits are in [PERFORMANCE.md](PERFORMANCE.md).
 
 ### Verification limits
-- Automated: Rust unit/integration tests, formatting, clippy, host benchmark, Android Kotlin compile and release APK assembly were run in this environment.
-- Not verified here: physical Android rendering/touch, device rotation/insets, Keystore/JNI runtime, notifications/foreground-service lifecycle, share sheet, battery/OEM behavior, real client connections and device performance. No Android device, emulator or display is available in this environment.
+- Automated: Rust unit/integration tests (12 unit + 28 integration, including portability roundtrips, malicious archives, cancellation/recovery and dense graphs), formatting, clippy, host benchmark, Android Kotlin compile and release APK assembly were run in this environment.
+- Not verified here: physical Android rendering/touch, device rotation/insets, Keystore/JNI runtime, notifications/foreground-service lifecycle, system document picker/save flows, share sheet, battery/OEM behavior, real client connections and device performance. No Android device, emulator or display is available in this environment.
 
 ---
 
@@ -220,7 +233,11 @@ Each field is encrypted with XChaCha20-Poly1305 using subkeys derived with HKDF-
 | **Create encrypted vault** or **Unlock vault** fails | Make sure you are on the same Android user/profile and the app data was not cleared or restored without the Keystore key. Clearing app data destroys the wrapped key by design. |
 | Search can't find a locked memory | Locked memories are hidden from search, graphs and AI by default. Open them from **Vault → All memories** or check whether they were locked. |
 | Project graph is empty | The project has no non-locked, non-sensitive memories yet. Assign memories to it from **Quick capture → Organize & privacy → Project** or edit a memory's project. |
-| Graph looks crowded | Use **Zoom out**, pan, tap a node to select it, or rely on the memory list below the canvas. Only up to 90 nodes are requested; extra records are noted with a truncation pill. |
+| Graph looks crowded | Use **Zoom out**, pan, tap a node to select it, search or hide node types, or rely on the memory list below the canvas. **Layout & appearance** can switch to Hierarchy/Radial/Clusters and adjust node size/labels. Only up to 500 nodes are requested; extra records are noted by a **showing X of total** pill. |
+| Project ZIP import says unsupported | The package was made by a newer app with a higher package `format_version`. Update SecretVault before importing; nothing is partially imported. |
+| Project ZIP import finds an existing project | The preview warns that IDs or names conflict. Import creates a separate copy with a unique name and fresh IDs; nothing is overwritten. Press **Cancel** to stop. |
+| Project ZIP export is huge or slow | The ZIP includes the project's attachment bytes and is bounded by archive/file/count limits. Close other apps, free storage, or split a very large project. Use **Cancel export** if needed; temporary output is removed. |
+| Token expired or revoked | Create a new token or **Rotate & reactivate** it on **Connected clients**; the old secret stops working immediately and the new one is shown once. |
 | AI bridge stops immediately or cannot start | Unlock the vault once (the wrapped key must exist), check the port is free (default `8765`), check **Server settings**, and read any error/note on **MCP Connections**. Android may need notification permission to show the foreground notification. |
 | **Test now** says token rejected | Copy/paste the token exactly (no spaces), confirm it was not revoked on **Connected clients**, and recreate one if unsure — tokens are shown once. |
 | Laptop/desktop client cannot connect | Turn on **Allow same-Wi-Fi LAN access**, restart the service, use the phone's private Wi-Fi IP and port (for example `http://192.168.1.50:8765/mcp`), not `127.0.0.1`. Both devices must be on the same trusted private Wi-Fi. |
@@ -239,6 +256,7 @@ Each field is encrypted with XChaCha20-Poly1305 using subkeys derived with HKDF-
 - [MCP setup quick reference](MCP_SETUP.md)
 - [Android background service](ANDROID_BACKGROUND_SERVICE.md)
 - [Security & threat model](SECURITY.md)
+- [Portable project package format](PACKAGE_FORMAT.md)
 - [Architecture](ARCHITECTURE.md)
 - [Performance](PERFORMANCE.md)
 - [Design system](DESIGN_SYSTEM.md)

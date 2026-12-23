@@ -18,7 +18,7 @@ SecretVault runs a private **Model Context Protocol (MCP)** server on your Andro
 | **AI bridge running / LIVE** | The local server is running in an Android foreground service. **AI bridge stopped / OFF** means no client can connect. |
 | **Loopback (`127.0.0.1`)** | The phone talking to itself. The default server listens only here, so other devices cannot reach it. |
 | **LAN mode** | The opt-in **Allow same-Wi-Fi LAN access** setting that lets a computer on your trusted private Wi-Fi connect to your phone. Plain HTTP, still requires a token. Never expose it to the internet. |
-| **Client token / bearer token** | A password-like secret created for one client. It is shown once, stored only as a hash, and can be revoked. |
+| **Client token / bearer token** | A password-like secret created for one client. It is shown once, stored only as a hash, and can be rotated, revoked, revoked in bulk or permanently deleted. It never unlocks the vault. |
 | **Scope** | Permission granted to a token: `memory:read`, `memory:write`, `memory:delete`, `memory:read:sensitive`. |
 | **Foreground service** | The Android service that keeps the MCP server alive with a visible notification. Android battery management can still stop it. |
 
@@ -75,16 +75,16 @@ The server runs in an Android foreground service with its own Rust handle. Locki
 ### A4. Create a token (numbered steps)
 
 1. On **MCP Connections**, tap **Connected clients**.
-2. Tap **New client token** (the **New MCP client** dialog opens).
+2. Tap **Generate new token** (the **New MCP token** dialog opens).
 3. In **Client name (e.g. Claude Code)**, give it a clear name (for example `Laptop Claude Code`).
 4. Pick only the scopes it needs under **Scopes**:
    - `memory:read` — search/read unlocked normal memories and project context; required for MCP resources and prompts too.
    - `memory:write` — capture memories and update unlocked memories.
    - `memory:delete` — soft-delete unlocked memories only with explicit `confirm=true`.
    - `memory:read:sensitive` — also read and manage sensitive memories (never locked ones).
-5. Tap **Create token** and copy it immediately with **Copy token**. It is shown **once**; only a SHA-256 hash is stored. Tap **Dismiss** when done.
+5. Optionally choose expiry (**No expiry**, **7 days** or **30 days**), then tap **Generate token**. Copy it immediately with **Copy token**. It is shown **once**; only a SHA-256 hash and non-secret prefix are stored. Tap **Dismiss & clear** when done (this clears the one-time secret and copied clipboard content).
 
-Use a separate token for each client so you can revoke one without disrupting others. Manage later on **Connected clients** (**Revoke**, **Edit scopes**) or **Permissions** (**Token permissions**).
+Use a separate token for each client so you can revoke one without disrupting others. Existing rows show status (active/expired/revoked), prefix, scopes, creation, last use and expiry. Manage them on **Connected clients** (**Rotate token**, **Revoke**, **Revoke all**, **Delete permanently**) or edit scopes from **Permissions**. Rotation and revocation take effect immediately; rotation returns a new one-time secret.
 
 ### A5. Test before configuring the client (numbered steps)
 
@@ -278,7 +278,7 @@ Protocol details: `POST /mcp` requires `Content-Type: application/json` and `Con
 |---|---|
 | Service stops immediately or says stopped | Unlock SecretVault once so the Keystore-wrapped key exists; check the port is free; check any error on **MCP Connections**. |
 | **Test now** cannot reach the listener | Tap **Start service**, confirm **AI bridge running** and **LIVE**, and verify the test **Port** matches the endpoint. |
-| Client gets `401` / invalid token | Copy the token again or create a fresh one on **Connected clients → New client token**. Tokens are shown once; a revoked token fails immediately. Check the `Authorization: Bearer ...` header exactly (the scheme is case-insensitive; the token is not). |
+| Client gets `401` / invalid token | Check whether the token expired or was revoked on **Connected clients**, rotate it or create a fresh one. Tokens are shown once; a revoked/rotated/deleted/expired token fails immediately. Check the `Authorization: Bearer ...` header exactly (the scheme is case-insensitive; the token is not). |
 | Client gets `403` invalid host/origin | Use `127.0.0.1`/`localhost`/`::1` for loopback, or the phone's exact private Wi-Fi IP with LAN mode on and the same port. Client `Origin` headers, if sent, must be exactly `http://<host-or-ip>:<port>` on that listen port. |
 | Client gets `411` / `415` / `406` | Client must send `Content-Type: application/json` and `Content-Length` via Streamable HTTP POST; `Accept`, if present, must allow `application/json` (or `*/*`). GET/SSE-only clients will not work. |
 | Client gets `429` | Rate limit: 60 failed auth attempts per minute per peer (with `Retry-After`), or 120 requests per client token per minute. Wait and retry; fix retry loops. |
@@ -295,7 +295,7 @@ More protocol details are in [MCP_SETUP.md](MCP_SETUP.md); day-to-day usage is i
 ## Part E — Security rules (read this)
 
 - **Never expose the port to the public internet** — no router port forwarding, no public tunnels, no reverse proxy. The server is plain HTTP (no TLS) and designed for loopback or trusted private Wi-Fi only.
-- **Tokens are passwords.** Create one per client, grant the minimum scopes, and revoke tokens you no longer use on **Connected clients**.
+- **Tokens are passwords.** Create one per client, grant the minimum scopes, set an expiry for temporary clients, and rotate/revoke/delete tokens you no longer use on **Connected clients**. Dismissing the one-time secret clears it from the screen. These are MCP bearer credentials only and never unlock the vault.
 - **Sensitive scope is powerful.** `memory:read:sensitive` lets a client read, update and delete sensitive memories (not locked ones). Use it only when necessary.
 - **LAN mode is a risk tradeoff.** Any device on the same private network that knows a valid token can connect. Use it only on trusted Wi-Fi and turn it off when done.
 - **Review AI tool approvals.** A connected AI can write/delete within its scopes; prompt injection from other content remains possible. Avoid granting `memory:delete` unless needed.

@@ -14,16 +14,17 @@
 | Module | Responsibility |
 |---|---|
 | `crypto.rs` | Master key handling, HKDF-SHA256 subkeys (encryption, blind index, content hash), XChaCha20-Poly1305 field encryption, HMAC blind tokens, Argon2id backup wrapping with bounded KDF parameters, AES-GCM envelope support for backups, constant-time compare |
-| `db.rs` | SQLite schema/migrations (current schema version 3: encrypted `folder_enc` from v2 plus additive project/layer/filter/graph indexes), pragmas, search/filter indexes |
+| `db.rs` | SQLite schema/migrations (current schema version 4: additive `relationships.project_id`, encrypted per-project/global `graph_preferences` table and relationship index on top of v3 folders/indexes), pragmas, search/filter indexes |
 | `vault.rs` / `vault_memories.rs` | Vault open/lock, capture, list/get, update with revisions, version history, delete/restore, lock/unlock, processing hook, merge, folder validation, attachments export, wipe; locked/sensitive enforcement in restore/merge/AI paths |
 | `vault_search.rs` | Keyword (blind tokens), semantic-style (hashed char/word n-gram cosine), hybrid rank fusion, filters (project/tag/kind/layer/folder/sensitivity), snippets, lightweight metadata candidate scan with on-demand body decryption, bounded derived-doc cache invalidated on update, real `folder_overview` counts and server-side `list_documents` |
 | `processing.rs` | Deterministic local processing: decision extraction, duplicate content hash, entity extraction, inferred relationships |
-| `graph.rs` | Scoped knowledge graph: explicit `scope=project` (requires and validates project existence, isolated to that project) or `scope=global` (explicit opt-in overview across projects); bulk SQL node/edge loading, bounded edges (`limit * 8`), project metadata loaded only for projects in scope; project context, memory sources and relationship lookup with locked/sensitive filtering |
+| `graph.rs` | Scoped knowledge graph: explicit `scope=project` (requires and validates project existence, isolated to that project) or `scope=global` (explicit opt-in overview across projects); bulk SQL node/edge loading, honest truncation totals, bounded edges (`limit * 8`), project metadata loaded only for projects in scope; per-project/global encrypted graph preferences (validated layout, colors, labels, backgrounds, hidden types); cross-project relationship boundary enforcement; project context, memory sources and relationship lookup with locked/sensitive filtering |
 | `mcp.rs` | MCP JSON-RPC handler: initialize, tools/list, tools/call, resources/list/templates/read, prompts/list/get; scope checks; locked denial; sensitive gating; locked/sensitive metadata filtering; input validation; audit |
-| `vault_clients.rs` | Local MCP client tokens (prefix, hash at rest, scopes, expiry), revocation, rate limiting |
-| `attachments.rs` | Attachment validation, encrypted storage, export, file/URI capture; strict backup record/ID/relationship caps and normalization |
+| `vault_clients.rs` | Local MCP client tokens (prefix, SHA-256 hash at rest, scopes, expiry, created/last-used metadata), individual revocation, bulk revocation, permanent deletion with rate-limit cleanup, atomic secret rotation, rate limiting and content-free audit |
+| `attachments.rs` | Attachment validation, encrypted storage, export, file/URI capture; strict backup record/ID/relationship caps and normalization; project-scoped relationships in backup export/import; reference-checked `.sv` orphan cleanup on vault open |
 | `http.rs` | Phone-hosted Streamable HTTP MCP server: loopback default, bounded 4-worker queue (capacity 16), optional gated private-LAN binding, bearer auth, strict header/request-target/Host/Origin/port validation, mandatory JSON Content-Type, bounded body, unauthenticated and per-token rate limits; also hosts `probe_local_mcp` for the in-app connection tester |
-| `api.rs` | `dispatch(&Arc<Vault>, op, &args)` → `{ok:true,data}` / `{ok:false,error:{code,message}}` used by CLI, JNI and tests; exposes `folders.list`, `documents.list`, `mcp.probe`, scoped `graph` and the dashboard/storage/audit operations |
+| `packages.rs` | Rust-owned portable project packages: streaming safe ZIP scan (no disk extraction), manifest/checksum validation, project export with atomic verified temp file and cancellation/overwrite checks, SecretVault package import with conflict copy/cancel and transactional rollback/encrypted-blob cleanup, generic ZIP import with Markdown/TXT/PDF/DOCX/image handling, folder/link graph generation and unsupported-file preservation; format documented in `docs/PACKAGE_FORMAT.md` |
+| `api.rs` | `dispatch(&Arc<Vault>, op, &args)` → `{ok:true,data}` / `{ok:false,error:{code,message}}` used by CLI, JNI and tests; exposes `folders.list`, `documents.list`, `mcp.probe`, scoped `graph`, `graph.preferences.get/save`, `project_package.inspect/export/import`, `clients.delete/revoke_all/rotate`, backups and dashboard/storage/audit operations |
 
 Other workspace crates:
 
@@ -42,12 +43,12 @@ JNI was kept instead of UniFFI. The Rust/Kotlin boundary is a small, stable JSON
 - `BootReceiver.kt`: optional `BOOT_COMPLETED` recovery only when the user enabled **Resume after restart**, the service was enabled, and the Keystore-wrapped key is available.
 - `core/NativeBridge.kt`: eight JNI external functions.
 - `core/VaultKeys.kt`: generates a random 256-bit master key, wraps/unwraps it with an AndroidKeyStore AES-GCM key using synchronous writes/clears, fails closed if the Keystore key is missing, purges legacy prefs and resets keys on wipe.
-- `data/VaultRepository.kt`: JSON dispatcher wrapper, bounded streamed copies for import/attachment/backup staging (25 MB files, 120 MiB backup read), stale cache cleanup, MCP service controls, `mcp.probe` wrapper, backup share/attachment export helpers and full wipe. Lock state initializes from `NativeBridge.nativeIsOpen()`.
-- `ui/`: cosmic-violet Compose design system (`Theme.kt`, `Components.kt`, `Illustrations.kt`, `SvIcons.kt`, `Motion.kt`) and 17 screens, including the setup-focused **MCP Connections** hub and the scoped interactive graph screen. Bundled presentation assets are limited to Outfit font subsets (`res/font/`), generated Material Symbols Rounded vector drawables (`res/drawable/ic_sv_*.xml`) and original launcher icon vectors.
+- `data/VaultRepository.kt`: JSON dispatcher wrapper, bounded streamed copies for import/attachment/backup/project-package staging (25 MB attachments, 256 MB package archive, 120 MiB backup read), package `CreateDocument` save helper, cancel-marker helpers, stale cache cleanup (`package_`/`export_`/`cancel_` temp files), MCP service controls, `mcp.probe` wrapper, backup share/attachment export helpers and full wipe. Lock state initializes from `NativeBridge.nativeIsOpen()`.
+- `ui/`: cosmic-violet Compose design system (`Theme.kt`, `Components.kt`, `Illustrations.kt`, `SvIcons.kt`, `Motion.kt`) and 17 screens, including the setup-focused **MCP Connections** hub, the token-lifecycle registry, project ZIP import preview/conflict handling and export save flow, and the customizable scoped graph canvas. Bundled presentation assets are limited to Outfit font subsets (`res/font/`), generated Material Symbols Rounded vector drawables (`res/drawable/ic_sv_*.xml`) and original launcher icon vectors. The onboarding aurora mountain illustration has no black stickman figure.
 
 ### Why Kotlin remains thin
 
-Crypto, storage, validation, authorization, MCP, graph scoping, search, backups and HTTP stay in Rust. Kotlin only performs Android-platform work Rust cannot do cleanly through the existing JNI bridge: Compose UI, navigation/lifecycle, foreground service/notification, runtime permission request, Keystore wrapping, `ContentResolver` file picker and `FileProvider` sharing. `ActionRunner` handles only UI coroutine lifecycle (cancellation generations, loading/error state), not vault logic.
+Crypto, storage, validation, authorization, MCP, graph scoping/preferences, search, backups, ZIP/package handling and HTTP stay in Rust. Kotlin only performs Android-platform work Rust cannot do cleanly through the existing JNI bridge: Compose UI, navigation/lifecycle, foreground service/notification, runtime permission request, Keystore wrapping, `ContentResolver` file picker/URI streaming and `FileProvider` sharing. `ActionRunner` handles only UI coroutine lifecycle (cancellation generations, loading/error state), not vault logic.
 
 ## 17 screens
 
@@ -57,12 +58,12 @@ Crypto, storage, validation, authorization, MCP, graph scoping, search, backups 
 4. Memory browser (folder/layer/query filters)
 5. Memory details (read/edit/delete, folder, tags, lock, attachments)
 6. Search (keyword/semantic/hybrid)
-7. Projects
-8. Project details (includes **View graph** entry)
-9. Knowledge graph — **Project graph** (`project_graph/{id}`, isolated) or optional **Global graph** (tab)
+7. Projects (create, **Import ZIP** with validation/preview/naming/conflict notice, import summary)
+8. Project details (includes **View graph** entry, **Export ZIP** privacy warning and save flow, delete confirmation)
+9. Knowledge graph — **Project graph** (`project_graph/{id}`, isolated) or optional **Global graph** (tab); four layouts, search/type filters, focus/related highlight, per-project appearance preferences
 10. Document viewer (document list/detail, attachments)
 11. **MCP Connections** (live service status, setup sections, port, LAN opt-in, boot recovery, scopes, supported clients, copyable Claude Code/JSON/Codex snippets, Rust connection tester, security warnings, troubleshooting, background limits)
-12. Connected clients (create/copy token once, revoke, edit scopes link)
+12. Connected clients (token registry with status/prefix/created/last-used/expiry/scopes, create with expiry, one-time secret display, rotate, revoke, revoke all, delete permanently, permissions link)
 13. Permissions (scope catalog, guarantees, per-client scope editing)
 14. Synchronization (local-only statement, backup link — no cloud sync)
 15. Security settings (encryption model, audit log, wipe)
@@ -76,15 +77,16 @@ Quick capture, Backup & restore, Review, Document library and About remain utili
 - `memories`: id, encrypted title/summary/content/entities/source fields/folder (`folder_enc`), kind, layer, status, sensitivity, locked, project, timestamps, revision, importance, confidence, content hash.
 - Blind index tables: HMAC tokens per memory for normalized words/tags; vectors are recomputed locally.
 - `memory_versions`: immutable revision snapshots.
-- `relationships`: from/to, relation, confidence, confirmed, origin, encrypted evidence.
-- `projects`: encrypted name/description, color, archived flag.
+- `relationships`: id, from/to, relation, confidence, confirmed, origin, encrypted evidence, optional `project_id` enforcing same-project boundaries on new/inferred links.
+- `projects`: encrypted name/description, color, archived flag, revision.
+- `graph_preferences`: primary key scope (`project_id` or internal global key), encrypted validated preference JSON, updated timestamp.
 - `attachments`: encrypted blob metadata and ciphertext files in the app-private attachments directory.
 - `mcp_clients`: token hash, prefix, scopes, expiry, revoked-at, last-used.
 - `audit_log`: actor, action, resource type/id, encrypted detail — never memory contents or query text.
 - `rate_limits`: per-bucket counters for unauth/auth MCP rate limiting.
-- `meta`: schema version (`3`) and settings.
+- `meta`: schema version (`4`) and settings.
 
-Locked memories remain local and are excluded from MCP responses, graph nodes/context, relationship/summary metadata and default search unless explicitly included by a local UI request; restore/merge refuses to overwrite locked local memories. Graph requests from the UI pass `include_locked=false`, `include_sensitive=false` by default. Full backup exports include locked records so a backup is complete; users are warned to passphrase-protect backups. Deleting a project sets `project_id` on its memories to `NULL` (`ON DELETE SET NULL`) — memory content is preserved, while a deleted project's graph returns a not-found error rather than falling back to global data.
+Locked memories remain local and are excluded from MCP responses, graph nodes/context, relationship/summary metadata and default search unless explicitly included by a local UI request; restore/merge refuses to overwrite locked local memories. Graph requests from the UI pass `include_locked=false`, `include_sensitive=false` by default. Full backup exports include locked records so a backup is complete; users are warned to passphrase-protect backups. Deleting a project clears `project_id` on its memories and relationships and removes its graph preferences while preserving memory content; a deleted project's graph returns a not-found error rather than falling back to global data.
 
 ## Retrieval pipeline
 
@@ -96,7 +98,15 @@ Locked memories remain local and are excluded from MCP responses, graph nodes/co
 
 ## Graph pipeline
 
-`graph` in `api.rs` accepts `scope=project` + `project_id` (or project name), or `scope=global`. Unknown or missing scope targets return a validation error. `graph.rs` validates the project exists before returning (so empty projects return an empty project-scoped graph, not a global fallback), loads only in-scope project metadata, queries eligible memory nodes with SQL filters (`locked=0` unless `include_locked`, `sensitivity='normal'` unless `include_sensitive`), bulk-loads entities and relationships, caps edges at `limit * 8`, and returns `scope`, `project_id`/`project_name`, nodes, edges, `truncated` and counts. The Android `GraphScreen` requests `max_nodes=90`, `include_sensitive=false`, `include_locked=false`, renders a deterministic radial layout with remembered Paint/brushes, exposes pan/zoom/reset, tap selection and a memory list, and only offers a separate **Global graph** navigation action from project graphs.
+`graph` in `api.rs` accepts `scope=project` + `project_id` (or project name), or `scope=global`. Unknown or missing scope targets return a validation error. `graph.rs` validates the project exists before returning (so empty projects return an empty project-scoped graph, not a global fallback), loads only in-scope project metadata, queries eligible memory nodes with SQL filters (`locked=0` unless `include_locked`, `sensitivity='normal'` unless `include_sensitive`), bulk-loads entities and relationships, caps edges at `limit * 8`, and returns `scope`, `project_id`/`project_name`, nodes, edges, `truncated`, honest `total_nodes` (eligible memories plus loaded project/entity nodes when truncated) and counts. Graph preferences are separate per project and for global scope, validated in Rust (`layout`, sizes/opacity, edge style, labels, animation, background, color scheme, accent, per-type colors, hidden types), encrypted at rest and persisted through `graph.preferences.get/save`.
+
+The Android `GraphScreen` requests `max_nodes=500`, `include_sensitive=false`, `include_locked=false`, renders force/hierarchical/radial/cluster layouts with remembered Paint/brushes and adaptive force iterations, exposes pan/zoom/reset, search, type show/hide filters, tap selection, related-node highlight/focus, a selected-node card with **Open memory**, appearance controls and a lazy accessible memory list. Preferences save through Rust with a short debounce and are remembered per project. It only offers a separate **Global graph** navigation action from project graphs.
+
+## Project package pipeline
+
+`packages.rs` owns the portable format (`secretvault-project-package`, format version 1, documented in `docs/PACKAGE_FORMAT.md`). Export reads the project under the DB lock into logical JSON (project metadata, all assigned memories including locked/sensitive/soft-deleted records, versions, relationships scoped to the project, graph preferences, attachments), checks attachment size/SHA-256 while decrypting, streams the ZIP to a temporary `0600` file, writes a manifest listing every non-manifest path/size/SHA-256, then runs the import safety scan and checksum verification before an atomic rename. Existing destinations are refused unless overwrite is explicitly approved. Kotlin stages picked URIs into app-private bounded cache files, sends them to Rust for inspection/preview/import, and saves verified export files via the system `CreateDocument` picker. Cancellation markers checked between bounded Rust steps roll back imports (including deleting newly written encrypted blobs) and remove temp exports; startup cleanup removes stale staging/markers and unreferenced `.sv` blobs.
+
+Import treats ZIPs as untrusted: central-directory validation rejects traversal/absolute/backslash/control paths, symlinks, special modes, encrypted entries, duplicates, size/ratio/count violations and declared/extracted mismatches before reading payloads; nothing is extracted to disk. SecretVault packages verify manifest/checksums, validate IDs/relationships/preferences, restore encrypted records in one SQLite transaction, and handle conflicts with `copy`/`separate` (new project/memory/attachment/relationship IDs, unique name) or `cancel`/`reject` (conflict error, no writes); nothing is silently merged or overwritten. Generic ZIPs create a new project, decode text/Markdown, extract bounded PDF/DOCX text while preserving originals as encrypted attachments, store images and unsupported files as attachments, preserve folders, resolve wiki/relative Markdown links and same-folder links into project-scoped relationships, and report warnings/unsupported files.
 
 ## MCP boundary
 

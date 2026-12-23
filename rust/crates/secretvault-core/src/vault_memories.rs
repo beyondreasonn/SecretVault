@@ -410,6 +410,9 @@ impl Vault {
                 locked as i64, pinned as i64, importance, confidence, now, new_revision, new_hash, id
             ],
         )?;
+        if project_id != raw.project_id {
+            self.cleanup_cross_project_relationships_conn(conn, id)?;
+        }
         let normalized_tags = self.set_memory_tags(conn, id, &final_tags)?;
         let entities = if text_changed {
             processing::extract_entities(&content)

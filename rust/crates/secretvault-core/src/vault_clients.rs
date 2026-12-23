@@ -126,6 +126,110 @@ impl Vault {
         Ok(())
     }
 
+    /// Permanently remove a client credential. The token hash is deleted so the
+    /// credential can no longer authenticate; this cannot be undone. Callers
+    /// should confirm destruction in the UI before invoking this.
+    pub fn delete_client(&self, id: &str, actor: &str) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
+        let deleted = conn.execute("DELETE FROM mcp_clients WHERE id=?1", [id])?;
+        if deleted == 0 {
+            return Err(SvError::not_found("MCP client"));
+        }
+        // Remove per-client rate-limit buckets associated with this credential
+        // so deleting a client really clears its local operational material.
+        let _ = conn.execute(
+            "DELETE FROM rate_limits WHERE bucket LIKE ?1",
+            [format!("%{id}%")],
+        );
+        self.audit_conn(
+            &conn,
+            actor,
+            "client.delete",
+            "mcp_client",
+            id,
+            "credential_deleted",
+        )?;
+        Ok(())
+    }
+
+    /// Revoke every not-yet-revoked client token in one transaction. Returns
+    /// the number of newly revoked credentials.
+    pub fn revoke_all_clients(&self, actor: &str) -> Result<usize> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
+        let now = now_ms();
+        let changed = conn.execute(
+            "UPDATE mcp_clients SET revoked_at=?1 WHERE revoked_at IS NULL",
+            [now],
+        )?;
+        self.audit_conn(
+            &conn,
+            actor,
+            "client.revoke_all",
+            "vault",
+            "",
+            &format!("revoked={changed}"),
+        )?;
+        Ok(changed)
+    }
+
+    /// Rotate a client's bearer credential. The old hash is replaced atomically,
+    /// so the previous secret stops working immediately and the new full secret
+    /// is returned exactly once. The client row/id, name, scopes and creation
+    /// time are preserved; a revoked credential becomes active again only when
+    /// rotated explicitly with this call.
+    pub fn rotate_client(
+        &self,
+        id: &str,
+        expires_at: Option<i64>,
+        actor: &str,
+    ) -> Result<CreatedClient> {
+        let token = crate::crypto::random_token("sv_", 32)?;
+        let token_hash = crate::crypto::sha256_hex(token.as_bytes());
+        let token_prefix = format!("{}...", &token[..8.min(token.len())]);
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
+        let current: Option<Option<i64>> = conn
+            .query_row(
+                "SELECT expires_at FROM mcp_clients WHERE id=?1",
+                [id],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()?;
+        let Some(existing_expiry) = current else {
+            return Err(SvError::not_found("MCP client"));
+        };
+        // If the caller omits expires_at, preserve the previous expiry policy.
+        let next_expiry = expires_at.or(existing_expiry);
+        conn.execute(
+            "UPDATE mcp_clients SET token_hash=?1,token_prefix=?2,revoked_at=NULL,expires_at=?3,last_used_at=NULL WHERE id=?4",
+            params![token_hash, token_prefix, next_expiry, id],
+        )?;
+        self.audit_conn(
+            &conn,
+            actor,
+            "client.rotate",
+            "mcp_client",
+            id,
+            &format!(
+                "expires_at={}",
+                next_expiry
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "never".into())
+            ),
+        )?;
+        let mut stmt = conn.prepare("SELECT id,name_enc,token_prefix,last_used_at,scopes,created_at,revoked_at,expires_at FROM mcp_clients WHERE id=?1")?;
+        let client = stmt.query_row([id], |r| self.client_from_row(r))?;
+        Ok(CreatedClient { client, token })
+    }
+
     pub fn update_client_scopes(
         &self,
         id: &str,

@@ -122,7 +122,6 @@ fun AuroraMountains(
     modifier: Modifier = Modifier
         .fillMaxWidth()
         .height(190.dp),
-    showFigure: Boolean = true,
 ) {
     Box(
         modifier = modifier
@@ -199,14 +198,6 @@ fun AuroraMountains(
                 close()
             }
             drawPath(front, color = Color(0xFF090614))
-            if (showFigure) {
-                val fx = w * 0.70f
-                val fy = h * 0.80f
-                drawCircle(Color(0xFF07040E), radius = 2.8.dp.toPx(), center = Offset(fx, fy - 10.dp.toPx()))
-                drawRoundRect(Color(0xFF07040E), topLeft = Offset(fx - 2.8.dp.toPx(), fy - 7.dp.toPx()), size = Size(5.6.dp.toPx(), 12.dp.toPx()), cornerRadius = CornerRadius(3.dp.toPx()))
-                // Tiny backpack glow and staff.
-                drawLine(Color(0xFF07040E), Offset(fx + 4.dp.toPx(), fy - 4.dp.toPx()), Offset(fx + 6.dp.toPx(), fy + 10.dp.toPx()), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
-            }
         }
     }
 }

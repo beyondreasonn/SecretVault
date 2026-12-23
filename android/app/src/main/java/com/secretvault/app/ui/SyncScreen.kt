@@ -52,7 +52,7 @@ fun SynchronizationScreen(
                             Spacer(Modifier.height(8.dp))
                             Text("You move the data", style = MaterialTheme.typography.headlineSmall)
                             Text(
-                                "There is no automatic cloud sync, remote gateway or hidden device backup. Your vault stays encrypted in app-private storage; every transfer is deliberate.",
+                                "No automatic cloud sync or hidden backup. Every transfer is manual.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -68,7 +68,7 @@ fun SynchronizationScreen(
                     Column(Modifier.weight(1f)) {
                         Text("Portable, passphrase-protected backups", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Export an Argon2id + XChaCha20-Poly1305 backup file and save or share it yourself. Import merges with conflict handling into this vault.",
+                            "Encrypted backup file you save or share yourself. Import merges with conflict handling.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -84,7 +84,7 @@ fun SynchronizationScreen(
                     icon = SvIcons.terminal,
                     iconTint = Cyan,
                     title = "Local MCP is not sync",
-                    subtitle = "AI clients on this phone or private Wi-Fi read the live vault. Nothing is uploaded to a SecretVault server.",
+                    subtitle = "AI clients read the live vault locally; nothing is uploaded to a SecretVault server.",
                 )
                 SettingsRow(
                     icon = SvIcons.cloud_off,

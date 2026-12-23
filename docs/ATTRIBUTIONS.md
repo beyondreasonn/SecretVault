@@ -41,8 +41,11 @@ The workspace resolves dependencies through `rust/Cargo.lock`. Key direct depend
 | `chacha20poly1305`, `aead`, `argon2`, `hkdf`, `hmac`, `sha2`, `zeroize` | resolved in `Cargo.lock` | MIT / Apache-2.0 | Field encryption, backup KDF/sealing, blind indexes, key hygiene |
 | `serde`, `serde_json` | `1.0` | MIT / Apache-2.0 | JSON API/JNI envelopes and MCP JSON-RPC |
 | `getrandom`, `base64`, `hex`, `uuid`, `jni` | resolved in `Cargo.lock` | MIT / Apache-2.0 | Randomness, encodings, IDs and JNI boundary |
+| `zip` | `9.10.0` (`default-features=false`, `deflate-flate2-zlib-rs`) | MIT | Safe portable project-package export/import and generic ZIP inspection (central-directory validation, streaming reads, no disk extraction) |
+| `flate2` + `zlib-rs` | `1.1.11` (`rust_backend`) + `0.6.10` | MIT OR Apache-2.0; Zlib | Deflate compression/decompression for ZIP packages and bounded PDF content-stream extraction |
+| `miniz_oxide`, `simd-adler32`, `adler2` | resolved in `Cargo.lock` (`0.9.1`, `0.3.10`, `2.0.1`) | MIT OR Zlib OR Apache-2.0; MIT; 0BSD OR MIT OR Apache-2.0 | Transitive checksum/compression support for `flate2`/`zip` |
 
-The `zip` / `flate2` crates were removed from the workspace when the Starter Vault ZIP importer was removed.
+`zip` and `flate2` were restored only for the Rust-owned portable project package pipeline (`docs/PACKAGE_FORMAT.md`); they are not used for a bundled starter vault or any network download. All added versions were queried against OSV on 2026-12-23 with no advisories reported.
 
 Android ships `libsecretvault_jni.so` (release profile with size optimization, LTO, one codegen unit, panic abort and stripping). The release APK is minified and resource-shrunk. Desktop/host-only crates and test code are not packaged in the APK.
 

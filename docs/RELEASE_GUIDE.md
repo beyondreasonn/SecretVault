@@ -11,7 +11,7 @@
 
 ## Build steps
 
-The Android release build does **not** rebuild Rust automatically. Rebuild the JNI `.so` first so `jniLibs/` contains the current Rust core (including `nativeIsOpen` and scoped graphs, with no Starter code).
+The Android release build does **not** rebuild Rust automatically. Rebuild the JNI `.so` first so `jniLibs/` contains the current Rust core (including `nativeIsOpen`, scoped graphs, graph preferences, token lifecycle and portable package ZIP/Rust ZIP parsing, with no Starter code). Current Rust tests are 12 unit + 28 integration; schema version is 4.
 
 ```bash
 # Toolchain env used in this environment
@@ -19,11 +19,11 @@ export PATH="$HOME/.cargo/bin:$HOME/.toolchains/jdk17/bin:$HOME/.toolchains/grad
 export JAVA_HOME="$HOME/.toolchains/jdk17"
 export ANDROID_HOME="$HOME/.toolchains/android-sdk"
 
-# 1. Rust tests and formatting/lint
+# 1. Rust tests and formatting/lint (offline works with cached crates)
 cd rust
-cargo test --release --workspace
 cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --offline -- -D warnings
+cargo test --release --workspace --offline
 
 # 2. Build arm64 JNI library (updates tracked jniLibs/.so)
 cd ..
@@ -33,13 +33,16 @@ bash scripts/build-android.sh
 nm -D android/app/src/main/jniLibs/arm64-v8a/libsecretvault_jni.so | grep -E 'nativeIsOpen|nativeCall'
 ! strings android/app/src/main/jniLibs/arm64-v8a/libsecretvault_jni.so | grep -qi 'starter'
 
+# Optional host benchmark (single host snapshot; not a phone measurement)
+./rust/target/release/secretvault benchmark --count 600 --queries 60
+
 # 4. Build the engineering-preview APK
 # The current build.gradle.kts signs the release variant with the Android debug
 # key (sideloadable preview; not a production key). For production distribution,
 # configure a private release keystore outside the repository first.
 cd android
-gradle --no-daemon :app:compileReleaseKotlin
-gradle --no-daemon :app:assembleRelease
+gradle --no-daemon --offline :app:compileReleaseKotlin
+gradle --no-daemon --offline :app:assembleRelease
 ```
 
 The release APK output is `android/app/build/outputs/apk/release/app-release.apk` (confirm the exact filename in the Gradle output).
@@ -80,6 +83,8 @@ sha256sum -c SHA256SUMS.txt
 - Confirm `https://discord.gg/csnXKkxdt` is the only community invite link in shipped docs/app copy.
 - Inspect the APK contents: no Starter ZIP/assets, no private docs/tooling/credentials, arm64-v8a native library only, launcher adaptive/round/monochrome resources present, versionName `0.1.0` / versionCode `1`, size, signature scheme and checksum.
 - Verify `docs/assets/launcher-icon-preview.png` is labelled as a generated approximation (not a screenshot) and that no fabricated screenshots were added.
+- Confirm the portable package format version (`1`) and schema version (`4`) are consistent with `docs/PACKAGE_FORMAT.md` and the release notes.
 - Install APK on a real arm64 Android device where possible.
-- Verify unlock, vault creation, memory capture/search/edit, project creation, isolated project graph vs optional global graph, project delete behavior, folder/list views, **MCP Connections** service/notification actions, token creation/revocation, connection tester, LAN rejection, backup export/restore and wipe.
+- Verify schema v4 migration from an earlier v3 vault (relationship project scope backfill, preserved memories/projects/attachments/tokens), unlock, vault creation, memory capture/search/edit, project creation, ZIP import preview/cancel/conflict-copy/future-version, generic ZIP import and unsupported-file warnings, export privacy warning + save picker, isolated project graph vs optional global graph, graph layout/appearance persistence across restart, dense/truncated graph totals, project delete behavior, folder/list views, **MCP Connections** service/notification actions, token creation with expiry, one-time secret clearing, rotate, revoke, revoke-all, permanent delete, connection tester, LAN rejection, backup export/restore and wipe.
+- Check `docs/PACKAGE_FORMAT.md` remains accurate if any package field, limit, conflict rule or format version changes. Never manually edit exported packages as a substitute for testing; use the Rust integration tests.
 - Record honestly any checks not possible in the environment (for example no device/emulator/display available).

@@ -527,7 +527,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
     if (showDelete) {
         ConfirmDialog(
             title = "Delete this memory?",
-            message = "It is soft-deleted locally and can be recovered from the database with `memories.restore`. Locked memories cannot be deleted by AI clients.",
+            message = "It is removed locally. Locked memories cannot be deleted by AI clients.",
             confirmLabel = "Delete",
             destructive = true,
             onConfirm = {

@@ -6,7 +6,7 @@ use rusqlite::Connection;
 
 use crate::error::Result;
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -210,6 +210,49 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_relationships_to_from
             ON relationships(to_id, from_id);
         ",
+    )?;
+
+    // v4: project-scoped relationships, per-project graph preferences, and
+    // tracked maintenance metadata. Additive only; encrypted user content is
+    // never rewritten by this migration.
+    let has_rel_project: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(relationships)")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        let mut found = false;
+        for name in rows {
+            if name? == "project_id" {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+    if !has_rel_project {
+        conn.execute("ALTER TABLE relationships ADD COLUMN project_id TEXT", [])?;
+    }
+    conn.execute_batch(
+        "
+        CREATE INDEX IF NOT EXISTS idx_relationships_project
+            ON relationships(project_id);
+        CREATE TABLE IF NOT EXISTS graph_preferences (
+            project_id TEXT PRIMARY KEY,
+            prefs_enc TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        ",
+    )?;
+    // Backfill only relationships whose endpoints are both in the same real
+    // project. Cross-project legacy rows stay untouched but are never returned
+    // by a scoped graph and are blocked by new relationship writes.
+    conn.execute(
+        "UPDATE relationships SET project_id = (
+             SELECT m.project_id FROM memories m WHERE m.id = relationships.from_id
+         )
+         WHERE project_id IS NULL
+           AND (SELECT m.project_id FROM memories m WHERE m.id = relationships.from_id) IS NOT NULL
+           AND (SELECT m.project_id FROM memories m WHERE m.id = relationships.from_id)
+             = (SELECT m.project_id FROM memories m WHERE m.id = relationships.to_id)",
+        [],
     )?;
 
     let current: Option<String> = conn

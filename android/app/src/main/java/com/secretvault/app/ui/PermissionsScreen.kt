@@ -92,7 +92,7 @@ fun PermissionsScreen(
                         Column(Modifier.weight(1f)) {
                             Text("How permissions work", style = MaterialTheme.typography.titleLarge)
                             Text(
-                                "Every MCP request is authenticated with a bearer token and authorized per tool in Rust. This screen only changes server-side policy; an AI client cannot grant itself more access.",
+                                "Every MCP request is authorized per tool in Rust. Clients cannot change this policy.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

@@ -1012,6 +1012,116 @@ fn run_benchmark(count: usize, queries: usize) -> Result<(), String> {
         );
     }
 
+    // Portable package export/import and token lifecycle operations are also
+    // measured because they cross Rust, SQLite, encryption and ZIP handling.
+    let alpha_id = dispatch(&vault, "projects.list", &json!({}))
+        .pointer("/data")
+        .and_then(|d| d.as_array())
+        .and_then(|a| {
+            a.iter()
+                .find(|p| p.get("name").and_then(|n| n.as_str()) == Some("Alpha"))
+                .and_then(|p| p.get("id"))
+                .and_then(|id| id.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    let package_path = tmp.join("alpha.svproject.zip");
+    let mut package_export_ms = Vec::new();
+    let mut package_bytes = 0u64;
+    let mut package_memories = 0usize;
+    for i in 0..3 {
+        let start = Instant::now();
+        let res = dispatch(
+            &vault,
+            "project_package.export",
+            &json!({"project_id": alpha_id, "dest": package_path, "overwrite": i > 0}),
+        );
+        package_export_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+        if i == 0 {
+            package_bytes = fs::metadata(&package_path).map(|m| m.len()).unwrap_or(0);
+            package_memories = res
+                .pointer("/data/memories")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+        }
+    }
+    package_export_ms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let import_target = Arc::new(
+        Vault::open_hex(
+            tmp.join("bench-import.db"),
+            tmp.join("import-attachments"),
+            &key_hex,
+        )
+        .map_err(|e| e.to_string())?,
+    );
+    let import_start = Instant::now();
+    let import_res = dispatch(
+        &import_target,
+        "project_package.import",
+        &json!({"path": package_path, "conflict_mode": "copy"}),
+    );
+    let package_import_ms = import_start.elapsed().as_secs_f64() * 1000.0;
+    let package_imported_memories = import_res
+        .pointer("/data/memories_imported")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let package_imported_ok = import_res
+        .get("ok")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let mut prefs_samples_save = Vec::new();
+    let mut prefs_samples_get = Vec::new();
+    for _ in 0..10 {
+        let start = Instant::now();
+        let _ = dispatch(
+            &vault,
+            "graph.preferences.save",
+            &json!({"scope": "project", "project_id": alpha_id, "preferences": {"layout": "cluster"}}),
+        );
+        prefs_samples_save.push(start.elapsed().as_secs_f64() * 1000.0);
+        let start = Instant::now();
+        let _ = dispatch(
+            &vault,
+            "graph.preferences.get",
+            &json!({"scope": "project", "project_id": alpha_id}),
+        );
+        prefs_samples_get.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    prefs_samples_save.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    prefs_samples_get.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+
+    let token_start = Instant::now();
+    let mut token_ids = Vec::new();
+    for i in 0..10 {
+        let res = dispatch(
+            &vault,
+            "clients.create",
+            &json!({"name": format!("bench-client-{i}"), "scopes": ["memory:read"]}),
+        );
+        if let Some(id) = res
+            .pointer("/data/client/id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+        {
+            token_ids.push(id);
+        }
+    }
+    let token_create_10_ms = token_start.elapsed().as_secs_f64() * 1000.0;
+    let start = Instant::now();
+    let _ = dispatch(&vault, "clients.list", &json!({}));
+    let token_list_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let start = Instant::now();
+    let rotate_client_id = token_ids.first().cloned().unwrap_or_default();
+    let _ = dispatch(&vault, "clients.rotate", &json!({"id": rotate_client_id}));
+    let token_rotate_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let start = Instant::now();
+    let _ = dispatch(&vault, "clients.revoke_all", &json!({}));
+    let token_revoke_all_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let start = Instant::now();
+    let _ = dispatch(&vault, "clients.delete", &json!({"id": rotate_client_id}));
+    let token_delete_ms = start.elapsed().as_secs_f64() * 1000.0;
+
     let db_bytes = fs::metadata(tmp.join("bench.db"))
         .map(|m| m.len())
         .unwrap_or(0);
@@ -1038,6 +1148,29 @@ fn run_benchmark(count: usize, queries: usize) -> Result<(), String> {
         "global_search": global_results,
         "ui_overview": ui_overview,
         "graph": graph_results,
+        "package": {
+            "memories": package_memories,
+            "archive_bytes": package_bytes,
+            "export_samples": package_export_ms.len(),
+            "export_p50_ms": percentile(&package_export_ms, 0.50),
+            "export_p95_ms": percentile(&package_export_ms, 0.95),
+            "import_ok": package_imported_ok,
+            "import_ms": package_import_ms,
+            "imported_memories": package_imported_memories,
+        },
+        "graph_preferences": {
+            "save_p50_ms": percentile(&prefs_samples_save, 0.50),
+            "save_p95_ms": percentile(&prefs_samples_save, 0.95),
+            "get_p50_ms": percentile(&prefs_samples_get, 0.50),
+            "get_p95_ms": percentile(&prefs_samples_get, 0.95),
+        },
+        "tokens": {
+            "create_10_total_ms": token_create_10_ms,
+            "list_ms": token_list_ms,
+            "rotate_ms": token_rotate_ms,
+            "revoke_all_ms": token_revoke_all_ms,
+            "delete_ms": token_delete_ms,
+        },
         "environment": {
             "version": env!("CARGO_PKG_VERSION"),
             "target_arch": std::env::consts::ARCH,

@@ -114,7 +114,7 @@ fun KnowledgeVaultScreen(
                     initiallyExpanded = false,
                 ) {
                     Text(
-                        "Set a folder path such as Projects/Alpha when creating or editing a memory. Folder counts update from your own records; projects are separate shared workspaces that group memories, decisions and a dedicated graph.",
+                        "Folders organize memories with paths like Projects/Alpha. Projects group memories, decisions and a dedicated graph.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

@@ -7,6 +7,8 @@ import com.secretvault.app.McpServiceController
 import com.secretvault.app.core.NativeBridge
 import com.secretvault.app.core.VaultKeys
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
@@ -39,7 +41,10 @@ class VaultRepository(private val context: Context) {
                 val expired = entry.lastModified() < cutoff
                 val tempName = entry.name.startsWith("import_") ||
                     entry.name.startsWith("attach_") ||
-                    entry.name.startsWith("backup_")
+                    entry.name.startsWith("backup_") ||
+                    entry.name.startsWith("package_") ||
+                    entry.name.startsWith("export_") ||
+                    entry.name.startsWith("cancel_")
                 if (entry.isFile && (tempName || expired)) {
                     entry.delete()
                 } else if (entry.isDirectory && entry.name == "exported") {
@@ -50,10 +55,11 @@ class VaultRepository(private val context: Context) {
         }
     }
 
-    private fun copyBounded(input: InputStream, output: OutputStream, maxBytes: Long, message: String): Long {
+    private suspend fun copyBounded(input: InputStream, output: OutputStream, maxBytes: Long, message: String): Long {
         val buf = ByteArray(32 * 1024)
         var total = 0L
         while (true) {
+            currentCoroutineContext().ensureActive()
             val n = input.read(buf)
             if (n < 0) break
             total += n
@@ -61,6 +67,13 @@ class VaultRepository(private val context: Context) {
             output.write(buf, 0, n)
         }
         return total
+    }
+
+    /** Returns a not-yet-existing marker path that Rust checks between package steps. */
+    fun newCancelMarker(): File = File(context.cacheDir, "cancel_${System.currentTimeMillis()}_${System.nanoTime()}")
+    fun clearCancelMarker(marker: File?) { if (marker != null) runCatching { marker.delete() } }
+    fun requestCancel(marker: File?) {
+        if (marker != null) runCatching { marker.parentFile?.mkdirs(); marker.createNewFile() }
     }
 
     // The Rust JNI handle can outlive the Activity (rotation, recents). Deriving
@@ -213,6 +226,110 @@ class VaultRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Copies a user-selected ZIP into private cache storage with a bounded read
+     * and asks Rust to validate it without extracting anything. Callers must
+     * delete [PackageInspection.tempPath] after import or cancel.
+     */
+    suspend fun inspectProjectPackageUri(uri: Uri): PackageInspection = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val name = queryDisplayName(uri) ?: "package.zip"
+        val tmp = File(context.cacheDir, "package_inspect_${System.currentTimeMillis()}_${System.nanoTime()}")
+        try {
+            resolver.openInputStream(uri)?.use { input ->
+                tmp.outputStream().use { out ->
+                    copyBounded(input, out, MAX_PACKAGE_ARCHIVE_BYTES, "ZIP exceeds the 256 MB import limit")
+                }
+            } ?: throw ApiException("io_error", "Unable to open the selected archive")
+            val preview = call(
+                "project_package.inspect",
+                JSONObject().put("path", tmp.absolutePath).put("filename", name),
+            )
+            PackageInspection(preview = preview, tempPath = tmp.absolutePath, filename = name)
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    suspend fun importProjectPackage(
+        inspection: PackageInspection,
+        name: String?,
+        description: String?,
+        color: String?,
+        conflictMode: String,
+        cancelMarker: File? = null,
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val args = JSONObject()
+            .put("path", inspection.tempPath)
+            .put("filename", inspection.filename)
+            .put("conflict_mode", conflictMode)
+        if (!name.isNullOrBlank()) args.put("name", name.trim())
+        if (!description.isNullOrBlank()) args.put("description", description.trim())
+        if (!color.isNullOrBlank()) args.put("color", color.trim())
+        if (cancelMarker != null) args.put("cancel_file", cancelMarker.absolutePath)
+        try {
+            val result = call("project_package.import", args)
+            File(inspection.tempPath).delete()
+            result
+        } catch (e: ApiException) {
+            if (e.code == "cancelled") throw ApiException("cancelled", "Import cancelled. Nothing was added.")
+            throw e
+        } finally {
+            clearCancelMarker(cancelMarker)
+        }
+    }
+
+    fun discardPackageInspection(inspection: PackageInspection?) {
+        if (inspection != null) runCatching { File(inspection.tempPath).delete() }
+    }
+
+    /** Exports a project package to private cache; Rust verifies the archive before writing. */
+    suspend fun exportProjectPackage(
+        projectId: String,
+        suggestedName: String,
+        cancelMarker: File? = null,
+    ): File = withContext(Dispatchers.IO) {
+        val safe = suggestedName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "project" }
+        cacheDir.mkdirs()
+        var dest = File(cacheDir, "export_${System.currentTimeMillis()}_${safe}.zip")
+        var attempts = 0
+        while (dest.exists() && attempts < 20) {
+            attempts++
+            dest = File(cacheDir, "export_${System.currentTimeMillis()}_${attempts}_${safe}.zip")
+        }
+        if (dest.exists()) dest = File.createTempFile("export_", ".zip", cacheDir).also { it.delete() }
+        val args = JSONObject()
+            .put("project_id", projectId)
+            .put("dest", dest.absolutePath)
+            .put("overwrite", false)
+        if (cancelMarker != null) args.put("cancel_file", cancelMarker.absolutePath)
+        try {
+            call("project_package.export", args)
+            dest
+        } catch (e: Exception) {
+            dest.delete()
+            if (e is ApiException && e.code == "cancelled") {
+                throw ApiException("cancelled", "Export cancelled. No file was saved.")
+            }
+            throw e
+        } finally {
+            clearCancelMarker(cancelMarker)
+        }
+    }
+
+    suspend fun writeCacheFileToUri(file: File, uri: Uri): Long = withContext(Dispatchers.IO) {
+        try {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { input ->
+                    copyBounded(input, out, MAX_PACKAGE_ARCHIVE_BYTES, "Export exceeds the 256 MB limit")
+                }
+            } ?: throw ApiException("io_error", "Unable to open the selected save location")
+        } finally {
+            file.delete()
+        }
+    }
+
     suspend fun exportAttachment(attachmentId: String, filename: String): File = withContext(Dispatchers.IO) {
         val safe = filename.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "attachment" }
         cacheDir.mkdirs()
@@ -231,6 +348,14 @@ class VaultRepository(private val context: Context) {
         }
     }
 }
+
+data class PackageInspection(
+    val preview: JSONObject,
+    val tempPath: String,
+    val filename: String,
+)
+
+private const val MAX_PACKAGE_ARCHIVE_BYTES = 256L * 1024L * 1024L
 
 // ---------- small JSON helpers ----------
 

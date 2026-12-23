@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -86,6 +86,8 @@ struct ExportRelationship {
     #[serde(default)]
     evidence: String,
     created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -139,7 +141,7 @@ impl Vault {
         Ok(out)
     }
 
-    fn clean_mime(mime: &str) -> String {
+    pub(crate) fn clean_mime(mime: &str) -> String {
         // Drop parameters such as "; charset=utf-8" and keep only a strict type/subtype token.
         let m = mime.split(';').next().unwrap_or("").trim().to_lowercase();
         if m.len() > 100
@@ -155,7 +157,7 @@ impl Vault {
         }
     }
 
-    fn clean_filename(filename: &str) -> String {
+    pub(crate) fn clean_filename(filename: &str) -> String {
         let base = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
         let clean = tokenize::sanitize_text(base.trim(), 200);
         let clean: String = clean.chars().filter(|c| *c != '/' && *c != '\\').collect();
@@ -176,6 +178,39 @@ impl Vault {
         bytes: &[u8],
         actor: &str,
     ) -> Result<Attachment> {
+        let now = now_ms();
+        let id = crate::crypto::new_id();
+        let mut written = Vec::new();
+        self.add_attachment_bytes_with_id_conn(
+            conn,
+            &id,
+            memory_id,
+            filename,
+            mime,
+            bytes,
+            now,
+            actor,
+            &mut written,
+        )
+    }
+
+    /// Insert an attachment with a preserved ID and creation timestamp. Used by
+    /// project package import so graph/attachment identity survives transfer.
+    /// `written` collects created storage file names so a failed transaction can
+    /// remove orphaned encrypted blobs.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_attachment_bytes_with_id_conn(
+        &self,
+        conn: &Connection,
+        id: &str,
+        memory_id: &str,
+        filename: &str,
+        mime: &str,
+        bytes: &[u8],
+        created_at: i64,
+        actor: &str,
+        written: &mut Vec<String>,
+    ) -> Result<Attachment> {
         let _ = self.fetch_raw_memory(conn, memory_id, false)?;
         if bytes.len() > MAX_ATTACHMENT_BYTES {
             return Err(SvError::invalid("attachment exceeds the 25 MB local limit"));
@@ -187,12 +222,15 @@ impl Vault {
         let encrypted = self.crypto.encrypt_bytes(bytes)?;
         let dest = self.attachments_dir.join(&storage_name);
         write_private_file(&dest, &encrypted)?;
-        let now = now_ms();
-        let id = crate::crypto::new_id();
-        conn.execute(
+        written.push(storage_name.clone());
+        if let Err(err) = conn.execute(
             "INSERT INTO attachments(id,memory_id,filename_enc,mime,size,sha256,storage_name,extracted,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,0,?8)",
-            params![id, memory_id, self.enc(&filename)?, mime, bytes.len() as i64, sha256, storage_name, now],
-        )?;
+            params![id, memory_id, self.enc(&filename)?, mime, bytes.len() as i64, sha256, storage_name, created_at],
+        ) {
+            let _ = fs::remove_file(&dest);
+            written.pop();
+            return Err(err.into());
+        }
         self.audit_conn(
             conn,
             actor,
@@ -202,13 +240,13 @@ impl Vault {
             &format!("bytes={}", bytes.len()),
         )?;
         Ok(Attachment {
-            id,
+            id: id.to_string(),
             memory_id: memory_id.to_string(),
             filename,
             mime,
             size: bytes.len() as i64,
             sha256,
-            created_at: now,
+            created_at,
             local_path: None,
         })
     }
@@ -599,7 +637,7 @@ impl Vault {
             }
             let mut relationships = Vec::new();
             {
-                let mut stmt = conn.prepare("SELECT from_id,to_id,relation,confidence,confirmed,origin,evidence_enc,created_at FROM relationships ORDER BY created_at")?;
+                let mut stmt = conn.prepare("SELECT from_id,to_id,relation,confidence,confirmed,origin,evidence_enc,created_at,project_id FROM relationships ORDER BY created_at")?;
                 let rows = stmt.query_map([], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
@@ -610,10 +648,21 @@ impl Vault {
                         r.get::<_, String>(5)?,
                         r.get::<_, String>(6)?,
                         r.get::<_, i64>(7)?,
+                        r.get::<_, Option<String>>(8)?,
                     ))
                 })?;
                 for r in rows {
-                    let (from_id, to_id, relation, confidence, confirmed, origin, ev, ca) = r?;
+                    let (
+                        from_id,
+                        to_id,
+                        relation,
+                        confidence,
+                        confirmed,
+                        origin,
+                        ev,
+                        ca,
+                        project_id,
+                    ) = r?;
                     relationships.push(ExportRelationship {
                         from_id,
                         to_id,
@@ -623,6 +672,7 @@ impl Vault {
                         origin,
                         evidence: self.dec(&ev)?,
                         created_at: ca,
+                        project_id,
                     });
                 }
             }
@@ -926,10 +976,31 @@ impl Vault {
             } else {
                 0.5
             };
+            // Restore the relationship's project scope only when both endpoint
+            // memories still belong to the same project. Legacy cross-project
+            // links are skipped rather than reintroducing boundary leaks.
+            let from_project: Option<String> = conn
+                .query_row(
+                    "SELECT project_id FROM memories WHERE id=?1",
+                    [&r.from_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let to_project: Option<String> = conn
+                .query_row(
+                    "SELECT project_id FROM memories WHERE id=?1",
+                    [&r.to_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if from_project != to_project {
+                skipped += 1;
+                continue;
+            }
             let id = crate::crypto::new_id();
             conn.execute(
-                "INSERT OR IGNORE INTO relationships(id,from_id,to_id,relation,confidence,confirmed,origin,evidence_enc,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                params![id, r.from_id, r.to_id, relation, confidence, r.confirmed as i64, origin, self.enc(&tokenize::sanitize_text(&r.evidence, 500))?, r.created_at],
+                "INSERT OR IGNORE INTO relationships(id,from_id,to_id,relation,confidence,confirmed,origin,evidence_enc,created_at,project_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                params![id, r.from_id, r.to_id, relation, confidence, r.confirmed as i64, origin, self.enc(&tokenize::sanitize_text(&r.evidence, 500))?, r.created_at, from_project],
             )?;
         }
         self.audit_conn(

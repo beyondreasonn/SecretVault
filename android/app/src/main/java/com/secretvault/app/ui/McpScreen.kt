@@ -215,7 +215,7 @@ fun McpScreen(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         status?.str("note")?.ifBlank { null } ?: if (running)
-                            "Rust serves MCP in an Android foreground service. Locking or leaving the UI does not stop it."
+                            "Runs in an Android foreground service, independent of the UI."
                         else "Start the service, then connect a local MCP client or a private Wi-Fi device.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -275,7 +275,7 @@ fun McpScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "ChatGPT / Claude web & mobile are cloud-brokered and cannot reach 127.0.0.1 on your phone. SecretVault intentionally has no public gateway or tunnel. Use an on-device client or a desktop/CLI client on your private Wi-Fi with LAN mode enabled.",
+                        "Cloud-brokered apps cannot reach 127.0.0.1 on your phone. Use an on-device or private-Wi-Fi client.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -294,7 +294,7 @@ fun McpScreen(
                     Spacer(Modifier.height(6.dp))
                     ToggleRow(
                         "Allow same-Wi-Fi LAN access",
-                        "Binds 0.0.0.0 for devices on your private Wi-Fi only. Rejects non-private peers and mismatched Host/Origin; still requires a bearer token. Off = loopback 127.0.0.1 only.",
+                        "Private Wi-Fi only, still token-protected. Off: loopback only.",
                         allowLan,
                     ) { allowLan = it; if (running) info = "Restart the running service to apply a network change." }
                     ToggleRow(
@@ -314,7 +314,7 @@ fun McpScreen(
                     initiallyExpanded = false,
                 ) {
                     Text(
-                        "Tokens are shown once and stored only as a SHA-256 hash. Grant only the scopes that client needs.",
+                        "Tokens are shown once and stored hashed. Grant only needed scopes.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -348,7 +348,7 @@ fun McpScreen(
                     ClientRow("Claude web / mobile / cloud connectors", "Not direct · Anthropic cloud connects over public HTTPS 443", Rose)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Client support changes over time. docs/AI_AGENT_SETUP.md records official sources and limits. Never expose this server to the public internet to make a cloud app work.",
+                        "See docs/AI_AGENT_SETUP.md for client support. Never expose this server publicly.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -392,7 +392,7 @@ fun McpScreen(
                     initiallyExpanded = false,
                 ) {
                     Text(
-                        "Runs a Rust loopback probe: /health first, then MCP initialize if a token is provided. The token stays in memory only for this test.",
+                        "Tests /health and MCP initialize in Rust. The token is not stored.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -468,11 +468,11 @@ fun McpScreen(
                     accent = Amber,
                     initiallyExpanded = false,
                 ) {
-                    Bullet("No public exposure", "Never port-forward, tunnel or reverse-proxy this HTTP server. There is no TLS because it is designed for loopback/private LAN.")
-                    Bullet("Tokens are passwords", "Anyone with a token can perform its scopes. Create one per client, store it like a password, and revoke it when unused.")
-                    Bullet("LAN mode risk", "Private Wi-Fi peers could reach the port if they know a token. Use loopback unless you genuinely need another device; turn LAN mode off afterwards.")
-                    Bullet("Prompt injection", "Connected AI clients can call write/delete tools with their granted scopes. Review client approvals and avoid memory:delete unless needed.")
-                    Bullet("Sensitive memories", "memory:read:sensitive exposes sensitive records to that client. Locked records remain blocked. Check the audit log if in doubt.")
+                    Bullet("No public exposure", "Never tunnel or reverse-proxy this server. It has no TLS.")
+                    Bullet("Tokens are passwords", "One per client; store securely and revoke when unused.")
+                    Bullet("LAN mode risk", "Private-Wi-Fi peers with a token can connect. Turn LAN mode off when done.")
+                    Bullet("Prompt injection", "Clients can use their granted write/delete scopes. Review approvals.")
+                    Bullet("Sensitive memories", "memory:read:sensitive exposes sensitive records. Locked records stay blocked.")
                 }
             }
 

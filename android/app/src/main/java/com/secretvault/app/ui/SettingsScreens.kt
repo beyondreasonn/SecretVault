@@ -237,7 +237,7 @@ fun AccountSettingsScreen(
                     Column(Modifier.weight(1f)) {
                         Text("Lock vault now", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Clears the Rust UI handle and in-memory key material. A running background MCP service keeps its own separate handle until stopped.",
+                            "Locks the UI and clears in-memory keys. A running MCP service stays active until stopped.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -379,7 +379,7 @@ fun SecurityScreen(repo: VaultRepository, onBack: () -> Unit, onWiped: () -> Uni
                 initiallyExpanded = false,
             ) {
                 Text(
-                    "Memory fields are encrypted at rest with XChaCha20-Poly1305 using per-vault keys derived via HKDF-SHA256. Search uses keyed HMAC blind tokens and local hashed n-gram vectors; SQLite never sees plaintext memory content. The vault key is wrapped by an Android Keystore AES-GCM key. Audit entries record actions and resource ids without query text or memory contents.",
+                    "Fields are encrypted at rest with XChaCha20-Poly1305 and HKDF-SHA256 keys. Android Keystore wraps the vault key. Audit entries omit memory content and query text.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -636,7 +636,7 @@ fun StorageScreen(repo: VaultRepository, onBack: () -> Unit, onOpenBackup: () ->
                     Column(Modifier.weight(1f)) {
                         Text("No hidden cloud storage", style = MaterialTheme.typography.titleMedium, color = Amber)
                         Text(
-                            "Everything counted here is in SecretVault's app-private directory. Clearing cache removes temporary export/import files only; your encrypted vault is kept until you wipe it in Security settings.",
+                            "Counts cover app-private storage. Clearing cache removes temporary files only.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -769,14 +769,14 @@ fun AboutScreen(repo: VaultRepository, onBack: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(14.dp))
-            AuroraMountains(modifier = Modifier.fillMaxWidth().height(154.dp), showFigure = false)
+            AuroraMountains(modifier = Modifier.fillMaxWidth().height(154.dp))
             Spacer(Modifier.height(14.dp))
 
             GlassCard(accent = Violet, padding = 16.dp) {
                 Text("Your second brain, sealed on your phone", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "SecretVault is a free, local-first memory vault where external AI reaches your knowledge only through scoped MCP tools running on your phone. Every AI access is authenticated, authorized and audit-logged; locked memories stay invisible to AI. No cloud gateway, no account, no subscription.",
+                    "A local-first memory vault with scoped, audited AI access hosted on your phone. No cloud gateway, account or subscription.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -812,9 +812,9 @@ fun AboutScreen(repo: VaultRepository, onBack: () -> Unit) {
                 initiallyExpanded = false,
             ) {
                 AboutLimit("No cloud sync or remote gateway. Transfers are manual and encrypted.")
-                AboutLimit("Semantic search is deterministic hashed character/word n-gram similarity, not a neural embedding model.")
-                AboutLimit("Local processing is heuristic (summaries, tags, entities, decision extraction, duplicate hashing). Richer synthesis is delegated to your local MCP client.")
-                AboutLimit("The foreground service cannot guarantee 24/7 uptime against Android/OEM battery management.")
+                AboutLimit("Semantic search uses deterministic local n-gram similarity, not a neural model.")
+                AboutLimit("Local processing is heuristic; richer synthesis belongs to your AI client.")
+                AboutLimit("Android battery policies can stop the foreground service.")
                 AboutLimit("No telemetry, analytics or crash reporting libraries are bundled.")
             }
 

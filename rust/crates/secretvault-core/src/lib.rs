@@ -11,6 +11,7 @@ pub mod graph;
 pub mod http;
 pub mod mcp;
 pub mod models;
+pub mod packages;
 pub mod processing;
 pub mod tokenize;
 pub mod vault;

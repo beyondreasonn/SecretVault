@@ -15,13 +15,13 @@ The server runs in an Android foreground service with its own Rust handle. Locki
 ## 2. Create a client token
 
 1. On **MCP Connections**, tap **Connected clients**.
-2. Tap **New client token** (the **New MCP client** dialog), enter **Client name (e.g. Claude Code)** and choose only the scopes it needs:
+2. On **Connected clients**, tap **Generate new token** (the **New MCP token** dialog), enter a client name and choose only the scopes it needs:
    - `memory:read` — search/read unlocked normal memories and project context; required for MCP resources and prompts.
    - `memory:write` — capture/update unlocked memories.
    - `memory:delete` — soft-delete unlocked memories with explicit `confirm=true`.
    - `memory:read:sensitive` — include/update/delete sensitive (never locked) memories.
-3. Tap **Create token**, then **Copy token** immediately; it is shown once. Only a SHA-256 hash is stored.
-4. Manage capabilities later on **Permissions** (from **MCP Connections → Permissions** or **Connected clients → Review permissions**). **Revoke** or **Edit scopes** invalidates/applies immediately.
+3. Optionally choose expiry (`No expiry`, `7 days` or `30 days`), tap **Generate token**, then **Copy token** immediately; it is shown once. Only a SHA-256 hash and non-secret prefix are stored. Dismiss with **Dismiss & clear**. Existing rows show status, prefix, scopes, creation, last use and expiry; use **Rotate token**, **Revoke**, **Revoke all** or **Delete permanently** with confirmation.
+4. Manage capabilities later on **Permissions** (from **MCP Connections** or the **Connected clients** header). **Rotate token**, **Revoke**, **Revoke all**, **Delete permanently** and **Edit scopes** apply immediately with confirmation for destructive actions.
 
 Use **MCP Connections → Test connection → Test now** to run the Rust probe: it checks `/health` and, if you paste a token in **Client token (optional)**, sends an MCP `initialize` request with `Authorization: Bearer <token>`. Results read **Health OK · token accepted**, **Health OK · token rejected**, **Health OK · type a token to test auth**, or **Reachable but health check failed**.
 
@@ -108,7 +108,7 @@ Enable **Allow same-Wi-Fi LAN access**, tap **Stop service** then **Start servic
 | Symptom | Check |
 |---|---|
 | Service says stopped right after start | Keystore-wrapped key unavailable (unlock app once), port already in use, or Android blocked the foreground service. Read the error/note on **MCP Connections**. |
-| Client gets 401 | Token revoked/wrong, missing `Authorization: Bearer`, or server restarted on another port. |
+| Client gets 401 | Token missing, wrong, expired, revoked, rotated, deleted, or server restarted on another port. Check **Connected clients** status and rotate/create a token if needed. |
 | Client gets 403 | LAN mode peer not private, Host/Origin mismatch including port, or scope missing for the requested tool. |
 | Client gets 411 / 415 / 406 | Client must send `Content-Length`, `Content-Type: application/json` on POST, and `Accept` allowing `application/json` or `*/*`. |
 | Client gets 429 | Rate limit; wait and retry, check for retry loops. |

@@ -162,7 +162,7 @@ fun BackupScreen(repo: VaultRepository, onBack: () -> Unit) {
                 subtitle = "One file you save and move yourself",
             ) {
                 Text(
-                    "Set a passphrase (12+ characters) to seal the export with Argon2id + XChaCha20-Poly1305. Leaving it blank produces plain JSON containing decrypted memory text — only for local debugging.",
+                    "Use a 12+ character passphrase to encrypt this export. Blank exports are plain, readable JSON.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -215,7 +215,7 @@ fun BackupScreen(repo: VaultRepository, onBack: () -> Unit) {
                 initiallyExpanded = false,
             ) {
                 Text(
-                    "Imports preserve existing records, merge newer unlocked updates using updated_at/revision, skip older changes and record conflicts. Locked local memories are never overwritten. Previous versions are stored in history before an import overwrites a memory.",
+                    "Existing records are preserved. Newer unlocked edits merge, older changes are skipped, conflicts are reported, and locked memories are never overwritten.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

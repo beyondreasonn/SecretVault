@@ -100,7 +100,7 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onBack: 
                 if (includeSensitive) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Sensitive records are included in this local search only. MCP clients also need memory:read:sensitive.",
+                        "Sensitive results stay local; MCP clients need memory:read:sensitive.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -152,7 +152,7 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onBack: 
                 item {
                     EmptyState(
                         title = "Find anything in your vault",
-                        detail = "Keyword uses blind tokens; semantic uses local hashed n-gram vectors; hybrid blends both with recency and importance.",
+                        detail = "Keyword: exact terms · Semantic: local similarity · Hybrid: both.",
                         icon = SvIcons.lightbulb,
                     )
                 }

@@ -44,7 +44,7 @@ The launcher icon was redesigned as an original privacy/security/knowledge emble
 ## Icons & illustrations
 
 - **Icons (`ui/SvIcons.kt`):** 101 project vector drawables `res/drawable/ic_sv_*.xml` generated from **Material Symbols Rounded** SVGs (Apache-2.0, Google). All UI icons go through `SvIcons` + `SvIcon`; Material Icons Core is no longer a dependency. See [ATTRIBUTIONS.md](ATTRIBUTIONS.md).
-- **Original Canvas illustrations (`ui/Illustrations.kt`):** `GemLogo`, gradient `SecretVaultWordmark`, `AuroraMountains` (onboarding/documents), `RocketHero` (projects/project details), `ShieldIllustration` (security/permissions), `LocalTransferIllustration` (synchronization), `CrownIllustration` (community promo), `StorageRing` + `RingLegend` (real byte-proportion storage ring), and `HeroGlow`.
+- **Original Canvas illustrations (`ui/Illustrations.kt`):** `GemLogo`, gradient `SecretVaultWordmark`, `AuroraMountains` (onboarding/documents; aurora landscape only, no stickman figure), `RocketHero` (projects/project details), `ShieldIllustration` (security/permissions), `LocalTransferIllustration` (synchronization), `CrownIllustration` (community promo), `StorageRing` + `RingLegend` (real byte-proportion storage ring), and `HeroGlow`.
 - Illustrations are drawn at runtime with Compose Canvas/gradients, so no bitmap assets or external art are shipped.
 
 ## Components (`ui/Components.kt`)
@@ -54,7 +54,7 @@ The launcher icon was redesigned as an original privacy/security/knowledge emble
 - **Actions & inputs:** `PrimaryButton`, `SecondaryButton`, `SmallActionLabel`, `SvGlassIconButton`, `SvTextField`, `SvSearchField`, `SvToggle`, `ToggleRow`, `SettingsRow`.
 - **Information:** `ScreenTitle`, `SectionTitle`, `SectionHeader`, `Pill`, `SvFilterChip`, `SegmentedToggle`, `StatTile`, `MetaRow`, `CollapsibleCard`, `BrandPromiseStrip`.
 - **States:** `ErrorBanner`, `EmptyState`, `SkeletonList`, `LoadingRow`, `ConfirmDialog`, `ActionRunner` (generation-checked suspend call with loading/error handling, cancellation of superseded work and stale-result suppression).
-- Touch targets are at least 48 dp where actionable; filter chips and buttons use fully rounded pill shapes. Graph node selection uses a 24 dp hit radius.
+- Touch targets are at least 48 dp where actionable; filter chips and buttons use fully rounded pill shapes. Graph node selection uses a 24 dp hit radius. Graph appearance controls persist through Rust per project; destructive token/project/export actions use explicit confirmation dialogs.
 
 ## Responsive behavior
 
@@ -76,13 +76,13 @@ Spring press feedback via `Modifier.svPressScale` (scale on press) with short in
 4. **Memories** — filter chips/search, kind/layer tones, grouped rows, capture entry.
 5. **Memory details** — readable decrypted detail, edit/delete/lock, folder/tags, attachments, relationships, history, provenance.
 6. **Search** — segmented mode chips, sensitive/project filters, local result summary with measured ms/candidates, scored hit cards.
-7. **Projects** — rocket hero, create dialog, project cards with real memory/decision counts.
-8. **Project details** — rocket hero, real context counts, **View graph** entry, collapsible assembled context, decisions, long-term knowledge, recent memories via graph.
-9. **Knowledge Graph** — scope-aware orbital Canvas graph: **Project graph** subtitle **Isolated to `<project>`** or **Global graph** subtitle **Opt-in overview across all projects**; scope pills; pan/zoom/reset controls; selected-node card with **Open memory details**; accessible memory list; empty/error/loading states; dense-graph label thinning and truncation indicator; optional global-overview link on project graphs.
+7. **Projects** — rocket hero, **New project** and **Import ZIP** actions, project cards with real memory/decision counts, import preview/naming/conflict dialog, import summary and cancel controls. Imported generic archives report preserved unsupported files.
+8. **Project details** — rocket hero, real context counts, **View graph**, **Export ZIP** (privacy warning + save location) and **Delete** actions, export progress/cancel row, collapsible assembled context, decisions, long-term knowledge, recent memories via graph.
+9. **Knowledge Graph** — scope-aware Canvas graph: **Project graph** subtitle **Isolated to `<project>`** or **Global graph** subtitle **Opt-in overview across all projects**; scope pills and honest truncation pill; search, type filters, selected-node card with **Open memory details** and **Focus & hide unrelated**; Force/Hierarchy/Radial/Clusters layouts; **Layout & appearance** card for node size, links, background, colour scheme/accent, labels, animation and per-type node colors; pan/zoom/reset; accessible memory list; empty/error/loading states; optional global-overview link on project graphs.
 10. **Document Viewer** — Rust `documents.list` filtering, content header, attachment/document detail.
 11. **MCP Connections** — service status hero (**AI bridge running/stopped**, **LIVE/OFF**), setup sections, supported clients, copyable snippets, Rust **Test connection** probe (**Test now**), security warnings, troubleshooting.
-12. **Connected Clients** — token registry, one-time token reveal, scoped creation dialog (**New client token** / **New MCP client** / **Create token**), revocation, **Edit scopes**.
-13. **Permissions** — shield hero, scope catalog, global Rust guarantees, per-client scope editing.
+12. **Connected Clients** — token registry with status/prefix/created/expiry/last-used/scopes, one-time secret card with **Copy token** / **Dismiss & clear**, **Generate new token** dialog with scopes and expiry, rotation, revoke, **Revoke all**, **Delete permanently** with consequence confirmations.
+13. **Permissions** — shield hero, scope catalog, global Rust guarantees, token permissions explanation.
 14. **Synchronization** — local transfer illustration, honest "no cloud sync" hero, encrypted backup link, "what stays separate". No Starter Vault card.
 15. **Security Settings** — shield hero, real storage/memory/project counts, responsive security stats, security model, content-free audit log, wipe flow.
 16. **Storage Management** — real `StorageRing`, legends, stats, by-kind bars, collapsible by-layer list, temp cache cleanup, backup link.

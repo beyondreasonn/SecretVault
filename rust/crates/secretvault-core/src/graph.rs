@@ -2,15 +2,164 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 
 use crate::error::{Result, SvError};
 use crate::models::*;
 use crate::now_ms;
-use crate::vault::{RawMemory, Vault, MEMORY_SELECT};
+use crate::vault::{validate_color, validate_enum, RawMemory, Vault, MEMORY_SELECT};
+
+const GRAPH_GLOBAL_KEY: &str = "__global__";
+const GRAPH_LAYOUTS: &[&str] = &["force", "hierarchical", "radial", "cluster"];
+const GRAPH_BACKGROUNDS: &[&str] = &["aurora", "midnight", "obsidian", "graphite"];
+const GRAPH_SCHEMES: &[&str] = &["violet", "ocean", "ember", "monochrome"];
+const GRAPH_EDGE_STYLES: &[&str] = &["curved", "straight"];
+const GRAPH_NODE_TYPES: &[&str] = &[
+    "project", "decision", "document", "concept", "person", "memory",
+];
+
+pub(crate) fn normalize_preferences_for_store(
+    input: &GraphPreferences,
+) -> Result<GraphPreferences> {
+    normalize_graph_preferences(input)
+}
+
+fn normalize_graph_preferences(input: &GraphPreferences) -> Result<GraphPreferences> {
+    let mut p = input.clone();
+    validate_enum("layout", &p.layout, GRAPH_LAYOUTS)?;
+    validate_enum("background", &p.background, GRAPH_BACKGROUNDS)?;
+    validate_enum("color_scheme", &p.color_scheme, GRAPH_SCHEMES)?;
+    validate_enum("edge_style", &p.edge_style, GRAPH_EDGE_STYLES)?;
+    if !p.node_size.is_finite() || !(0.5..=2.2).contains(&p.node_size) {
+        return Err(SvError::invalid("node_size must be between 0.5 and 2.2"));
+    }
+    if !p.edge_thickness.is_finite() || !(0.4..=3.0).contains(&p.edge_thickness) {
+        return Err(SvError::invalid(
+            "edge_thickness must be between 0.4 and 3.0",
+        ));
+    }
+    if !p.edge_opacity.is_finite() || !(0.08..=1.0).contains(&p.edge_opacity) {
+        return Err(SvError::invalid(
+            "edge_opacity must be between 0.08 and 1.0",
+        ));
+    }
+    p.accent = validate_color(&p.accent)?;
+    let mut colors = std::collections::BTreeMap::new();
+    for (kind, color) in &p.node_colors {
+        if !GRAPH_NODE_TYPES.contains(&kind.as_str()) {
+            return Err(SvError::invalid(format!("unknown graph node type: {kind}")));
+        }
+        colors.insert(kind.clone(), validate_color(color)?);
+    }
+    if colors.len() > 8 {
+        return Err(SvError::invalid("too many node color overrides"));
+    }
+    p.node_colors = colors;
+    let mut hidden = Vec::new();
+    for kind in &p.hidden_types {
+        if !GRAPH_NODE_TYPES.contains(&kind.as_str()) {
+            return Err(SvError::invalid(format!("unknown graph node type: {kind}")));
+        }
+        if !hidden.contains(kind) {
+            hidden.push(kind.clone());
+        }
+    }
+    p.hidden_types = hidden;
+    Ok(p)
+}
 
 impl Vault {
+    fn graph_scope_key_conn(
+        &self,
+        conn: &rusqlite::Connection,
+        project_id: Option<&str>,
+        project_name: Option<&str>,
+    ) -> Result<String> {
+        let pid = project_id
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string());
+        let pid = match pid {
+            Some(p) => Some(p),
+            None => match project_name.filter(|s| !s.trim().is_empty()) {
+                Some(name) => Some(
+                    self.find_project_id_by_name_conn(conn, name)?
+                        .ok_or_else(|| SvError::not_found("project"))?,
+                ),
+                None => None,
+            },
+        };
+        if let Some(p) = pid {
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
+                [&p],
+                |r| r.get(0),
+            )?;
+            if !exists {
+                return Err(SvError::not_found("project"));
+            }
+            Ok(p)
+        } else {
+            Ok(GRAPH_GLOBAL_KEY.to_string())
+        }
+    }
+
+    pub fn get_graph_preferences_for(
+        &self,
+        project_id: Option<&str>,
+        project_name: Option<&str>,
+    ) -> Result<GraphPreferences> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
+        let key = self.graph_scope_key_conn(&conn, project_id, project_name)?;
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT prefs_enc FROM graph_preferences WHERE project_id=?1",
+                [&key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(enc) = stored else {
+            return Ok(GraphPreferences::default());
+        };
+        let json = self.dec(&enc)?;
+        let parsed: GraphPreferences = serde_json::from_str(&json).unwrap_or_default();
+        Ok(normalize_graph_preferences(&parsed).unwrap_or_default())
+    }
+
+    pub fn save_graph_preferences_for(
+        &self,
+        project_id: Option<&str>,
+        project_name: Option<&str>,
+        prefs: &GraphPreferences,
+        actor: &str,
+    ) -> Result<GraphPreferences> {
+        let clean = normalize_graph_preferences(prefs)?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
+        let key = self.graph_scope_key_conn(&conn, project_id, project_name)?;
+        let json = serde_json::to_string(&clean)?;
+        let enc = self.enc(&json)?;
+        conn.execute(
+            "INSERT INTO graph_preferences(project_id,prefs_enc,updated_at) VALUES(?1,?2,?3)
+             ON CONFLICT(project_id) DO UPDATE SET prefs_enc=excluded.prefs_enc,updated_at=excluded.updated_at",
+            params![key, enc, now_ms()],
+        )?;
+        self.audit_conn(
+            &conn,
+            actor,
+            "graph.preferences",
+            "project",
+            if key == GRAPH_GLOBAL_KEY { "" } else { &key },
+            &format!("layout={}", clean.layout),
+        )?;
+        Ok(clean)
+    }
+
     pub fn get_knowledge_graph(
         &self,
         project_id: Option<&str>,
@@ -49,29 +198,40 @@ impl Vault {
         } else {
             None
         };
-        let limit = max_memories.unwrap_or(120).clamp(10, 300);
-        let mut sql = format!("{MEMORY_SELECT} WHERE m.deleted_at IS NULL");
+        let limit = max_memories.unwrap_or(120).clamp(10, 500);
+        let mut where_sql = String::from(" WHERE m.deleted_at IS NULL");
         let mut vals: Vec<rusqlite::types::Value> = Vec::new();
         if !include_sensitive {
-            sql.push_str(" AND m.sensitivity='normal'");
+            where_sql.push_str(" AND m.sensitivity='normal'");
         }
         if !include_locked {
-            sql.push_str(" AND m.locked=0");
+            where_sql.push_str(" AND m.locked=0");
         }
         if let Some((p, _)) = &scoped_project {
-            sql.push_str(" AND m.project_id=?");
+            where_sql.push_str(" AND m.project_id=?");
             vals.push(rusqlite::types::Value::Text(p.clone()));
         }
-        sql.push_str(" ORDER BY m.pinned DESC, m.importance DESC, m.updated_at DESC LIMIT ?");
-        vals.push(rusqlite::types::Value::Integer(limit as i64 + 1));
+        let count_sql = format!("SELECT COUNT(*) FROM memories m{where_sql}");
+        let total_eligible: usize =
+            conn.query_row(&count_sql, rusqlite::params_from_iter(vals.iter()), |r| {
+                r.get::<_, i64>(0)
+            })? as usize;
+        let sql = format!(
+            "{MEMORY_SELECT}{where_sql} ORDER BY m.pinned DESC, m.importance DESC, m.updated_at DESC LIMIT ?"
+        );
+        let mut page_vals = vals;
+        page_vals.push(rusqlite::types::Value::Integer(limit as i64 + 1));
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(vals.iter()), RawMemory::from_row)?;
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(page_vals.iter()),
+            RawMemory::from_row,
+        )?;
         let mut raws = Vec::new();
         for r in rows {
             raws.push(r?);
         }
         drop(stmt);
-        let truncated = raws.len() > limit;
+        let truncated = raws.len() > limit || total_eligible > limit;
         raws.truncate(limit);
 
         let mut nodes = Vec::new();
@@ -269,7 +429,14 @@ impl Vault {
             edges.truncate(max_edges);
             // Keep only edges whose endpoints remain visible when truncated.
         }
-        let total_nodes = nodes.len();
+        // When truncated, report the eligible memory total plus the
+        // project/entity nodes that were actually built so the UI can show
+        // an honest "showing X of Y" hint without a second graph scan.
+        let total_nodes = if truncated {
+            total_eligible + nodes.len().saturating_sub(raws.len())
+        } else {
+            nodes.len()
+        };
         let total_edges = edges.len();
         Ok(KnowledgeGraph {
             scope: if scoped_project.is_some() {
@@ -614,6 +781,11 @@ impl Vault {
         if (from.locked || to.locked) && actor.starts_with("mcp:") {
             return Err(SvError::locked(
                 "locked memories cannot be linked by AI clients",
+            ));
+        }
+        if from.project_id != to.project_id {
+            return Err(SvError::invalid(
+                "relationships cannot cross project boundaries",
             ));
         }
         let existing: Option<String> = conn

@@ -137,7 +137,7 @@ fun CaptureScreen(repo: VaultRepository, initialContent: String = "", onSaved: (
                     color = Rose,
                 )
                 Spacer(Modifier.height(4.dp))
-                ToggleRow("Lock from AI", "Locked memories stay hidden from MCP clients and graphs. Passphrase-protect backups that contain them.", locked) { locked = it }
+                ToggleRow("Lock from AI", "Hidden from MCP clients and graphs.", locked) { locked = it }
                 ToggleRow("Pin", "Pinned memories rank higher on the dashboard", pinned) { pinned = it }
             }
 
@@ -173,7 +173,7 @@ fun CaptureScreen(repo: VaultRepository, initialContent: String = "", onSaved: (
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SvIcon(SvIcons.lightbulb, null, Modifier.size(15.dp), tint = Amber)
                 Text(
-                    "Lines starting with “Decision:” become reviewable decision memories. Duplicate content is detected locally with a keyed hash.",
+                    "Start a line with “Decision:” to extract a decision.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

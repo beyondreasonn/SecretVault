@@ -531,3 +531,107 @@ pub struct DeleteSummary {
     pub deleted_attachments: usize,
     pub wiped: bool,
 }
+
+/// Per-project (or optional global) graph visualization preferences.
+/// Geometry and rendering stay in Compose; validated values are persisted by
+/// Rust so they survive restarts and travel inside project packages.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GraphPreferences {
+    /// force | hierarchical | radial | cluster
+    pub layout: String,
+    pub node_size: f64,
+    pub edge_thickness: f64,
+    pub edge_opacity: f64,
+    /// curved | straight
+    pub edge_style: String,
+    pub show_labels: bool,
+    pub show_edge_labels: bool,
+    pub animate: bool,
+    /// aurora | midnight | obsidian | graphite
+    pub background: String,
+    /// violet | ocean | ember | monochrome
+    pub color_scheme: String,
+    pub accent: String,
+    /// Optional per-node-type accent overrides (#RRGGBB).
+    pub node_colors: std::collections::BTreeMap<String, String>,
+    pub hidden_types: Vec<String>,
+}
+
+impl Default for GraphPreferences {
+    fn default() -> Self {
+        Self {
+            layout: "force".into(),
+            node_size: 1.0,
+            edge_thickness: 1.0,
+            edge_opacity: 0.62,
+            edge_style: "curved".into(),
+            show_labels: true,
+            show_edge_labels: false,
+            animate: true,
+            background: "aurora".into(),
+            color_scheme: "violet".into(),
+            accent: "#8B5CF6".into(),
+            node_colors: std::collections::BTreeMap::new(),
+            hidden_types: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ProjectPackageCounts {
+    pub memories: usize,
+    pub attachments: usize,
+    pub relationships: usize,
+    pub folders: usize,
+    pub versions: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectPackagePreview {
+    pub is_secretvault_package: bool,
+    pub supported: bool,
+    pub package_id: String,
+    pub format_version: i64,
+    pub app_version: String,
+    pub exported_at: i64,
+    /// Logical project ID carried by the package (empty for generic ZIPs
+    /// until import creates one).
+    pub project_id: String,
+    pub name: String,
+    pub description: String,
+    pub color: String,
+    pub counts: ProjectPackageCounts,
+    pub id_conflict: bool,
+    pub name_conflict: bool,
+    pub unsupported_files: Vec<String>,
+    pub warnings: Vec<String>,
+    pub source_filename: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectImportResult {
+    pub project: Project,
+    pub package_id: String,
+    pub memories_imported: usize,
+    pub attachments_imported: usize,
+    pub relationships_imported: usize,
+    pub folders: Vec<String>,
+    pub unsupported_files: Vec<String>,
+    pub warnings: Vec<String>,
+    pub remapped_ids: bool,
+    pub source_filename: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectExportResult {
+    pub path: String,
+    pub bytes: i64,
+    pub sha256: String,
+    pub package_id: String,
+    pub project_id: String,
+    pub memories: usize,
+    pub attachments: usize,
+    pub relationships: usize,
+    pub files: Vec<String>,
+}

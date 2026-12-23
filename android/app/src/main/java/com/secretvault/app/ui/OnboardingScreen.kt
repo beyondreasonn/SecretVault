@@ -112,7 +112,7 @@ fun OnboardingScreen(repo: VaultRepository, onUnlocked: () -> Unit) {
                     if (initialized) {
                         "Unlock locally with your Android Keystore key. Nothing leaves this phone."
                     } else {
-                        "Notes, projects and documents sealed in an encrypted local vault. No account, no subscription, no cloud required."
+                        "Encrypted notes, projects and documents on this phone. No account or cloud."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -200,7 +200,7 @@ fun OnboardingScreen(repo: VaultRepository, onUnlocked: () -> Unit) {
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "This raw key decrypts your local vault and exported database copies. Keep it offline. If the Keystore key is lost with this phone, this is the only way to recover an exported database copy.",
+                            "This raw key decrypts copies of your vault. Keep it offline; it is the only recovery if this phone is lost.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

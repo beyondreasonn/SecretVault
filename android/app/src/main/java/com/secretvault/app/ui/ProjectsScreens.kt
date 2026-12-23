@@ -1,5 +1,7 @@
 package com.secretvault.app.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,11 +24,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,12 +38,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.secretvault.app.data.PackageInspection
 import com.secretvault.app.data.VaultRepository
 import com.secretvault.app.data.arr
 import com.secretvault.app.data.obj
 import com.secretvault.app.data.objects
 import com.secretvault.app.data.str
+import com.secretvault.app.data.strings
 import org.json.JSONObject
+import java.io.File
 
 /** Screen 7 of 17: Projects. Scoped knowledge spaces with real counts. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -56,6 +63,28 @@ fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit, onBac
     var color by remember { mutableStateOf("#8B5CF6") }
     var saving by remember { mutableStateOf(false) }
     var createError by remember { mutableStateOf<String?>(null) }
+    var importError by remember { mutableStateOf<String?>(null) }
+    var inspecting by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
+    var inspection by remember { mutableStateOf<PackageInspection?>(null) }
+    var preview by remember { mutableStateOf<JSONObject?>(null) }
+    var showImport by remember { mutableStateOf(false) }
+    var importName by remember { mutableStateOf("") }
+    var importDescription by remember { mutableStateOf("") }
+    var importColor by remember { mutableStateOf("#8B5CF6") }
+    var importSummary by remember { mutableStateOf<String?>(null) }
+    var importMarker by remember { mutableStateOf<File?>(null) }
+    var importCancelling by remember { mutableStateOf(false) }
+    val currentInspection = rememberUpdatedState(inspection)
+    val currentImportMarker = rememberUpdatedState(importMarker)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            val marker = currentImportMarker.value
+            if (marker != null) repo.requestCancel(marker)
+            repo.discardPackageInspection(currentInspection.value)
+        }
+    }
 
     fun load() {
         runner.run({ loading = it }, { error = it }) {
@@ -64,11 +93,47 @@ fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit, onBac
     }
     LaunchedEffect(Unit) { load() }
 
+    fun closeImportDialog() {
+        if (importing) return
+        showImport = false
+        importError = null
+        importCancelling = false
+        repo.clearCancelMarker(importMarker)
+        importMarker = null
+        repo.discardPackageInspection(inspection)
+        inspection = null
+        preview = null
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runner.run({ inspecting = it }, { importError = it }) {
+                repo.discardPackageInspection(inspection)
+                val result = repo.inspectProjectPackageUri(uri)
+                inspection = result
+                val p = result.preview
+                preview = p
+                importName = p.str("name")
+                importDescription = p.str("description")
+                importColor = p.str("color", "#8B5CF6")
+                showImport = true
+            }
+        }
+    }
+
     SvScaffold(
         title = "Projects",
         subtitle = "Scoped knowledge spaces",
         onBack = onBack,
         actions = {
+            SvGlassIconButton(
+                icon = SvIcons.folder_zip,
+                contentDescription = "Import ZIP",
+                onClick = {
+                    importError = null
+                    importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                },
+            )
             SvGlassIconButton(
                 icon = SvIcons.add,
                 contentDescription = "New project",
@@ -80,7 +145,8 @@ fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit, onBac
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-            ErrorBanner(error) { error = null }
+            ErrorBanner(error ?: importError) { error = null; importError = null }
+            if (inspecting) LoadingRow("Validating archive…")
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -95,7 +161,10 @@ fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit, onBac
                     createError = null
                     showCreate = true
                 })
-                SecondaryButton("Refresh", Modifier.weight(1f), onClick = { load() })
+                SecondaryButton("Import ZIP", Modifier.weight(1f), onClick = {
+                    importError = null
+                    importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                })
             }
             Spacer(Modifier.height(8.dp))
             if (loading && projects.isEmpty()) {
@@ -224,6 +293,184 @@ fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit, onBac
             },
         )
     }
+
+    val pv = preview
+    if (showImport && pv != null) {
+        val supported = pv.optBoolean("supported")
+        val idConflict = pv.optBoolean("id_conflict")
+        val nameConflict = pv.optBoolean("name_conflict")
+        val counts = pv.obj("counts")
+        val unsupported = pv.arr("unsupported_files").strings()
+        val warnings = pv.arr("warnings").strings()
+        val isPackage = pv.optBoolean("is_secretvault_package")
+        AlertDialog(
+            onDismissRequest = { closeImportDialog() },
+            shape = RoundedCornerShape(SvRadius.sheet),
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            title = { Text(if (isPackage) "Import project package" else "Import ZIP archive", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    ErrorBanner(importError) { importError = null }
+                    Text(
+                        if (isPackage) "Verified SecretVault package · format v${pv.optInt("format_version")} · app ${pv.str("app_version").ifBlank { "unknown" }}"
+                        else "Generic ZIP · files become memories, folders are preserved",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Pill("${counts.optInt("memories")} memories", Violet)
+                        Pill("${counts.optInt("attachments")} attachments", Cyan)
+                        if (isPackage) {
+                            Pill("${counts.optInt("relationships")} links", Mint)
+                            Pill("${counts.optInt("folders")} folders", Amber)
+                        }
+                    }
+                    if (!supported) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "This package uses a newer format version than this app supports. Update SecretVault to import it.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Amber,
+                        )
+                    }
+                    if (supported && (idConflict || nameConflict)) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "This " + listOfNotNull(
+                                "id".takeIf { idConflict },
+                                "name".takeIf { nameConflict },
+                            ).joinToString(" and ") + " already exists. Import creates a separate copy; nothing is overwritten.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Amber,
+                        )
+                    }
+                    if (supported) {
+                        Spacer(Modifier.height(10.dp))
+                        SvTextField(importName, { importName = it }, "Project name", leadingIcon = SvIcons.folder_managed, enabled = !importing)
+                        Spacer(Modifier.height(8.dp))
+                        SvTextField(importDescription, { importDescription = it }, "Description", singleLine = false, minLines = 2, maxLines = 3, enabled = !importing)
+                        Spacer(Modifier.height(8.dp))
+                        Text("Accent", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("#8B5CF6", "#22D3EE", "#34D399", "#FBBF24", "#FB7185").forEach { c ->
+                                SvFilterChip(
+                                    text = c,
+                                    selected = importColor.equals(c, ignoreCase = true),
+                                    color = parseHexColor(c),
+                                    onClick = { importColor = c },
+                                )
+                            }
+                        }
+                    }
+                    if (unsupported.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "${unsupported.size} unsupported file(s) kept as encrypted attachments: " +
+                                unsupported.take(3).joinToString(", ") + if (unsupported.size > 3) " +${unsupported.size - 3} more" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Amber,
+                        )
+                    }
+                    if (warnings.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        warnings.take(4).forEach { w ->
+                            Text("• $w", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (warnings.size > 4) {
+                            Text("+${warnings.size - 4} more notice(s)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = supported && !importing && importName.isNotBlank(),
+                    onClick = {
+                        val current = inspection ?: return@TextButton
+                        val marker = repo.newCancelMarker()
+                        importMarker = marker
+                        importCancelling = false
+                        runner.run(
+                            { importing = it },
+                            { err -> importError = err; importCancelling = false; importMarker = null },
+                        ) {
+                            val res = repo.importProjectPackage(
+                                current,
+                                importName,
+                                importDescription,
+                                importColor,
+                                "copy",
+                                marker,
+                            )
+                            importMarker = null
+                            importCancelling = false
+                            inspection = null
+                            preview = null
+                            showImport = false
+                            val warningsList = res.arr("warnings").strings()
+                            importSummary = buildString {
+                                append("Imported ${res.optInt("memories_imported")} memories and ${res.optInt("attachments_imported")} attachments into ${res.obj("project").str("name")}.")
+                                if (res.optBoolean("remapped_ids")) append(" Separate copy with new ids.")
+                                val skipped = res.arr("unsupported_files").strings()
+                                if (skipped.isNotEmpty()) append(" ${skipped.size} unsupported file(s) preserved as attachments.")
+                                if (warningsList.isNotEmpty()) append(" " + warningsList.take(2).joinToString(" "))
+                            }
+                            load()
+                        }
+                    },
+                ) {
+                    Text(
+                        when {
+                            importing && importCancelling -> "Cancelling…"
+                            importing -> "Importing…"
+                            !supported -> "Unsupported"
+                            else -> "Import as project"
+                        },
+                        color = if (supported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            },
+            dismissButton = {
+                if (importing) {
+                    TextButton(
+                        enabled = !importCancelling,
+                        onClick = {
+                            if (!importCancelling) {
+                                importCancelling = true
+                                repo.requestCancel(importMarker)
+                            }
+                        },
+                    ) {
+                        Text(if (importCancelling) "Cancelling…" else "Cancel import", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    TextButton(onClick = { closeImportDialog() }) {
+                        Text(if (supported) "Cancel" else "Close", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            },
+        )
+    }
+
+    val summary = importSummary
+    if (summary != null) {
+        AlertDialog(
+            onDismissRequest = { importSummary = null },
+            shape = RoundedCornerShape(SvRadius.sheet),
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            title = { Text("Import complete", style = MaterialTheme.typography.headlineSmall) },
+            text = { Text(summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+            confirmButton = {
+                TextButton(onClick = { importSummary = null }) {
+                    Text("Done", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                }
+            },
+        )
+    }
+
 }
 
 fun parseHexColor(hex: String, fallback: Color = Violet): Color {
@@ -252,16 +499,45 @@ fun ProjectDetailScreen(
     var context by remember { mutableStateOf<JSONObject?>(null) }
     var busy by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
+    var showExportWarning by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
+    var exportError by remember { mutableStateOf<String?>(null) }
+    var exportSuccess by remember { mutableStateOf<String?>(null) }
+    var pendingExport by remember { mutableStateOf<File?>(null) }
+    var exportMarker by remember { mutableStateOf<File?>(null) }
+    var exportCancelling by remember { mutableStateOf(false) }
+    val currentPendingExport = rememberUpdatedState(pendingExport)
+    val currentExportMarker = rememberUpdatedState(exportMarker)
 
     fun load() {
         runner.run({ loading = it }, { error = it }) {
             context = repo.call(
                 "project.context",
-                JSONObject().put("project_id", projectId).put("limit", 20).put("include_sensitive", true),
+                JSONObject().put("project_id", projectId).put("limit", 20).put("include_sensitive", false).put("include_locked", false),
             )
         }
     }
     LaunchedEffect(projectId) { load() }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            currentPendingExport.value?.delete()
+            currentExportMarker.value?.let { repo.requestCancel(it) }
+        }
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val file = pendingExport
+        pendingExport = null
+        if (uri == null || file == null) {
+            file?.delete()
+        } else {
+            runner.run({ exporting = it }, { exportError = it }) {
+                val bytes = repo.writeCacheFileToUri(file, uri)
+                exportSuccess = "Saved ${bytes} byte portable package."
+            }
+        }
+    }
 
     SvScaffold(
         title = context?.obj("project")?.str("name") ?: "Project",
@@ -278,7 +554,17 @@ fun ProjectDetailScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
         ) {
-            ErrorBanner(error) { error = null }
+            ErrorBanner(error ?: exportError) { error = null; exportError = null }
+            val success = exportSuccess
+            if (success != null) {
+                GlassCard(accent = Mint, padding = 12.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(success, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = Mint)
+                        SmallActionLabel("Dismiss", color = VioletBright) { exportSuccess = null }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             val ctx = context
             if (ctx != null) {
                 val p = ctx.optJSONObject("project") ?: JSONObject()
@@ -305,9 +591,34 @@ fun ProjectDetailScreen(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
+                PrimaryButton("View graph", Modifier.fillMaxWidth(), onClick = { onOpenGraph(projectId) })
+                Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    PrimaryButton("View graph", Modifier.weight(1f), onClick = { onOpenGraph(projectId) })
-                    SecondaryButton("Delete", Modifier.weight(1f), onClick = { showDelete = true })
+                    SecondaryButton(if (exporting) "Exporting…" else "Export ZIP", Modifier.weight(1f), enabled = !exporting) {
+                        exportSuccess = null
+                        exportError = null
+                        showExportWarning = true
+                    }
+                    SecondaryButton("Delete", Modifier.weight(1f), enabled = !busy && !exporting, onClick = { showDelete = true })
+                }
+                if (exporting) {
+                    Spacer(Modifier.height(8.dp))
+                    GlassCard(accent = Cyan, padding = 12.dp) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                if (exportCancelling) "Cancelling export…" else "Building and verifying package…",
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (!exportCancelling) {
+                                SmallActionLabel("Cancel export", color = Rose) {
+                                    exportCancelling = true
+                                    repo.requestCancel(exportMarker)
+                                }
+                            }
+                        }
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
 
@@ -395,6 +706,33 @@ fun ProjectDetailScreen(
                 LoadingRow("Assembling project context…")
             }
         }
+    }
+
+    if (showExportWarning) {
+        ConfirmDialog(
+            title = "Export portable ZIP?",
+            message = "This ZIP is not encrypted and is readable by anyone who has it. It includes this project's memories (including locked, sensitive and soft-deleted ones), attachments, folders, graph and view preferences. Tokens, keys and other projects are excluded.",
+            confirmLabel = "Choose save location",
+            onConfirm = {
+                showExportWarning = false
+                val projectName = context?.obj("project")?.str("name").orEmpty().ifBlank { "project" }
+                val safe = projectName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "project" }.take(48)
+                val marker = repo.newCancelMarker()
+                exportMarker = marker
+                exportCancelling = false
+                runner.run(
+                    { exporting = it },
+                    { err -> exportError = err; exportCancelling = false; exportMarker = null },
+                ) {
+                    val file = repo.exportProjectPackage(projectId, safe, marker)
+                    exportMarker = null
+                    exportCancelling = false
+                    pendingExport = file
+                    exportLauncher.launch("$safe.zip")
+                }
+            },
+            onDismiss = { showExportWarning = false },
+        )
     }
 
     if (showDelete) {

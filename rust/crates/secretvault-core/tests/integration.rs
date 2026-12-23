@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use secretvault_core::api::dispatch;
 use secretvault_core::auth::AuthContext;
 use secretvault_core::models::*;
+use secretvault_core::packages;
 use secretvault_core::Vault;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -664,11 +665,26 @@ fn mcp_protocol_tools_resources_prompts_and_scopes() {
         .iter()
         .any(|h| h["memory"]["id"] == doc_mem.summary.id));
 
-    let doc2 = capture(
-        &vault,
-        "Gateway deployment",
-        "Deployment checklist for the Cloud gateway using wrangler and D1 migrations.",
-    );
+    let cloud_id = vault
+        .list_projects()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.name == "Cloud")
+        .unwrap()
+        .id;
+    let doc2 = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Gateway deployment".into(),
+                content:
+                    "Deployment checklist for the Cloud gateway using wrangler and D1 migrations."
+                        .into(),
+                project_id: Some(cloud_id.clone()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
     let rel = vault
         .add_relationship(
             &doc2.summary.id,
@@ -1172,11 +1188,11 @@ fn project_graphs_are_isolated_and_global_graph_is_explicit() {
     vault
         .add_relationship(&a1.summary.id, &a2.summary.id, "supports", "", true, "user")
         .unwrap();
-    // Cross-project relationships are not allowed to leak another project's
-    // memory into a scoped graph.
-    vault
+    // Cross-project relationships are rejected at the Rust boundary and can
+    // never leak another project's memory into a scoped graph.
+    assert!(vault
         .add_relationship(&a1.summary.id, &b1.summary.id, "relates", "", true, "user")
-        .unwrap();
+        .is_err());
 
     let alpha_res = dispatch(
         &vault,
@@ -1425,7 +1441,11 @@ fn backup_export_import_encrypted_and_conflict_handling() {
         .list_memories(&ListFilter::default())
         .unwrap()
         .is_empty());
-    assert!(vault.list_projects().unwrap().is_empty());
+    assert!(vault
+        .list_projects()
+        .unwrap()
+        .iter()
+        .all(|p| !p.name.contains("Tamper") && p.id != "proj_tamper"));
     let att_dir = dir.path().join("attachments");
     assert_eq!(fs::read_dir(&att_dir).unwrap().count(), 0);
 }
@@ -1853,7 +1873,7 @@ fn schema_is_current_and_legacy_sync_surface_is_removed() {
     let vault = open_vault(dir.path());
     let info = dispatch(&Arc::new(vault), "vault.info", &json!({}));
     assert_eq!(info["ok"], true);
-    assert_eq!(info["data"]["schema_version"], 3);
+    assert_eq!(info["data"]["schema_version"], 4);
     let dir2 = TempDir::new().unwrap();
     let vault = open_vault(dir2.path());
     let arc = Arc::new(vault);
@@ -2216,4 +2236,1073 @@ fn folder_overview_and_document_list_use_real_rust_counts() {
     assert!(ids.contains(&doc.summary.id.as_str()));
     assert!(!ids.contains(&removed.summary.id.as_str()));
     assert!(docs.iter().all(|d| d["title"] != "Loose note"));
+}
+
+// ---------------- Project package portability & ZIP security ----------------
+
+fn zip_file(path: &Path, entries: &[(&str, &[u8])]) {
+    let file = fs::File::create(path).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .unix_permissions(0o600);
+    for (name, bytes) in entries {
+        writer.start_file(*name, opts).unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+fn raw_crc32(bytes: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in bytes {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Minimal STORED ZIP writer that permits duplicate names, used to verify
+/// duplicate-entry rejection where the `zip` writer itself refuses to create it.
+fn raw_stored_zip(path: &Path, entries: &[(&str, &[u8])]) {
+    let mut out: Vec<u8> = Vec::new();
+    let mut central: Vec<u8> = Vec::new();
+    for (name, data) in entries {
+        let name_bytes = name.as_bytes();
+        let offset = out.len() as u32;
+        let crc = raw_crc32(data);
+        let size = data.len() as u32;
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    fs::write(path, out).unwrap();
+}
+
+fn imported_file_bytes(vault: &Vault, dir: &Path, memory_id: &str, filename: &str) -> Vec<u8> {
+    let detail = vault.get_memory(memory_id, true).unwrap();
+    let att = detail
+        .attachments
+        .iter()
+        .find(|a| a.filename == filename)
+        .unwrap_or_else(|| panic!("missing attachment {filename}"));
+    let dest = dir.join(format!("export-test-{}", att.id));
+    vault.export_attachment(&att.id, &dest).unwrap();
+    fs::read(dest).unwrap()
+}
+
+#[test]
+fn project_package_roundtrip_portability_isolation_and_conflict_handling() {
+    let dir1 = TempDir::new().unwrap();
+    let dir2 = TempDir::new().unwrap();
+    let source = open_vault(dir1.path());
+
+    let project = source
+        .create_project(
+            "Aurora Research",
+            "Private portable project",
+            "#22D3EE",
+            "user",
+        )
+        .unwrap();
+    let mut input_a = CaptureInput {
+        title: "Aurora architecture".into(),
+        content:
+            "Aurora uses a Rust core with encrypted SQLite storage. See [[Aurora deployment]]."
+                .into(),
+        project_id: Some(project.id.clone()),
+        folder: Some("Architecture/Core".into()),
+        source_type: "import".into(),
+        source_ref: "Architecture/Core/aurora.md".into(),
+        ..Default::default()
+    };
+    input_a.tags = vec!["architecture".into()];
+    let mem_a = source.capture_memory(&input_a, "user").unwrap();
+    let mem_b = source
+        .capture_memory(
+            &CaptureInput {
+                title: "Aurora deployment".into(),
+                content: "Deployment checklist and rollback steps for Aurora.".into(),
+                project_id: Some(project.id.clone()),
+                folder: Some("Operations".into()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    let rel = source
+        .add_relationship(
+            &mem_a.summary.id,
+            &mem_b.summary.id,
+            "documents",
+            "architecture references deployment",
+            true,
+            "user",
+        )
+        .unwrap();
+    let bin_path = dir1.path().join("diagram.bin");
+    let bin_bytes = b"\x00\x01AURORA_ATTACHMENT\xff\xfe".to_vec();
+    fs::write(&bin_path, &bin_bytes).unwrap();
+    let att = source
+        .add_attachment(
+            &mem_a.summary.id,
+            &bin_path,
+            "diagram.bin",
+            "application/octet-stream",
+            "user",
+        )
+        .unwrap();
+    let mut prefs = GraphPreferences {
+        layout: "radial".into(),
+        background: "obsidian".into(),
+        show_edge_labels: true,
+        node_size: 1.35,
+        hidden_types: vec!["concept".into()],
+        ..Default::default()
+    };
+    prefs
+        .node_colors
+        .insert("document".into(), "#22D3EE".into());
+    source
+        .save_graph_preferences_for(Some(&project.id), None, &prefs, "user")
+        .unwrap();
+
+    // Another project and an unassigned memory must never leak into the package.
+    let other = source
+        .create_project("Other project", "not exported", "#8B5CF6", "user")
+        .unwrap();
+    source
+        .capture_memory(
+            &CaptureInput {
+                title: "Other secret".into(),
+                content: "must not leave this project".into(),
+                project_id: Some(other.id.clone()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    capture(&source, "Unassigned", "global memory must not be exported");
+
+    let package_path = dir1.path().join("aurora.zip");
+    let export = source
+        .export_project_package(&project.id, &package_path, false, None)
+        .unwrap();
+    assert_eq!(export.project_id, project.id);
+    assert_eq!(export.memories, 2);
+    assert_eq!(export.attachments, 1);
+    assert!(export.relationships >= 1);
+    assert_eq!(
+        export.bytes,
+        fs::metadata(&package_path).unwrap().len() as i64
+    );
+    assert_eq!(export.sha256.len(), 64);
+    // Overwrite requires explicit approval.
+    assert!(source
+        .export_project_package(&project.id, &package_path, false, None)
+        .is_err());
+    assert!(source
+        .export_project_package(&project.id, &package_path, true, None)
+        .is_ok());
+    // Cancel marker prevents export creation.
+    let cancel_path = dir1.path().join("cancel");
+    fs::write(&cancel_path, b"1").unwrap();
+    let cancelled_dest = dir1.path().join("cancelled.zip");
+    assert!(source
+        .export_project_package(&project.id, &cancelled_dest, false, Some(&cancel_path))
+        .is_err());
+    assert!(!cancelled_dest.exists());
+
+    // The exported archive must never contain credentials, SQLite files, other projects.
+    let raw_zip = fs::read(&package_path).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(raw_zip.clone())).unwrap();
+    let names: Vec<String> = (0..archive.len())
+        .map(|i| archive.by_index(i).unwrap().name().unwrap().into_owned())
+        .collect();
+    assert!(names.contains(&"manifest.json".to_string()));
+    assert!(!names
+        .iter()
+        .any(|n| n.contains("vault.db") || n.contains("keystore") || n.contains("token")));
+    let mut manifest_text = String::new();
+    {
+        use std::io::Read;
+        archive
+            .by_name("manifest.json")
+            .unwrap()
+            .read_to_string(&mut manifest_text)
+            .unwrap();
+    }
+    assert!(manifest_text.contains("secretvault-project-package"));
+    assert!(!manifest_text.contains("Other secret"));
+    assert!(!String::from_utf8_lossy(&raw_zip).contains("must not leave this project"));
+
+    // Inspect preview.
+    let preview = source
+        .inspect_project_package(&package_path, Some("aurora.zip"))
+        .unwrap();
+    assert!(preview.is_secretvault_package);
+    assert!(preview.supported);
+    assert_eq!(preview.project_id, project.id);
+    assert_eq!(preview.name, "Aurora Research");
+    assert_eq!(preview.counts.memories, 2);
+    assert_eq!(preview.counts.attachments, 1);
+    assert_eq!(preview.counts.relationships, export.relationships);
+    // In the source vault the same project id/name already exists, so preview
+    // correctly flags both conflicts before import.
+    assert!(preview.id_conflict);
+    assert!(preview.name_conflict);
+
+    // Transfer to a separate installation (different key, empty vault).
+    let target = open_vault(dir2.path());
+    let target_preview = target
+        .inspect_project_package(&package_path, Some("aurora.zip"))
+        .unwrap();
+    assert!(!target_preview.id_conflict);
+    assert!(!target_preview.name_conflict);
+    let imported = target
+        .import_project_package(&package_path, &packages::ProjectImportOptions::default())
+        .unwrap();
+    assert_eq!(imported.memories_imported, 2);
+    assert_eq!(imported.attachments_imported, 1);
+    assert_eq!(imported.relationships_imported, export.relationships);
+    assert!(!imported.remapped_ids);
+    assert_eq!(imported.project.id, project.id);
+    assert_eq!(imported.project.name, "Aurora Research");
+    assert_eq!(
+        imported.folders,
+        vec!["Architecture/Core".to_string(), "Operations".to_string()]
+    );
+
+    let imported_mems = target
+        .list_memories(&ListFilter {
+            project_id: Some(imported.project.id.clone()),
+            limit: Some(100),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(imported_mems.len(), 2);
+    let got_a = imported_mems
+        .iter()
+        .find(|m| m.id == mem_a.summary.id)
+        .unwrap();
+    assert_eq!(got_a.folder, "Architecture/Core");
+    assert_eq!(got_a.source_ref, "Architecture/Core/aurora.md");
+    assert_eq!(got_a.tags, vec!["architecture".to_string()]);
+    let detail_a = target.get_memory(&mem_a.summary.id, false).unwrap();
+    assert_eq!(detail_a.attachments.len(), 1);
+    assert_eq!(detail_a.attachments[0].filename, "diagram.bin");
+    assert_eq!(detail_a.attachments[0].sha256, att.sha256);
+    assert_eq!(
+        imported_file_bytes(&target, dir2.path(), &mem_a.summary.id, "diagram.bin"),
+        bin_bytes
+    );
+    assert!(detail_a
+        .relationships
+        .iter()
+        .any(|r| r.id == rel.id && r.relation == "documents"));
+    let got_prefs = target
+        .get_graph_preferences_for(Some(&imported.project.id), None)
+        .unwrap();
+    assert_eq!(got_prefs.layout, "radial");
+    assert_eq!(got_prefs.background, "obsidian");
+    assert!(got_prefs.show_edge_labels);
+    assert!((got_prefs.node_size - 1.35).abs() < 1e-9);
+    assert_eq!(got_prefs.hidden_types, vec!["concept".to_string()]);
+    assert_eq!(
+        got_prefs.node_colors.get("document").map(String::as_str),
+        Some("#22D3EE")
+    );
+    let graph = target
+        .get_knowledge_graph(Some(&imported.project.id), None, Some(50), true, true)
+        .unwrap();
+    assert_eq!(graph.scope, "project");
+    assert!(graph.nodes.iter().any(|n| n.id == mem_a.summary.id));
+    assert!(graph.nodes.iter().any(|n| n.id == mem_b.summary.id));
+    assert!(graph.edges.iter().any(|e| e.relation == "documents"));
+
+    // Imported project is editable and re-exportable.
+    target
+        .update_memory(
+            &mem_b.summary.id,
+            &MemoryPatch {
+                content: Some("Edited after import.".into()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    let reexport = target
+        .export_project_package(
+            &imported.project.id,
+            &dir2.path().join("reexport.zip"),
+            false,
+            None,
+        )
+        .unwrap();
+    assert_eq!(reexport.memories, 2);
+    assert_eq!(reexport.relationships, export.relationships);
+
+    // Original source project remains unchanged.
+    assert_eq!(
+        source.get_memory(&mem_b.summary.id, false).unwrap().content,
+        "Deployment checklist and rollback steps for Aurora."
+    );
+
+    // Duplicate import: cancel refuses, copy creates independent renamed project
+    // with remapped IDs and no data overwrite.
+    let cancel_err = target
+        .import_project_package(
+            &package_path,
+            &packages::ProjectImportOptions {
+                conflict_mode: "cancel".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(cancel_err.code, "conflict");
+    let copy = target
+        .import_project_package(
+            &package_path,
+            &packages::ProjectImportOptions {
+                name: Some("Aurora Research".into()),
+                conflict_mode: "copy".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(copy.remapped_ids);
+    assert_ne!(copy.project.id, imported.project.id);
+    assert!(copy.project.name.contains("imported"));
+    assert_eq!(copy.memories_imported, 2);
+    let copy_mems = target
+        .list_memories(&ListFilter {
+            project_id: Some(copy.project.id.clone()),
+            limit: Some(100),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(copy_mems.len(), 2);
+    assert!(copy_mems
+        .iter()
+        .all(|m| m.id != mem_a.summary.id && m.id != mem_b.summary.id));
+    // Original imported copy still has its edit.
+    assert_eq!(
+        target.get_memory(&mem_b.summary.id, false).unwrap().content,
+        "Edited after import."
+    );
+    // Nothing from other projects or unassigned memories leaked.
+    assert_eq!(target.list_projects().unwrap().len(), 2);
+    assert!(target
+        .list_memories(&ListFilter {
+            limit: Some(100),
+            ..Default::default()
+        })
+        .unwrap()
+        .iter()
+        .all(
+            |m| m.project_id.as_deref() == Some(imported.project.id.as_str())
+                || m.project_id.as_deref() == Some(copy.project.id.as_str())
+        ));
+}
+
+#[test]
+fn generic_zip_import_preserves_folders_attachments_links_and_rejects_malicious_archives() {
+    let dir = TempDir::new().unwrap();
+    let vault = open_vault(dir.path());
+    let zip_path = dir.path().join("my-notes.zip");
+    let markdown = b"# Architecture\n\nSee [[Deployment]] and [spec](docs/spec.txt).\n";
+    let image = b"\x89PNG\r\n\x1a\nFAKEIMAGE";
+    zip_file(
+        &zip_path,
+        &[
+            ("Vault/Architecture.md", markdown),
+            ("Vault/Deployment.md", b"# Deployment\n\nRollback steps."),
+            ("Vault/docs/spec.txt", b"Specification text"),
+            ("Vault/assets/diagram.png", image),
+            ("Vault/raw/data.custombin", b"\x00\x01\x02unknown"),
+            ("__MACOSX/Vault/._Architecture.md", b"junk"),
+        ],
+    );
+    let preview = vault
+        .inspect_project_package(&zip_path, Some("my-notes.zip"))
+        .unwrap();
+    assert!(!preview.is_secretvault_package);
+    assert!(preview.supported);
+    assert_eq!(preview.name, "my-notes");
+    assert_eq!(preview.counts.memories, 5);
+    assert!(preview
+        .unsupported_files
+        .contains(&"Vault/raw/data.custombin".to_string()));
+    assert!(preview.warnings.iter().any(|w| w.contains("metadata")));
+
+    let imported = vault
+        .import_project_package(&zip_path, &packages::ProjectImportOptions::default())
+        .unwrap();
+    assert_eq!(imported.memories_imported, 5);
+    assert_eq!(imported.attachments_imported, 2);
+    assert!(imported
+        .unsupported_files
+        .contains(&"Vault/raw/data.custombin".to_string()));
+    assert!(imported
+        .warnings
+        .iter()
+        .any(|w| w.contains("preserved as encrypted attachments")));
+    assert!(
+        imported.folders.contains(&"Vault/Architecture".to_string())
+            || imported.folders.contains(&"Vault".to_string())
+    );
+
+    let mems = vault
+        .list_memories(&ListFilter {
+            project_id: Some(imported.project.id.clone()),
+            limit: Some(100),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(mems.len(), 5);
+    let arch = mems.iter().find(|m| m.title == "Architecture").unwrap();
+    let deploy = mems.iter().find(|m| m.title == "Deployment").unwrap();
+    let png = mems.iter().find(|m| m.title == "diagram").unwrap();
+    let unknown = mems
+        .iter()
+        .find(|m| m.source_ref == "Vault/raw/data.custombin")
+        .expect("unknown attachment memory");
+    assert_eq!(arch.folder, "Vault");
+    assert_eq!(png.folder, "Vault/assets");
+    assert_eq!(
+        imported_file_bytes(&vault, dir.path(), &png.id, "diagram.png"),
+        image
+    );
+    assert_eq!(
+        imported_file_bytes(&vault, dir.path(), &unknown.id, "data.custombin"),
+        b"\x00\x01\x02unknown"
+    );
+    let detail_arch = vault.get_memory(&arch.id, false).unwrap();
+    assert!(detail_arch
+        .relationships
+        .iter()
+        .any(|r| r.relation == "links_to"
+            && (r.from_id == arch.id && r.to_id == deploy.id
+                || r.from_id == deploy.id && r.to_id == arch.id)));
+    let graph = vault
+        .get_knowledge_graph(Some(&imported.project.id), None, Some(100), true, true)
+        .unwrap();
+    assert!(graph.edges.len() >= 2);
+
+    // Path traversal, absolute path, symlink and duplicate entries are rejected.
+    let traversal = dir.path().join("traversal.zip");
+    {
+        let file = fs::File::create(&traversal).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        writer.start_file("../evil.txt", opts).unwrap();
+        writer.write_all(b"evil").unwrap();
+        writer.finish().unwrap();
+    }
+    let err = vault.inspect_project_package(&traversal, None).unwrap_err();
+    assert_eq!(err.code, "invalid_input");
+    assert!(err.message.contains("traversal") || err.message.contains("unsafe"));
+
+    let absolute = dir.path().join("absolute.zip");
+    {
+        let file = fs::File::create(&absolute).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        writer.start_file("/etc/passwd", opts).unwrap();
+        writer.write_all(b"root").unwrap();
+        writer.finish().unwrap();
+    }
+    assert!(vault.inspect_project_package(&absolute, None).is_err());
+
+    let symlink = dir.path().join("symlink.zip");
+    {
+        let file = fs::File::create(&symlink).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        writer.add_symlink("link", "/etc/passwd", opts).unwrap();
+        writer.finish().unwrap();
+    }
+    let err = vault.inspect_project_package(&symlink, None).unwrap_err();
+    assert!(err.message.to_lowercase().contains("symbolic link"));
+
+    let duplicate = dir.path().join("duplicate.zip");
+    raw_stored_zip(&duplicate, &[("same.txt", b"one"), ("same.txt", b"two")]);
+    let err = vault.inspect_project_package(&duplicate, None).unwrap_err();
+    assert!(err.message.to_lowercase().contains("duplicate"));
+
+    // Unsupported future package version is reported with an understandable error.
+    let future = dir.path().join("future.zip");
+    zip_file(
+        &future,
+        &[(
+            "manifest.json",
+            br#"{"format":"secretvault-project-package","format_version":99,"package_id":"pkg_future","project_id":"proj_future","files":[]}"#,
+        )],
+    );
+    let preview = vault.inspect_project_package(&future, None).unwrap();
+    assert!(preview.is_secretvault_package);
+    assert!(!preview.supported);
+    assert_eq!(preview.format_version, 99);
+    let err = vault
+        .import_project_package(&future, &Default::default())
+        .unwrap_err();
+    assert_eq!(err.code, "unsupported_version");
+
+    // Tampered package checksum must be rejected without creating a project.
+    let good = dir.path().join("good.zip");
+    zip_file(
+        &good,
+        &[
+            ("data/project.json", br#"{"id":"proj_1","name":"Tamper"}"#),
+            ("data/memories.json", b"[]"),
+        ],
+    );
+    // Not a package manifest because manifest.json is absent, so it imports as a
+    // generic archive. Build a real minimal package manifest with bad checksum.
+    let tampered = dir.path().join("tampered.zip");
+    let bad_manifest = r#"{
+        "format":"secretvault-project-package","format_version":1,"package_id":"pkg_tamper",
+        "project_id":"proj_tamper","app_version":"0.1.0","exported_at":1,
+        "counts":{"memories":0,"attachments":0,"relationships":0,"folders":0,"versions":0},
+        "files":[
+            {"path":"data/project.json","size":5,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+            {"path":"data/memories.json","size":2,"sha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"}
+        ]
+    }"#;
+    zip_file(
+        &tampered,
+        &[
+            ("manifest.json", bad_manifest.as_bytes()),
+            (
+                "data/project.json",
+                br#"{"id":"proj_tamper","name":"Tamper"}"#,
+            ),
+            ("data/memories.json", b"[]"),
+        ],
+    );
+    let err = vault
+        .import_project_package(&tampered, &Default::default())
+        .unwrap_err();
+    assert_eq!(err.code, "invalid_input");
+    assert!(vault
+        .list_projects()
+        .unwrap()
+        .iter()
+        .all(|p| !p.name.contains("Tamper") && p.id != "proj_tamper"));
+}
+
+#[test]
+fn token_rotation_deletion_bulk_revocation_and_audit() {
+    let dir = TempDir::new().unwrap();
+    let vault = open_vault(dir.path());
+    let first = vault
+        .create_client(
+            "Laptop",
+            vec!["memory:read".into()],
+            Some(secretvault_core::now_ms() + 60_000),
+            "user",
+        )
+        .unwrap();
+    let second = vault
+        .create_client("Phone", vec!["memory:write".into()], None, "user")
+        .unwrap();
+    assert!(vault.authenticate_token(&first.token).is_ok());
+    assert!(vault
+        .list_clients()
+        .unwrap()
+        .iter()
+        .any(|c| c.id == first.client.id && c.last_used_at.is_some()));
+
+    let rotated = vault.rotate_client(&first.client.id, None, "user").unwrap();
+    assert_eq!(rotated.client.id, first.client.id);
+    assert_eq!(rotated.client.name, "Laptop");
+    assert_eq!(rotated.client.scopes, vec!["memory:read".to_string()]);
+    assert_ne!(rotated.token, first.token);
+    assert_ne!(rotated.client.token_prefix, first.client.token_prefix);
+    assert_eq!(rotated.client.expires_at, first.client.expires_at);
+    assert!(rotated.client.last_used_at.is_none());
+    assert!(vault.authenticate_token(&first.token).is_err());
+    assert!(vault.authenticate_token(&rotated.token).is_ok());
+
+    // Rotating a revoked token replaces the hash and reactivates it.
+    vault.revoke_client(&second.client.id, "user").unwrap();
+    assert!(vault.authenticate_token(&second.token).is_err());
+    let rotated_second = vault
+        .rotate_client(&second.client.id, None, "user")
+        .unwrap();
+    assert_ne!(rotated_second.token, second.token);
+    assert!(vault.authenticate_token(&rotated_second.token).is_ok());
+
+    // Bulk revocation invalidates every active token immediately.
+    let third = vault
+        .create_client("Tablet", vec!["memory:read".into()], None, "user")
+        .unwrap();
+    assert!(vault.authenticate_token(&third.token).is_ok());
+    let revoked = vault.revoke_all_clients("user").unwrap();
+    assert!(revoked >= 3);
+    assert!(vault.authenticate_token(&rotated.token).is_err());
+    assert!(vault.authenticate_token(&rotated_second.token).is_err());
+    assert!(vault.authenticate_token(&third.token).is_err());
+    assert!(vault.list_clients().unwrap().iter().all(|c| !c.active));
+
+    // Permanent deletion removes the row and cannot be undone; token stays invalid.
+    vault.delete_client(&first.client.id, "user").unwrap();
+    assert!(!vault
+        .list_clients()
+        .unwrap()
+        .iter()
+        .any(|c| c.id == first.client.id));
+    assert!(vault.authenticate_token(&rotated.token).is_err());
+    assert!(vault.delete_client(&first.client.id, "user").is_err());
+    let audits = vault.list_audit(100).unwrap();
+    for action in ["client.rotate", "client.revoke_all", "client.delete"] {
+        assert!(
+            audits.iter().any(|a| a.action == action),
+            "missing audit action {action}"
+        );
+    }
+    // No token plaintext is written into audit entries.
+    let audits_json = serde_json::to_string(&audits).unwrap();
+    for token in [&first.token, &second.token, &rotated.token, &third.token] {
+        assert!(!audits_json.contains(token));
+    }
+}
+
+#[test]
+fn graph_preferences_are_per_project_validated_and_relationships_respect_boundaries() {
+    let dir = TempDir::new().unwrap();
+    let vault = open_vault(dir.path());
+    let a = vault
+        .create_project("Alpha", "", "#8B5CF6", "user")
+        .unwrap();
+    let b = vault.create_project("Beta", "", "#22D3EE", "user").unwrap();
+    let m1 = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Alpha one".into(),
+                content: "alpha content".into(),
+                project_id: Some(a.id.clone()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    let m2 = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Alpha two".into(),
+                content: "alpha second".into(),
+                project_id: Some(a.id.clone()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    let m3 = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Beta one".into(),
+                content: "beta content".into(),
+                project_id: Some(b.id.clone()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    let rel = vault
+        .add_relationship(
+            &m1.summary.id,
+            &m2.summary.id,
+            "relates",
+            "same project",
+            true,
+            "user",
+        )
+        .unwrap();
+    let scoped_a = vault
+        .get_knowledge_graph(Some(&a.id), None, Some(50), true, true)
+        .unwrap();
+    assert!(scoped_a
+        .edges
+        .iter()
+        .any(|e| e.id == rel.id && e.relation == "relates"));
+    assert!(vault
+        .add_relationship(
+            &m1.summary.id,
+            &m3.summary.id,
+            "relates",
+            "cross project",
+            true,
+            "user"
+        )
+        .is_err());
+
+    // Preferences are independent per project and validated.
+    let prefs_a = GraphPreferences {
+        layout: "cluster".into(),
+        show_labels: false,
+        ..Default::default()
+    };
+    let saved_a = vault
+        .save_graph_preferences_for(Some(&a.id), None, &prefs_a, "user")
+        .unwrap();
+    assert_eq!(saved_a.layout, "cluster");
+    let prefs_b = vault.get_graph_preferences_for(Some(&b.id), None).unwrap();
+    assert_eq!(prefs_b.layout, "force");
+    let bad = GraphPreferences {
+        layout: "spiral".into(),
+        ..Default::default()
+    };
+    assert!(vault
+        .save_graph_preferences_for(Some(&a.id), None, &bad, "user")
+        .is_err());
+    let bad_color = GraphPreferences {
+        accent: "not-a-color".into(),
+        ..Default::default()
+    };
+    assert!(vault
+        .save_graph_preferences_for(Some(&a.id), None, &bad_color, "user")
+        .is_err());
+    let bad_hidden = GraphPreferences {
+        hidden_types: vec!["unknown".into()],
+        ..Default::default()
+    };
+    assert!(vault
+        .save_graph_preferences_for(Some(&a.id), None, &bad_hidden, "user")
+        .is_err());
+    // Global preferences are separate from project preferences.
+    assert_eq!(
+        vault.get_graph_preferences_for(None, None).unwrap().layout,
+        "force"
+    );
+
+    // Moving a memory across projects removes relationships that would cross the boundary.
+    vault
+        .update_memory(
+            &m2.summary.id,
+            &MemoryPatch {
+                project_id: Some(b.id.clone()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    let detail_m1 = vault.get_memory(&m1.summary.id, false).unwrap();
+    assert!(!detail_m1.relationships.iter().any(|r| r.id == rel.id));
+    let graph_a = vault
+        .get_knowledge_graph(Some(&a.id), None, Some(50), true, true)
+        .unwrap();
+    let graph_b = vault
+        .get_knowledge_graph(Some(&b.id), None, Some(50), true, true)
+        .unwrap();
+    assert!(graph_a
+        .nodes
+        .iter()
+        .all(|n| n.id != m2.summary.id && n.id != m3.summary.id));
+    assert!(graph_b.nodes.iter().any(|n| n.id == m2.summary.id));
+    assert!(graph_b.nodes.iter().any(|n| n.id == m3.summary.id));
+    assert!(graph_b.nodes.iter().all(|n| n.id != m1.summary.id));
+    let b_ids: std::collections::HashSet<&str> =
+        graph_b.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert!(graph_b
+        .edges
+        .iter()
+        .all(|e| b_ids.contains(e.from.as_str()) && b_ids.contains(e.to.as_str())));
+
+    // Deleting a project removes its graph prefs and relationships while memories
+    // become unassigned instead of being silently destroyed.
+    let edge = vault
+        .add_relationship(
+            &m2.summary.id,
+            &m3.summary.id,
+            "relates",
+            "beta",
+            true,
+            "user",
+        )
+        .unwrap();
+    vault.delete_project(&a.id, "user").unwrap();
+    assert_eq!(
+        vault
+            .get_graph_preferences_for(Some(&a.id), None)
+            .unwrap_err()
+            .code,
+        "not_found"
+    );
+    let m1_after = vault.get_memory(&m1.summary.id, true).unwrap();
+    assert!(m1_after.summary.project_id.is_none());
+    // Beta relationship still exists because it belonged to Beta.
+    let m3_after = vault.get_memory(&m3.summary.id, false).unwrap();
+    assert!(m3_after.relationships.iter().any(|r| r.id == edge.id));
+}
+
+#[test]
+fn package_portability_edge_cases_cancel_recovery_and_dense_graph_truncation() {
+    use secretvault_core::crypto::sha256_hex;
+
+    let dir1 = TempDir::new().unwrap();
+    let dir2 = TempDir::new().unwrap();
+    let dir3 = TempDir::new().unwrap();
+    let source = open_vault(dir1.path());
+    let target = open_vault(dir2.path());
+
+    // Empty projects still export and import as complete independent projects.
+    let empty = source
+        .create_project("Empty Project", "no memories yet", "#22D3EE", "user")
+        .unwrap();
+    let empty_zip = dir1.path().join("empty.zip");
+    let empty_export = source
+        .export_project_package(&empty.id, &empty_zip, false, None)
+        .unwrap();
+    assert_eq!(empty_export.memories, 0);
+    assert_eq!(empty_export.attachments, 0);
+    let empty_preview = target
+        .inspect_project_package(&empty_zip, Some("empty.zip"))
+        .unwrap();
+    assert!(empty_preview.supported);
+    assert_eq!(empty_preview.counts.memories, 0);
+    let empty_import = target
+        .import_project_package(&empty_zip, &Default::default())
+        .unwrap();
+    assert_eq!(empty_import.memories_imported, 0);
+    assert_eq!(empty_import.project.name, "Empty Project");
+    assert_eq!(
+        target
+            .get_knowledge_graph(Some(&empty_import.project.id), None, Some(20), false, false)
+            .unwrap()
+            .nodes
+            .len(),
+        1
+    );
+    // Empty target project is editable and can be re-exported.
+    let added = target
+        .capture_memory(
+            &CaptureInput {
+                title: "Added after import".into(),
+                content: "The imported empty project must be usable.".into(),
+                project_id: Some(empty_import.project.id.clone()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    assert_eq!(
+        target
+            .get_memory(&added.summary.id, false)
+            .unwrap()
+            .summary
+            .project_id
+            .as_deref(),
+        Some(empty_import.project.id.as_str())
+    );
+    let reexport = dir2.path().join("empty-reexport.zip");
+    let reexported = target
+        .export_project_package(&empty_import.project.id, &reexport, false, None)
+        .unwrap();
+    assert_eq!(reexported.memories, 1);
+
+    // Minimal v1 package with missing optional files/fields still imports with
+    // defaults rather than requiring newer-only data.
+    let project_json = br#"{"id":"proj_minimal","name":"Minimal Legacy"}"#.to_vec();
+    let memories_json =
+        br#"[{"id":"mem_minimal","title":"Minimal note","content":"Legacy body text"}]"#.to_vec();
+    let minimal_manifest = format!(
+        r#"{{
+            "format":"secretvault-project-package","format_version":1,"package_id":"pkg_minimal",
+            "project_id":"proj_minimal","app_version":"0.1.0","exported_at":1,
+            "counts":{{"memories":1,"attachments":0,"relationships":0,"folders":0,"versions":0}},
+            "files":[
+                {{"path":"data/project.json","size":{},"sha256":"{}"}},
+                {{"path":"data/memories.json","size":{},"sha256":"{}"}}
+            ]
+        }}"#,
+        project_json.len(),
+        sha256_hex(&project_json),
+        memories_json.len(),
+        sha256_hex(&memories_json),
+    );
+    let minimal_zip = dir1.path().join("minimal.zip");
+    zip_file(
+        &minimal_zip,
+        &[
+            ("manifest.json", minimal_manifest.as_bytes()),
+            ("data/project.json", project_json.as_slice()),
+            ("data/memories.json", memories_json.as_slice()),
+        ],
+    );
+    let minimal_preview = target
+        .inspect_project_package(&minimal_zip, Some("minimal.zip"))
+        .unwrap();
+    assert!(minimal_preview.supported);
+    assert_eq!(minimal_preview.format_version, 1);
+    assert_eq!(minimal_preview.counts.memories, 1);
+    let minimal_import = target
+        .import_project_package(&minimal_zip, &Default::default())
+        .unwrap();
+    assert_eq!(minimal_import.project.name, "Minimal Legacy");
+    assert_eq!(minimal_import.memories_imported, 1);
+    let imported_minimal = target
+        .get_memory(&minimal_import.project.id, false)
+        .unwrap_err();
+    assert_eq!(imported_minimal.code, "not_found");
+    let mem = target
+        .list_memories(&ListFilter {
+            project_id: Some(minimal_import.project.id.clone()),
+            limit: Some(10),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(mem.len(), 1);
+    assert_eq!(mem[0].title, "Minimal note");
+    assert_eq!(
+        target.get_memory(&mem[0].id, false).unwrap().content,
+        "Legacy body text"
+    );
+    let imported_prefs = target
+        .get_graph_preferences_for(Some(&minimal_import.project.id), None)
+        .unwrap();
+    assert_eq!(imported_prefs.layout, "force");
+    assert!(imported_prefs.show_labels);
+
+    // Cancellation before import is atomic: no project is created and retrying
+    // the same staged package works afterwards.
+    let third = open_vault(dir3.path());
+    let cancel = dir3.path().join("cancel-import.marker");
+    fs::write(&cancel, b"1").unwrap();
+    let cancelled_opts = packages::ProjectImportOptions {
+        cancel_file: Some(cancel.clone()),
+        ..Default::default()
+    };
+    let cancelled = third
+        .import_project_package(&minimal_zip, &cancelled_opts)
+        .unwrap_err();
+    assert_eq!(cancelled.code, "cancelled");
+    assert!(third.list_projects().unwrap().is_empty());
+    fs::remove_file(&cancel).unwrap();
+    let retried = third
+        .import_project_package(&minimal_zip, &Default::default())
+        .unwrap();
+    assert_eq!(retried.memories_imported, 1);
+
+    // Interrupted imports can leave encrypted attachment blobs without rows;
+    // reopening the vault removes only unreferenced `.sv` files.
+    let detail = third
+        .capture_memory(
+            &CaptureInput {
+                title: "Keep attachment".into(),
+                content: "Attachment integrity after recovery.".into(),
+                project_id: Some(retried.project.id.clone()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    let file_path = dir3.path().join("keep.txt");
+    fs::write(&file_path, b"kept attachment bytes").unwrap();
+    let attachment = third
+        .add_attachment(
+            &detail.summary.id,
+            &file_path,
+            "keep.txt",
+            "text/plain",
+            "user",
+        )
+        .unwrap();
+    drop(third);
+    let orphan = dir3.path().join("attachments").join("orphan.sv");
+    fs::write(&orphan, b"unreferenced encrypted leftovers").unwrap();
+    assert!(orphan.exists());
+    let reopened = open_vault(dir3.path());
+    assert!(!orphan.exists());
+    let extracted = dir3.path().join("after-reopen.txt");
+    reopened
+        .export_attachment(&attachment.id, &extracted)
+        .unwrap();
+    assert_eq!(fs::read(&extracted).unwrap(), b"kept attachment bytes");
+
+    // Dense project graph (hundreds of memories) is capped with honest totals;
+    // a larger cap returns the complete graph without truncation.
+    let dense = reopened
+        .create_project("Dense Graph", "many memories", "#FB7185", "user")
+        .unwrap();
+    let mut dense_ids = Vec::new();
+    for i in 0..140 {
+        let m = reopened
+            .capture_memory(
+                &CaptureInput {
+                    title: format!("Dense note {i}"),
+                    content: format!("Dense project note {i} about graph scaling and retrieval."),
+                    project_id: Some(dense.id.clone()),
+                    ..Default::default()
+                },
+                "user",
+            )
+            .unwrap();
+        dense_ids.push(m.summary.id);
+    }
+    for pair in dense_ids.windows(2).take(70) {
+        let _ = reopened.add_relationship(
+            &pair[0],
+            &pair[1],
+            "relates_to",
+            "dense chain",
+            true,
+            "user",
+        );
+    }
+    let capped = reopened
+        .get_knowledge_graph(Some(&dense.id), None, Some(25), false, false)
+        .unwrap();
+    assert!(capped.truncated);
+    assert!(capped.nodes.len() < 140);
+    assert!(capped.total_nodes >= 140);
+    let complete = reopened
+        .get_knowledge_graph(Some(&dense.id), None, Some(500), false, false)
+        .unwrap();
+    assert!(!complete.truncated);
+    assert!(complete.nodes.len() >= 141);
+    assert_eq!(complete.total_nodes, complete.nodes.len());
 }
