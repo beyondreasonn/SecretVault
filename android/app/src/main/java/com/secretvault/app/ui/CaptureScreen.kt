@@ -89,7 +89,7 @@ fun CaptureScreen(repo: VaultRepository, initialContent: String = "", onSaved: (
             SectionTitle("Sensitivity")
             ChoiceRow(options = listOf("normal", "sensitive", "restricted"), selected = sensitivity, onSelect = { sensitivity = it }, color = Rose)
             Spacer(Modifier.height(6.dp))
-            ToggleRow("Lock from AI", "Locked memories never appear in MCP responses or cloud sync", locked) { locked = it }
+            ToggleRow("Lock from AI", "Locked memories never appear in MCP responses or backups", locked) { locked = it }
             ToggleRow("Pin", "Pinned memories rank higher on the dashboard", pinned) { pinned = it }
             Spacer(Modifier.height(10.dp))
             PrimaryButton("Capture memory", loading = loading, onClick = {

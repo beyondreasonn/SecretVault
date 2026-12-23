@@ -44,23 +44,26 @@ fun DashboardScreen(
     onGoReview: () -> Unit,
     onGoMcp: () -> Unit,
     onGoGraph: () -> Unit,
+    onOpenProject: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val runner = remember { ActionRunner(scope) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var data by remember { mutableStateOf<JSONObject?>(null) }
+    var mcp by remember { mutableStateOf<JSONObject?>(null) }
 
     fun refresh() {
         runner.run({ loading = it }, { error = it }) {
             data = repo.call("dashboard")
+            mcp = repo.serviceStatus()
         }
     }
     LaunchedEffect(Unit) { refresh() }
 
     SvScaffold(
-        title = "Dashboard",
-        subtitle = "Encrypted local vault",
+        title = "Home",
+        subtitle = "Your local second brain · encrypted on this phone",
         actions = {
             IconButton(onClick = {
                 refinishLock(repo, onLock)
@@ -104,8 +107,49 @@ fun DashboardScreen(
                         SecondaryButton("Review queue", Modifier.weight(1f), onClick = onGoReview)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        SecondaryButton("MCP server", Modifier.weight(1f), onClick = onGoMcp)
+                        SecondaryButton("MCP connections", Modifier.weight(1f), onClick = onGoMcp)
                         SecondaryButton("Knowledge graph", Modifier.weight(1f), onClick = onGoGraph)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    val m = mcp
+                    val running = m?.optBoolean("running", false) == true
+                    GlassCard(onClick = onGoMcp, accent = if (running) Mint else Amber) {
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (running) "Local MCP service running" else "Local MCP service stopped",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    if (running) "${m?.str("endpoint").orEmpty()} · ${m?.str("mode", "loopback")}"
+                                    else "Tap to start the phone-hosted server or create a client token.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Pill(if (running) "LIVE" else "OFF", if (running) Mint else Amber)
+                        }
+                    }
+                    val projects = d.arr("active_projects").objects()
+                    if (projects.isNotEmpty()) {
+                        SectionTitle("Important projects")
+                        projects.take(3).forEach { p ->
+                            GlassCard(onClick = { onOpenProject(p.str("id")) }, accent = Cyan) {
+                                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(p.str("name", "Project"), style = MaterialTheme.typography.titleMedium)
+                                        Text(
+                                            p.str("description").ifBlank { "Active project" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                        )
+                                    }
+                                    Pill(p.str("status", "active"), Cyan)
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
                     }
                     SectionTitle("Recent memories")
                 }

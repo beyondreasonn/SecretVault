@@ -299,6 +299,20 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
         }
         "account.wipe" => Ok(serde_json::to_value(vault.delete_all_data()?)?),
 
+        // ---------- starter vault ----------
+        "starter.inspect" => {
+            let path = arg_str(args, "path")?;
+            let preview = crate::starter::inspect_starter_file(Path::new(&path))?;
+            Ok(serde_json::to_value(preview)?)
+        }
+        "starter.import" => {
+            let path = arg_str(args, "path")?;
+            let expected = opt_str(args, "expected_vault_id");
+            let summary =
+                vault.import_starter_file(Path::new(&path), expected.as_deref(), actor)?;
+            Ok(serde_json::to_value(summary)?)
+        }
+
         // ---------- MCP clients ----------
         "clients.list" => Ok(serde_json::to_value(vault.list_clients()?)?),
         "clients.create" => {
@@ -331,7 +345,11 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
         "mcp.status" => Ok(serde_json::to_value(vault.http_server_status()?)?),
         "mcp.start" => {
             let port = opt_i64(args, "port").unwrap_or(0).clamp(0, 65535) as u16;
-            Ok(serde_json::to_value(vault.start_http_server(port)?)?)
+            let allow_lan = opt_bool(args, "lan").unwrap_or(false)
+                || opt_str(args, "mode").as_deref() == Some("lan");
+            Ok(serde_json::to_value(
+                vault.start_http_server_with_mode(port, allow_lan)?,
+            )?)
         }
         "mcp.stop" => Ok(serde_json::to_value(vault.stop_http_server()?)?),
         "mcp.call" => {
@@ -340,28 +358,6 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
             let request = args.get("request").cloned().unwrap_or_else(|| json!({}));
             let resp = vault.handle_mcp_request(&auth, &request);
             Ok(json!({"response": resp}))
-        }
-
-        // ---------- sync ----------
-        "sync.state" => Ok(serde_json::to_value(vault.sync_state()?)?),
-        "sync.export" => {
-            let since = opt_i64(args, "since_seq");
-            Ok(serde_json::to_value(vault.export_sync_payload(since)?)?)
-        }
-        "sync.apply" => {
-            let remote = match args.get("response") {
-                Some(Value::String(s)) => s.clone(),
-                Some(v) => v.to_string(),
-                None => return Err(SvError::invalid("response is required")),
-            };
-            Ok(serde_json::to_value(vault.apply_sync_response(&remote)?)?)
-        }
-        "sync.ack" => {
-            let outbox_seq = opt_i64(args, "outbox_seq").unwrap_or(0);
-            let server_seq = opt_i64(args, "server_seq");
-            Ok(serde_json::to_value(
-                vault.ack_sync(outbox_seq, server_seq)?,
-            )?)
         }
 
         _ => Err(SvError::new(

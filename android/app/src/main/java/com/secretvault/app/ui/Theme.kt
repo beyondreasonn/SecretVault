@@ -11,7 +11,9 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import android.provider.Settings
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -97,10 +99,46 @@ data class AppSettings(
     val soundsEnabled: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val largeText: Boolean = false,
+    val reduceMotion: Boolean = false,
 )
 
 val LocalAppSettings = staticCompositionLocalOf { AppSettings() }
 val LocalSound = staticCompositionLocalOf<SoundCues?> { null }
+
+/** Spacing scale used by the SecretVault design system (4dp base grid). */
+object SvSpacing {
+    val xxs = 2.dp
+    val xs = 4.dp
+    val sm = 8.dp
+    val md = 12.dp
+    val lg = 16.dp
+    val xl = 24.dp
+    val xxl = 32.dp
+}
+
+/** Corner radii: compact, technical, never pill-shaped for large cards. */
+object SvRadius {
+    val chip = 8.dp
+    val control = 10.dp
+    val card = 14.dp
+    val pane = 16.dp
+}
+
+/** Semantic palette roles, documented in docs/DESIGN_SYSTEM.md. */
+object SvDesign {
+    val accent = Violet
+    val accentStrong = VioletBright
+    val accentMuted = VioletDeep
+    val surface = InkSurface
+    val card = InkCard
+    val cardHigh = InkCardHigh
+    val outline = InkOutline
+    val success = Mint
+    val warning = Amber
+    val danger = Rose
+    val info = Cyan
+    val bodyMuted = Color(0xFFA6A2B2)
+}
 
 /**
  * App-scoped sound cue player. A single SoundPool is reused for the whole
@@ -220,12 +258,24 @@ private val SvShapes = Shapes(
 
 @Composable
 fun SecretVaultTheme(settings: AppSettings, sound: SoundCues?, content: @Composable () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val systemReducedMotion = remember {
+        try {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        } catch (_: Exception) {
+            false
+        }
+    }
     val dark = when (settings.themeMode) {
         ThemeMode.DARK -> true
         ThemeMode.LIGHT -> false
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
     }
-    CompositionLocalProvider(LocalAppSettings provides settings, LocalSound provides sound) {
+    CompositionLocalProvider(
+        LocalAppSettings provides settings,
+        LocalSound provides sound,
+        LocalReducedMotion provides (settings.reduceMotion || systemReducedMotion),
+    ) {
         MaterialTheme(
             colorScheme = if (dark) DarkColors else LightColors,
             typography = SvTypography,

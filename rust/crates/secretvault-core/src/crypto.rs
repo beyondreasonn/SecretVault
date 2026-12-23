@@ -10,8 +10,8 @@
 //! - Searchable tokens are stored only as HMAC-SHA256(key=index_key, token)
 //!   blind indexes; plaintext tokens never touch the database.
 //! - This is server/device-side application encryption, **not** end-to-end
-//!   encryption for cloud-synced data. Cloud sync is opt-in and clearly
-//!   disclosed; locked-local memories are never included in sync payloads.
+//!   encryption for portable backup exports. Backups are always manual; the
+//!   app performs no automatic cloud sync.
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::engine::general_purpose::STANDARD as B64;

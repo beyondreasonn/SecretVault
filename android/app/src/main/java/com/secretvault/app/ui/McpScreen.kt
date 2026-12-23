@@ -1,8 +1,11 @@
 package com.secretvault.app.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,220 +14,237 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.secretvault.app.data.VaultRepository
-import com.secretvault.app.data.obj
-import com.secretvault.app.data.objects
 import com.secretvault.app.data.str
-import org.json.JSONArray
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-private val ALL_SCOPES = listOf("memory:read", "memory:write", "memory:delete", "memory:read:sensitive", "sync")
-
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * Screen 11 of 17: MCP connections. Controls the phone-hosted Rust MCP server
+ * through the Android foreground service (separate JNI handle from the UI).
+ */
 @Composable
-fun McpScreen(repo: VaultRepository) {
+fun McpScreen(
+    repo: VaultRepository,
+    onOpenClients: () -> Unit,
+    onOpenPermissions: () -> Unit,
+) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val runner = remember { ActionRunner(scope) }
     val clipboard = LocalClipboardManager.current
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
     var status by remember { mutableStateOf<JSONObject?>(null) }
-    var clients by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var port by remember { mutableStateOf("8765") }
-    var showCreate by remember { mutableStateOf(false) }
-    var newName by remember { mutableStateOf("") }
-    var selectedScopes by remember { mutableStateOf(setOf("memory:read")) }
-    var createdToken by remember { mutableStateOf<String?>(null) }
-    var createdName by remember { mutableStateOf("") }
+    var allowLan by remember { mutableStateOf(false) }
+    var bootRecovery by remember { mutableStateOf(repo.bootRecoveryEnabled()) }
     var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var info by remember { mutableStateOf<String?>(null) }
 
-    fun loadStatus() {
-        runner.run({ loading = it }, { error = it }) {
-            status = repo.call("mcp.status")
+    suspend fun refresh() {
+        try {
+            val s = repo.serviceStatus()
+            status = s
+            if (!s.optBoolean("running", false)) {
+                allowLan = s.optBoolean("lan_enabled", false) || allowLan
+                bootRecovery = s.optBoolean("boot_recovery", bootRecovery)
+            }
+            error = null
+        } catch (e: Exception) {
+            error = e.message
         }
     }
-    fun loadClients() {
-        runner.run({ }, { error = it }) {
-            clients = repo.callArray("clients.list").objects()
+
+    LaunchedEffect(Unit) { refresh() }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch { refresh() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        info = if (granted) "Notification permission granted. The foreground service shows a stop action." else
+            "Notification permission denied. Android may hide the running-service notification; the service still needs a visible notification to stay reliable."
+        repo.startMcpService(port.toIntOrNull()?.coerceIn(1024, 65535) ?: 8765, allowLan)
+        scope.launch {
+            busy = true
+            repeat(8) {
+                delay(350)
+                refresh()
+                if (status?.optBoolean("running") == true) return@repeat
+            }
+            busy = false
         }
     }
-    LaunchedEffect(Unit) { loadStatus(); loadClients() }
 
-    SvScaffold(title = "MCP server", subtitle = "Exclusive AI integration · local + remote") { padding ->
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    fun startWithPermissionCheck() {
+        error = null
+        info = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            repo.startMcpService(port.toIntOrNull()?.coerceIn(1024, 65535) ?: 8765, allowLan)
+            scope.launch {
+                busy = true
+                repeat(8) {
+                    delay(350)
+                    refresh()
+                }
+                busy = false
+            }
+        }
+    }
+
+    SvScaffold(
+        title = "MCP connections",
+        subtitle = "Phone-hosted · never exposed to the public internet",
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             item {
                 ErrorBanner(error) { error = null }
                 val s = status
-                GlassCard(accent = if (s?.optBoolean("running") == true) Mint else Violet) {
-                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                val running = s?.optBoolean("running", false) == true
+                GlassCard(accent = if (running) Mint else Violet) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(if (s?.optBoolean("running") == true) "Loopback server running" else "Local server stopped", style = MaterialTheme.typography.titleLarge)
                             Text(
-                                s?.str("endpoint")?.ifBlank { "http://127.0.0.1:<port>/mcp" } ?: "http://127.0.0.1:<port>/mcp",
+                                if (running) "Background MCP service running" else "Background MCP service stopped",
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                            Text(
+                                s?.str("endpoint")?.ifBlank { "Not listening" } ?: "Checking service state…",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Pill(if (s?.optBoolean("running") == true) "LIVE" else "OFF", if (s?.optBoolean("running") == true) Mint else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Pill(if (running) "LIVE" else "OFF", if (running) Mint else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Spacer(Modifier.height(8.dp))
-                    Text(s?.str("note") ?: "Starting…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        if (s?.optBoolean("running") == true) {
-                            SecondaryButton("Stop server", Modifier.weight(1f)) {
-                                runner.run({ busy = it }, { error = it }) {
-                                    status = repo.call("mcp.stop")
-                                    loadStatus()
-                                }
-                            }
-                        } else {
-                            PrimaryButton("Start on 127.0.0.1:${port.ifBlank { "8765" }}", Modifier.weight(1f), loading = busy) {
-                                runner.run({ busy = it }, { error = it }) {
-                                    status = repo.call("mcp.start", JSONObject().put("port", port.toIntOrNull() ?: 8765))
-                                }
-                            }
-                        }
-                        SecondaryButton("Refresh", Modifier.weight(1f)) { loadStatus(); loadClients() }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Pill(s?.str("mode")?.ifBlank { "loopback" } ?: "loopback", VioletBright)
+                        Pill("${s?.optInt("active_clients") ?: 0} connected", Cyan)
+                        if (running) Pill("foreground service", Mint)
                     }
-                }
-                Spacer(Modifier.height(4.dp))
-                SvTextField(port, { port = it.filter { ch -> ch.isDigit() } }, "Local loopback port")
-                Spacer(Modifier.height(6.dp))
-                GlassCard {
-                    Text("How to connect an AI client", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
-                        "1. Create a client token below (scopes limit what the AI can do).\n" +
-                            "2. Local MCP clients use the loopback Streamable HTTP endpoint shown above with “Authorization: Bearer <token>”.\n" +
-                            "3. Remote clients connect through the opt-in Cloudflare gateway (OAuth 2.1 + PKCE), never by exposing this local port.\n" +
-                            "4. Locked memories are never sent to any AI client. Sensitive memories require the memory:read:sensitive scope.",
+                        s?.str("note")?.ifBlank { null } ?: if (running)
+                            "The Rust server runs in an Android foreground service. Locking or leaving the UI does not stop it."
+                        else "Start the service to let MCP clients on this phone connect with a scoped bearer token.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    PrimaryButton("New client token", Modifier.weight(1f)) { showCreate = true; createdToken = null }
-                }
-                if (createdToken != null) {
-                    GlassCard(accent = Amber) {
-                        Text("Token for ${createdName.ifBlank { "client" }}", style = MaterialTheme.typography.titleMedium, color = Amber)
-                        Spacer(Modifier.height(4.dp))
-                        Text("Shown once. Only a SHA-256 hash is stored in the vault.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(6.dp))
-                        Text(createdToken!!, style = MaterialTheme.typography.bodyMedium)
-                        Spacer(Modifier.height(6.dp))
-                        SecondaryButton("Copy token", modifier = Modifier.fillMaxWidth()) {
-                            clipboard.setText(AnnotatedString(createdToken!!))
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        SecondaryButton("Dismiss token", modifier = Modifier.fillMaxWidth()) { createdToken = null }
-                    }
-                }
-                SectionTitle("MCP clients (${clients.size})")
-            }
-            if (clients.isEmpty() && !loading) {
-                item { EmptyState("No AI clients", "Create a scoped bearer token to let an MCP-compatible AI read or write memories.") }
-            }
-            items(clients, key = { it.str("id") }) { c ->
-                val active = c.optBoolean("active")
-                GlassCard(accent = if (active) Mint else MaterialTheme.colorScheme.outline) {
-                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(c.str("name"), style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "Prefix ${c.str("token_prefix")} · created ${relativeTime(c.optLong("created_at"))}" +
-                                    (c.optLong("last_used_at").takeIf { it > 0 }?.let { " · used ${relativeTime(it)}" } ?: ""),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Pill(if (active) "active" else "revoked", if (active) Mint else Rose)
-                    }
+                GlassCard {
+                    Text("Server settings", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        c.optJSONArray("scopes")?.let { arr ->
-                            for (i in 0 until arr.length()) Pill(arr.optString(i), VioletBright)
-                        }
-                    }
-                    if (active) {
-                        Spacer(Modifier.height(4.dp))
-                        TextButton(onClick = {
-                            runner.run({ }, { error = it }) {
-                                repo.call("clients.revoke", JSONObject().put("id", c.str("id")))
-                                loadClients()
-                            }
-                        }) { Text("Revoke token", color = Rose) }
-                    }
-                }
-            }
-            item { Spacer(Modifier.height(24.dp)) }
-        }
-    }
-
-    if (showCreate) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { showCreate = false },
-            title = { Text("New MCP client", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Column {
-                    SvTextField(newName, { newName = it }, "Client name (e.g. Claude Desktop)")
+                    SvTextField(port, { port = it.filter { ch -> ch.isDigit() }.take(5) }, "Port (1024–65535)")
+                    Spacer(Modifier.height(4.dp))
+                    ToggleRow(
+                        "Allow same-Wi-Fi LAN access",
+                        "Binds 0.0.0.0 for devices on your private Wi-Fi only. Rejects non-private peers and non-matching Host/Origin; still requires a bearer token. Off = loopback 127.0.0.1 only.",
+                        allowLan,
+                    ) { allowLan = it; if (status?.optBoolean("running") == true) info = "Restart the running service to apply a network change." }
+                    ToggleRow(
+                        "Resume after restart",
+                        "Optional boot recovery. Starts the foreground service after a reboot only when the service was enabled and the Keystore-wrapped key is available. Android/OEM battery policies can still stop it.",
+                        bootRecovery,
+                    ) { bootRecovery = it; repo.setBootRecovery(it) }
                     Spacer(Modifier.height(8.dp))
-                    Text("Scopes", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ALL_SCOPES.forEach { sc ->
-                            val enabled = sc in selectedScopes
-                            SvFilterChip(
-                                text = sc,
-                                selected = enabled,
-                                color = Violet,
-                                onClick = {
-                                    selectedScopes = if (enabled) selectedScopes - sc else selectedScopes + sc
-                                },
-                            )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (running) {
+                            SecondaryButton("Stop service", Modifier.weight(1f), enabled = !busy) {
+                                repo.stopMcpService()
+                                scope.launch {
+                                    busy = true
+                                    delay(300)
+                                    refresh()
+                                    busy = false
+                                }
+                            }
+                        } else {
+                            PrimaryButton("Start service", Modifier.weight(1f), enabled = !busy, loading = busy) {
+                                startWithPermissionCheck()
+                            }
+                        }
+                        SecondaryButton("Refresh", Modifier.weight(1f)) {
+                            scope.launch { refresh() }
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Text("memory:read is usually required. memory:delete lets the AI soft-delete unlocked memories with explicit confirm=true.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = selectedScopes.isNotEmpty(),
-                    onClick = {
-                        val scopes = selectedScopes.toList()
-                        runner.run({ busy = it }, { error = it }) {
-                            val res = repo.call("clients.create", JSONObject().put("name", newName.ifBlank { "MCP client" }).put("scopes", JSONArray(scopes)))
-                            createdToken = res.str("token")
-                            createdName = res.obj("client").str("name")
-                            showCreate = false
-                            newName = ""
-                            selectedScopes = setOf("memory:read")
-                            loadClients()
-                            loadStatus()
-                        }
-                    },
-                ) { Text(if (busy) "Creating…" else "Create token") }
-            },
-            dismissButton = { TextButton(onClick = { showCreate = false }) { Text("Cancel") } },
-            containerColor = MaterialTheme.colorScheme.surface,
-        )
+                if (info != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(info!!, style = MaterialTheme.typography.bodyMedium, color = Mint)
+                }
+                Spacer(Modifier.height(8.dp))
+                GlassCard(accent = Amber) {
+                    Text("Honest background limits", style = MaterialTheme.typography.titleMedium, color = Amber)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Android can still stop the service under low-memory conditions, force-stop, or aggressive OEM battery management. SecretVault uses a foreground notification and optional boot recovery, but cannot guarantee uninterrupted 24/7 uptime. Open the app and check this screen if a client disconnects.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                GlassCard(accent = Cyan) {
+                    Text("Connect an AI client", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "1. Create a scoped client token on the Connected clients screen.\n" +
+                            "2. Point your local MCP client at the Streamable HTTP endpoint shown above with “Authorization: Bearer <token>”.\n" +
+                            "3. Locked memories are never exposed. Sensitive memories need the memory:read:sensitive scope.\n" +
+                            "4. There is no cloud gateway and no remote MCP hosting.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        PrimaryButton("Connected clients", Modifier.weight(1f), onClick = onOpenClients)
+                        SecondaryButton("Permissions", Modifier.weight(1f), onClick = onOpenPermissions)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    SecondaryButton(
+                        "Copy endpoint",
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !status?.str("endpoint").isNullOrBlank(),
+                    ) {
+                        clipboard.setText(AnnotatedString(status?.str("endpoint").orEmpty()))
+                        info = "Endpoint copied."
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+            }
+        }
     }
 }

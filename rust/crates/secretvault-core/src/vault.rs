@@ -21,6 +21,7 @@ pub const MAX_TITLE_CHARS: usize = 240;
 pub const MAX_CONTENT_CHARS: usize = 2_000_000;
 pub const MAX_SUMMARY_CHARS: usize = 1200;
 pub const MAX_SOURCE_REF_CHARS: usize = 4096;
+pub const MAX_FOLDER_CHARS: usize = 512;
 pub const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
 
 pub const MEMORY_STATUSES: &[&str] = &[
@@ -75,6 +76,7 @@ pub(crate) struct RawMemory {
     pub summary_enc: String,
     pub source_type: String,
     pub source_ref_enc: String,
+    pub folder_enc: String,
     pub project_id: Option<String>,
     pub project_name_enc: Option<String>,
     pub status: String,
@@ -91,7 +93,7 @@ pub(crate) struct RawMemory {
     pub attachment_count: i64,
 }
 
-pub(crate) const MEMORY_SELECT: &str = "SELECT m.id,m.kind,m.layer,m.title_enc,m.content_enc,m.summary_enc,m.source_type,m.source_ref_enc,m.project_id,p.name_enc,m.status,m.sensitivity,m.locked,m.pinned,m.importance,m.confidence,m.deleted_at,m.created_at,m.updated_at,m.revision,m.content_hash,(SELECT COUNT(*) FROM attachments a WHERE a.memory_id=m.id) FROM memories m LEFT JOIN projects p ON p.id=m.project_id";
+pub(crate) const MEMORY_SELECT: &str = "SELECT m.id,m.kind,m.layer,m.title_enc,m.content_enc,m.summary_enc,m.source_type,m.source_ref_enc,m.folder_enc,m.project_id,p.name_enc,m.status,m.sensitivity,m.locked,m.pinned,m.importance,m.confidence,m.deleted_at,m.created_at,m.updated_at,m.revision,m.content_hash,(SELECT COUNT(*) FROM attachments a WHERE a.memory_id=m.id) FROM memories m LEFT JOIN projects p ON p.id=m.project_id";
 
 impl RawMemory {
     pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
@@ -104,20 +106,21 @@ impl RawMemory {
             summary_enc: row.get(5)?,
             source_type: row.get(6)?,
             source_ref_enc: row.get(7)?,
-            project_id: row.get(8)?,
-            project_name_enc: row.get(9)?,
-            status: row.get(10)?,
-            sensitivity: row.get(11)?,
-            locked: row.get::<_, i64>(12)? != 0,
-            pinned: row.get::<_, i64>(13)? != 0,
-            importance: row.get(14)?,
-            confidence: row.get(15)?,
-            deleted_at: row.get(16)?,
-            created_at: row.get(17)?,
-            updated_at: row.get(18)?,
-            revision: row.get(19)?,
-            content_hash: row.get(20)?,
-            attachment_count: row.get(21)?,
+            folder_enc: row.get(8)?,
+            project_id: row.get(9)?,
+            project_name_enc: row.get(10)?,
+            status: row.get(11)?,
+            sensitivity: row.get(12)?,
+            locked: row.get::<_, i64>(13)? != 0,
+            pinned: row.get::<_, i64>(14)? != 0,
+            importance: row.get(15)?,
+            confidence: row.get(16)?,
+            deleted_at: row.get(17)?,
+            created_at: row.get(18)?,
+            updated_at: row.get(19)?,
+            revision: row.get(20)?,
+            content_hash: row.get(21)?,
+            attachment_count: row.get(22)?,
         })
     }
 }
@@ -154,6 +157,32 @@ pub(crate) fn validate_color(color: &str) -> Result<String> {
     } else {
         Err(SvError::invalid("color must be a #RRGGBB hex string"))
     }
+}
+
+/// Normalize a logical folder path for imported vaults. Rejects traversal
+/// segments and strips empty components so the value is safe to display and
+/// use as a filter.
+pub(crate) fn normalize_folder(raw: &str) -> Result<String> {
+    let mut parts = Vec::new();
+    for seg in raw.replace('\\', "/").split('/') {
+        let seg = seg.trim();
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return Err(SvError::invalid("folder path cannot contain '..'"));
+        }
+        let clean = tokenize::sanitize_text(seg, 120);
+        let clean = clean.trim();
+        if !clean.is_empty() {
+            parts.push(clean.to_string());
+        }
+    }
+    let out = parts.join("/");
+    if out.chars().count() > MAX_FOLDER_CHARS {
+        return Err(SvError::invalid("folder path is too long"));
+    }
+    Ok(out)
 }
 
 pub(crate) fn clean_title(title: &str, content: &str) -> String {
@@ -276,20 +305,6 @@ impl Vault {
         conn.execute(
             "INSERT INTO audit_log(actor,action,resource_type,resource_id,detail_enc,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
             params![actor, action, resource_type, resource_id, detail_enc, now_ms()],
-        )?;
-        Ok(())
-    }
-
-    pub(crate) fn outbox_conn(
-        &self,
-        conn: &Connection,
-        entity_type: &str,
-        entity_id: &str,
-        op: &str,
-    ) -> Result<()> {
-        conn.execute(
-            "INSERT INTO sync_outbox(entity_type,entity_id,op,updated_at) VALUES(?1,?2,?3,?4)",
-            params![entity_type, entity_id, op, now_ms()],
         )?;
         Ok(())
     }
@@ -561,7 +576,6 @@ impl Vault {
             "INSERT INTO projects(id,name_enc,description_enc,color,created_at,updated_at,archived,revision) VALUES(?1,?2,?3,?4,?5,?5,0,1)",
             params![id, self.enc(&name)?, self.enc(&desc)?, color, now],
         )?;
-        self.outbox_conn(conn, "project", &id, "upsert")?;
         Ok(Project {
             id,
             name,
@@ -645,7 +659,6 @@ impl Vault {
             "UPDATE projects SET name_enc=?1,description_enc=?2,color=?3,archived=?4,updated_at=?5,revision=revision+1 WHERE id=?6",
             params![self.enc(&new_name)?, self.enc(&new_desc)?, new_color, new_archived as i64, now, id],
         )?;
-        self.outbox_conn(&conn, "project", id, "upsert")?;
         self.audit_conn(&conn, actor, "project.update", "project", id, "")?;
         Ok(Project {
             id: id.to_string(),
@@ -674,7 +687,6 @@ impl Vault {
             return Err(SvError::not_found("project"));
         }
         conn.execute("DELETE FROM projects WHERE id=?1", [id])?;
-        self.outbox_conn(&conn, "project", id, "delete")?;
         self.audit_conn(&conn, actor, "project.delete", "project", id, "")?;
         Ok(())
     }
@@ -747,6 +759,7 @@ impl Vault {
             summary: self.dec(&raw.summary_enc)?,
             source_type: raw.source_type.clone(),
             source_ref: self.dec(&raw.source_ref_enc)?,
+            folder: self.dec(&raw.folder_enc)?,
             project_id: raw.project_id.clone(),
             project_name: match &raw.project_name_enc {
                 Some(e) => Some(self.dec(e)?),

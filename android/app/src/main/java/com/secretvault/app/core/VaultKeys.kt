@@ -90,53 +90,12 @@ object VaultKeys {
         return unwrapped
     }
 
-    // ---------- Keystore-wrapped sync token ----------
-    private const val SYNC_PREFS = "secretvault_sync_secure"
-    private const val SYNC_ALIAS = "secretvault_sync_wrap_v1"
-    private const val SYNC_KEY = "sync_token_wrapped"
-    private const val SYNC_IV = "sync_token_iv"
-
-    fun saveSyncToken(context: Context, token: String) {
-        val prefs = context.getSharedPreferences(SYNC_PREFS, Context.MODE_PRIVATE)
-        if (token.isBlank()) {
-            prefs.edit().remove(SYNC_KEY).remove(SYNC_IV).apply()
-            return
-        }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateWrapKey(SYNC_ALIAS))
-        val wrapped = cipher.doFinal(token.toByteArray(Charsets.UTF_8))
-        prefs.edit()
-            .putString(SYNC_KEY, Base64.encodeToString(wrapped, Base64.NO_WRAP))
-            .putString(SYNC_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-            .apply()
-    }
-
-    fun loadSyncToken(context: Context): String {
-        val prefs = context.getSharedPreferences(SYNC_PREFS, Context.MODE_PRIVATE)
-        val wrapped = prefs.getString(SYNC_KEY, null) ?: return ""
-        val iv = prefs.getString(SYNC_IV, null) ?: return ""
-        return try {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(
-                Cipher.DECRYPT_MODE,
-                getOrCreateWrapKey(SYNC_ALIAS),
-                GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP))
-            )
-            String(cipher.doFinal(Base64.decode(wrapped, Base64.NO_WRAP)), Charsets.UTF_8)
-        } catch (_: Exception) {
-            ""
-        }
-    }
-
     fun reset(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
         context.getSharedPreferences(RECOVERY_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
-        context.getSharedPreferences(SYNC_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
         context.getSharedPreferences("secretvault_sync", Context.MODE_PRIVATE).edit().clear().apply()
         try {
-            val ks = keyStore()
-            ks.deleteEntry(ALIAS)
-            ks.deleteEntry(SYNC_ALIAS)
+            keyStore().deleteEntry(ALIAS)
         } catch (_: Exception) {
         }
     }

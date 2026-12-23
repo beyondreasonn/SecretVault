@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -22,6 +22,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,42 +34,43 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.platform.LocalDensity
-import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.secretvault.app.data.ApiException
 import com.secretvault.app.data.VaultRepository
 import com.secretvault.app.data.str
 import com.secretvault.app.ui.AboutScreen
+import com.secretvault.app.ui.AccountSettingsScreen
 import com.secretvault.app.ui.AppSettings
 import com.secretvault.app.ui.BackupScreen
 import com.secretvault.app.ui.CaptureScreen
+import com.secretvault.app.ui.ConnectedClientsScreen
 import com.secretvault.app.ui.DashboardScreen
-import com.secretvault.app.ui.FilesScreen
+import com.secretvault.app.ui.DocumentViewerScreen
 import com.secretvault.app.ui.GraphScreen
-import com.secretvault.app.ui.LockScreen
+import com.secretvault.app.ui.KnowledgeVaultScreen
 import com.secretvault.app.ui.McpScreen
 import com.secretvault.app.ui.MemoriesScreen
 import com.secretvault.app.ui.MemoryDetailScreen
+import com.secretvault.app.ui.OnboardingScreen
+import com.secretvault.app.ui.PermissionsScreen
 import com.secretvault.app.ui.ProjectDetailScreen
 import com.secretvault.app.ui.ProjectsScreen
 import com.secretvault.app.ui.ReviewScreen
 import com.secretvault.app.ui.SearchScreen
 import com.secretvault.app.ui.SecretVaultTheme
 import com.secretvault.app.ui.SecurityScreen
-import com.secretvault.app.ui.SettingsScreen
 import com.secretvault.app.ui.SoundCues
-import com.secretvault.app.ui.SyncScreen
+import com.secretvault.app.ui.StorageScreen
+import com.secretvault.app.ui.SynchronizationScreen
 import com.secretvault.app.ui.loadSettings
 import kotlinx.coroutines.launch
 import java.net.URLDecoder
@@ -76,6 +79,7 @@ import java.net.URLEncoder
 class MainActivity : ComponentActivity() {
     private var pendingText by mutableStateOf<String?>(null)
     private var pendingStream by mutableStateOf<Uri?>(null)
+    private var pendingRoute by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -91,6 +95,7 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
+        intent.getStringExtra("open_route")?.takeIf { it.isNotBlank() }?.let { pendingRoute = it }
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
@@ -116,7 +121,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @androidx.compose.runtime.Composable
+    @Composable
     private fun SecretVaultApp() {
         val context = LocalContext.current
         val repo = remember { VaultRepository(context) }
@@ -127,30 +132,32 @@ class MainActivity : ComponentActivity() {
 
         val density = LocalDensity.current
         CompositionLocalProvider(
-            LocalDensity provides Density(density.density, fontScale = if (settings.largeText) 1.22f else density.fontScale)
+            LocalDensity provides Density(density.density, fontScale = if (settings.largeText) 1.22f else density.fontScale),
         ) {
-        SecretVaultTheme(settings, sound) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                if (!unlocked) {
-                    LockScreen(repo, onUnlocked = { unlocked = true })
-                } else {
-                    MainNavigation(
-                        repo = repo,
-                        settings = settings,
-                        onSettingsChange = { settings = it },
-                        onLock = { unlocked = false },
-                        onWiped = { unlocked = false },
-                        pendingText = pendingText,
-                        pendingStream = pendingStream,
-                        onPendingConsumed = {
-                            pendingText = null
-                            pendingStream = null
-                        },
-                        snackbar = snackbar,
-                    )
+            SecretVaultTheme(settings, sound) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (!unlocked) {
+                        OnboardingScreen(repo, onUnlocked = { unlocked = true })
+                    } else {
+                        MainNavigation(
+                            repo = repo,
+                            settings = settings,
+                            onSettingsChange = { settings = it },
+                            onLock = { unlocked = false },
+                            onWiped = { unlocked = false },
+                            pendingText = pendingText,
+                            pendingStream = pendingStream,
+                            pendingRoute = pendingRoute,
+                            onPendingConsumed = {
+                                pendingText = null
+                                pendingStream = null
+                                pendingRoute = null
+                            },
+                            snackbar = snackbar,
+                        )
+                    }
                 }
             }
-        }
         }
     }
 }
@@ -159,13 +166,15 @@ private data class Tab(val route: String, val label: String, val icon: ImageVect
 
 private val TABS = listOf(
     Tab("dashboard", "Home", Icons.Default.Home),
-    Tab("memories", "Memories", Icons.Default.List),
+    Tab("vault", "Vault", Icons.Default.Lock),
     Tab("capture", "Capture", Icons.Default.Add),
     Tab("search", "Search", Icons.Default.Search),
-    Tab("settings", "Settings", Icons.Default.Settings),
+    Tab("account", "Account", Icons.Default.Settings),
 )
 
-@androidx.compose.runtime.Composable
+private const val TAB_ROUTES = "dashboard,vault,capture,search,account"
+
+@Composable
 private fun MainNavigation(
     repo: VaultRepository,
     settings: AppSettings,
@@ -174,13 +183,15 @@ private fun MainNavigation(
     onWiped: () -> Unit,
     pendingText: String?,
     pendingStream: Uri?,
+    pendingRoute: String?,
     onPendingConsumed: () -> Unit,
     snackbar: SnackbarHostState,
 ) {
     val nav = rememberNavController()
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route ?: "dashboard"
-    val showTabs = route in setOf("dashboard", "memories", "capture", "search", "settings", "review", "files")
+    val baseRoute = route.substringBefore("?").substringBefore("/")
+    val showTabs = baseRoute in TAB_ROUTES.split(",")
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -202,6 +213,13 @@ private fun MainNavigation(
             onPendingConsumed()
         }
     }
+    LaunchedEffect(pendingRoute) {
+        val target = pendingRoute ?: return@LaunchedEffect
+        if (target in setOf("mcp", "clients", "permissions", "sync", "security", "storage", "account", "vault", "documents", "projects")) {
+            nav.navigate(target)
+        }
+        onPendingConsumed()
+    }
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -211,10 +229,9 @@ private fun MainNavigation(
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
                     TABS.forEach { tab ->
                         NavigationBarItem(
-                            selected = route == tab.route || (tab.route == "memories" && route.startsWith("memory/")) ||
-                                (tab.route == "memories" && route == "files"),
+                            selected = baseRoute == tab.route,
                             onClick = {
-                                if (route != tab.route) {
+                                if (baseRoute != tab.route) {
                                     nav.navigate(tab.route) {
                                         popUpTo("dashboard") { saveState = true }
                                         launchSingleTop = true
@@ -246,6 +263,16 @@ private fun MainNavigation(
                     onGoReview = { nav.navigate("review") },
                     onGoMcp = { nav.navigate("mcp") },
                     onGoGraph = { nav.navigate("graph") },
+                    onOpenProject = { nav.navigate("project/$it") },
+                )
+            }
+            composable("vault") {
+                KnowledgeVaultScreen(
+                    repo = repo,
+                    onOpenFolder = { folder ->
+                        nav.navigate("memories?folder=${encode(folder.orEmpty())}")
+                    },
+                    onGoGraph = { nav.navigate("graph") },
                 )
             }
             composable(
@@ -263,11 +290,16 @@ private fun MainNavigation(
             composable("search") {
                 SearchScreen(repo, onOpenMemory = { nav.navigate("memory/$it") })
             }
-            composable("memories") {
+            composable(
+                "memories?folder={folder}",
+                arguments = listOf(navArgument("folder") { type = NavType.StringType; defaultValue = "" }),
+            ) { entry ->
+                val folder = entry.arguments?.getString("folder").orEmpty().let { if (it.isBlank()) "" else decode(it) }
                 MemoriesScreen(
                     repo = repo,
                     onOpenMemory = { nav.navigate("memory/$it") },
                     onGoCapture = { nav.navigate("capture") },
+                    initialFolder = folder,
                 )
             }
             composable("memory/{id}") { entry ->
@@ -303,31 +335,85 @@ private fun MainNavigation(
                     onOpenMemory = { nav.navigate("memory/$it") },
                 )
             }
-            composable("review") {
-                ReviewScreen(repo, onOpenMemory = { nav.navigate("memory/$it") })
+            composable("documents") {
+                DocumentViewerScreen(
+                    repo = repo,
+                    memoryId = null,
+                    onBack = { if (!nav.popBackStack()) nav.navigate("vault") },
+                    onOpenDocument = { nav.navigate("document/$it") },
+                    onOpenMemory = { nav.navigate("memory/$it") },
+                )
             }
-            composable("files") {
-                FilesScreen(repo, onOpenMemory = { nav.navigate("memory/$it") })
+            composable("document/{id}") { entry ->
+                val id = entry.arguments?.getString("id") ?: ""
+                DocumentViewerScreen(
+                    repo = repo,
+                    memoryId = id,
+                    onBack = { nav.popBackStack() },
+                    onOpenDocument = { nav.navigate("document/$it") },
+                    onOpenMemory = { nav.navigate("memory/$it") },
+                )
             }
-            composable("mcp") { McpScreen(repo) }
-            composable("sync") { SyncScreen(repo) }
+            composable("mcp") {
+                McpScreen(
+                    repo = repo,
+                    onOpenClients = { nav.navigate("clients") },
+                    onOpenPermissions = { nav.navigate("permissions") },
+                )
+            }
+            composable("clients") {
+                ConnectedClientsScreen(
+                    repo = repo,
+                    onBack = { nav.popBackStack() },
+                    onOpenPermissions = { nav.navigate("permissions") },
+                )
+            }
+            composable("permissions") {
+                PermissionsScreen(
+                    repo = repo,
+                    onBack = { nav.popBackStack() },
+                    onOpenClients = { nav.navigate("clients") },
+                )
+            }
+            composable("sync") {
+                SynchronizationScreen(
+                    repo = repo,
+                    onOpenBrowser = { nav.navigate("vault") },
+                    onOpenBackup = { nav.navigate("backup") },
+                )
+            }
             composable("backup") { BackupScreen(repo) }
-            composable("settings") {
-                SettingsScreen(
+            composable("security") {
+                SecurityScreen(
+                    repo = repo,
+                    onBack = { nav.popBackStack() },
+                    onWiped = { onWiped() },
+                )
+            }
+            composable("storage") {
+                StorageScreen(
+                    repo = repo,
+                    onBack = { nav.popBackStack() },
+                    onOpenBackup = { nav.navigate("backup") },
+                )
+            }
+            composable("account") {
+                AccountSettingsScreen(
                     repo = repo,
                     settings = settings,
                     onSettingsChange = onSettingsChange,
                     onLock = onLock,
                     onOpenSecurity = { nav.navigate("security") },
+                    onOpenStorage = { nav.navigate("storage") },
                     onOpenAbout = { nav.navigate("about") },
-                    onGoSync = { nav.navigate("sync") },
-                    onGoBackup = { nav.navigate("backup") },
-                    onGoMcp = { nav.navigate("mcp") },
-                    onGoFiles = { nav.navigate("files") },
                 )
             }
-            composable("security") { SecurityScreen(repo, onBack = { nav.popBackStack() }, onWiped = onWiped) }
-            composable("about") { AboutScreen(repo, onBack = { nav.popBackStack() }) }
+            composable("about") {
+                AboutScreen(repo, onBack = { nav.popBackStack() })
+            }
+            composable("review") {
+                ReviewScreen(repo, onOpenMemory = { nav.navigate("memory/$it") })
+            }
         }
     }
 }

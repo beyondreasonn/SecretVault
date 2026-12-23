@@ -2,8 +2,8 @@
 //! permission enforcement, validation, and audit logging.
 //!
 //! Transport is deliberately decoupled: `secretvault-cli` exposes the same
-//! handler over stdio and loopback Streamable HTTP, while the Cloudflare
-//! gateway implements the matching tool contract for remote clients.
+//! handler over stdio and the phone-hosted Streamable HTTP server (loopback by
+//! default, optional gated private-LAN mode). No cloud gateway is included.
 
 use serde_json::{json, Value};
 

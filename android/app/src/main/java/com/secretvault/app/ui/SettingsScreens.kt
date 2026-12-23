@@ -2,9 +2,9 @@ package com.secretvault.app.ui
 
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,7 @@ fun loadSettings(context: Context): AppSettings {
         soundsEnabled = p.getBoolean("sounds", true),
         hapticsEnabled = p.getBoolean("haptics", true),
         largeText = p.getBoolean("large_text", false),
+        reduceMotion = p.getBoolean("reduce_motion", false),
     )
 }
 
@@ -57,35 +59,45 @@ fun saveSettings(context: Context, settings: AppSettings) {
         .putBoolean("sounds", settings.soundsEnabled)
         .putBoolean("haptics", settings.hapticsEnabled)
         .putBoolean("large_text", settings.largeText)
+        .putBoolean("reduce_motion", settings.reduceMotion)
         .apply()
 }
 
+/**
+ * Screen 17 of 17: Account settings. SecretVault has no online account; this
+ * screen holds device-local appearance, accessibility, lock and info links.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(
+fun AccountSettingsScreen(
     repo: VaultRepository,
     settings: AppSettings,
     onSettingsChange: (AppSettings) -> Unit,
     onLock: () -> Unit,
     onOpenSecurity: () -> Unit,
+    onOpenStorage: () -> Unit,
     onOpenAbout: () -> Unit,
-    onGoSync: () -> Unit,
-    onGoBackup: () -> Unit,
-    onGoMcp: () -> Unit,
-    onGoFiles: () -> Unit,
 ) {
     val context = LocalContext.current
     val sound = LocalSound.current
-    val scope = rememberCoroutineScope()
     fun update(next: AppSettings) {
         onSettingsChange(next)
         saveSettings(context, next)
     }
 
-    SvScaffold(title = "Settings", subtitle = "Appearance, accessibility, privacy") { padding ->
+    SvScaffold(title = "Account settings", subtitle = "Device-local · no online account") { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         ) {
+            GlassCard(accent = Violet) {
+                Text("Local profile", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "There is no sign-up, email, subscription or SecretVault server account. This vault is bound to this phone through an Android Keystore-wrapped master key. Export an encrypted backup if you want portability or recovery.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             SectionTitle("Appearance")
             GlassCard {
                 Text("Theme", style = MaterialTheme.typography.titleMedium)
@@ -118,6 +130,9 @@ fun SettingsScreen(
                 ToggleRow("Large text", "Scales all interface text for readability", settings.largeText) {
                     update(settings.copy(largeText = it))
                 }
+                ToggleRow("Reduce motion", "Disables spring press feedback and respects Android animator scale", settings.reduceMotion) {
+                    update(settings.copy(reduceMotion = it))
+                }
                 if (settings.hapticsEnabled) {
                     Spacer(Modifier.height(4.dp))
                     SecondaryButton("Test haptic", modifier = Modifier.fillMaxWidth()) {
@@ -126,12 +141,12 @@ fun SettingsScreen(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            SectionTitle("Security & data")
+            SectionTitle("Vault & device")
             GlassCard {
-                Text("Vault", style = MaterialTheme.typography.titleMedium)
+                Text("Lock vault", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "The master key is wrapped by an Android Keystore AES-GCM key. Locking unloads the Rust core and clears in-memory key material; the next unlock re-wraps from Keystore.",
+                    "Locking clears the Rust UI handle and in-memory key material. A running background MCP service keeps its own separate handle until you stop it on the MCP connections screen.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -143,24 +158,17 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                SecondaryButton("Security & audit", Modifier.weight(1f)) { onOpenSecurity() }
-                SecondaryButton("About", Modifier.weight(1f)) { onOpenAbout() }
+                SecondaryButton("Security settings", Modifier.weight(1f)) { onOpenSecurity() }
+                SecondaryButton("Storage", Modifier.weight(1f)) { onOpenStorage() }
             }
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                SecondaryButton("Cloud sync", Modifier.weight(1f)) { onGoSync() }
-                SecondaryButton("Backup", Modifier.weight(1f)) { onGoBackup() }
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                SecondaryButton("MCP & tokens", Modifier.weight(1f)) { onGoMcp() }
-                SecondaryButton("Files", Modifier.weight(1f)) { onGoFiles() }
-            }
+            SecondaryButton("About SecretVault", modifier = Modifier.fillMaxWidth()) { onOpenAbout() }
             Spacer(Modifier.height(24.dp))
         }
     }
 }
 
+/** Screen 15 of 17: Security settings. Encryption model, audit log and wipe. */
 @Composable
 fun SecurityScreen(repo: VaultRepository, onBack: () -> Unit, onWiped: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -178,9 +186,9 @@ fun SecurityScreen(repo: VaultRepository, onBack: () -> Unit, onWiped: () -> Uni
             stats = repo.call("storage.stats")
         }
     }
-    androidx.compose.runtime.LaunchedEffect(Unit) { load() }
+    LaunchedEffect(Unit) { load() }
 
-    SvScaffold(title = "Security & audit", subtitle = "Local-only telemetry · no memory contents", onBack = onBack) { padding ->
+    SvScaffold(title = "Security settings", subtitle = "Local-only audit · no memory contents", onBack = onBack) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         ) {
@@ -189,7 +197,7 @@ fun SecurityScreen(repo: VaultRepository, onBack: () -> Unit, onWiped: () -> Uni
                 Text("Security model", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "All memory fields are encrypted at rest with XChaCha20-Poly1305 using per-vault keys derived via HKDF-SHA256. Search uses keyed HMAC blind tokens and local hashed n-gram vectors; SQLite never sees plaintext memory content. Audit details are encrypted, and audit entries record actions and resource ids without query text or memory contents.",
+                    "Memory fields are encrypted at rest with XChaCha20-Poly1305 using per-vault keys derived via HKDF-SHA256. Search uses keyed HMAC blind tokens and local hashed n-gram vectors; SQLite never sees plaintext memory content. The vault key is wrapped by an Android Keystore AES-GCM key. Audit entries record actions and resource ids without query text or memory contents.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -197,11 +205,10 @@ fun SecurityScreen(repo: VaultRepository, onBack: () -> Unit, onWiped: () -> Uni
             Spacer(Modifier.height(8.dp))
             val s = stats
             if (s != null) {
-                SectionTitle("Storage")
+                SectionTitle("At a glance")
                 GlassCard {
                     MetaRow("Database", formatBytes(s.optLong("db_bytes")))
                     MetaRow("Attachments", formatBytes(s.optLong("attachments_bytes")))
-                    MetaRow("Total", formatBytes(s.optLong("total_bytes")))
                     MetaRow("Memories", s.optInt("memory_count").toString())
                     MetaRow("Attachments", s.optInt("attachment_count").toString())
                     MetaRow("Projects", s.optInt("project_count").toString())
@@ -231,10 +238,10 @@ fun SecurityScreen(repo: VaultRepository, onBack: () -> Unit, onWiped: () -> Uni
             }
             SectionTitle("Danger zone")
             GlassCard(accent = Rose) {
-                Text("Delete account & wipe vault", style = MaterialTheme.typography.titleMedium, color = Rose)
+                Text("Delete local vault & key", style = MaterialTheme.typography.titleMedium, color = Rose)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Deletes all local memories, projects, relationships, attachments, MCP tokens, audit logs and the Keystore-wrapped master key. Existing backups are not affected. This action cannot be undone.",
+                    "Deletes all local memories, projects, relationships, attachments, MCP tokens, audit logs and the Keystore-wrapped master key, and stops the background MCP service. Exported backups already saved elsewhere are not affected. This action cannot be undone.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -248,7 +255,7 @@ fun SecurityScreen(repo: VaultRepository, onBack: () -> Unit, onWiped: () -> Uni
     if (showWipe) {
         ConfirmDialog(
             title = "Wipe this vault permanently?",
-            message = "All encrypted records, attachments, tokens and keys on this device will be destroyed. Cloud copies (if any) must be deleted separately at the gateway.",
+            message = "All encrypted records, attachments, tokens and keys on this device will be destroyed, and the background MCP service will stop. Exported backups are unaffected.",
             confirmLabel = if (busy) "Wiping…" else "Delete everything",
             destructive = true,
             onConfirm = {
@@ -270,15 +277,105 @@ fun SecurityScreen(repo: VaultRepository, onBack: () -> Unit, onWiped: () -> Uni
     }
 }
 
+/** Screen 16 of 17: Storage management. Local storage stats and cache cleanup. */
+@Composable
+fun StorageScreen(repo: VaultRepository, onBack: () -> Unit, onOpenBackup: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val runner = remember { ActionRunner(scope) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var stats by remember { mutableStateOf<JSONObject?>(null) }
+    var info by remember { mutableStateOf<String?>(null) }
+
+    fun load() {
+        runner.run({ loading = it }, { error = it }) {
+            stats = repo.call("storage.stats")
+        }
+    }
+    LaunchedEffect(Unit) { load() }
+
+    fun cacheBytes(): Long = context.cacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
+    SvScaffold(title = "Storage management", subtitle = "Encrypted SQLite + attachments on this phone", onBack = onBack) { padding ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        ) {
+            ErrorBanner(error) { error = null }
+            if (info != null) {
+                GlassCard(accent = Mint) { Text(info!!, style = MaterialTheme.typography.bodyMedium) }
+                Spacer(Modifier.height(8.dp))
+            }
+            val s = stats
+            if (s != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    StatTile("Total", formatBytes(s.optLong("total_bytes")), Violet, Modifier.weight(1f))
+                    StatTile("Memories", s.optInt("memory_count").toString(), Cyan, Modifier.weight(1f))
+                    StatTile("Files", s.optInt("attachment_count").toString(), Mint, Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(8.dp))
+                GlassCard(accent = Violet) {
+                    Text("Vault storage", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(4.dp))
+                    MetaRow("Database", formatBytes(s.optLong("db_bytes")))
+                    MetaRow("Attachments", formatBytes(s.optLong("attachments_bytes")))
+                    MetaRow("Cached exports", formatBytes(cacheBytes()))
+                }
+                Spacer(Modifier.height(8.dp))
+                GlassCard {
+                    Text("By kind", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(4.dp))
+                    s.optJSONArray("by_kind")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val c = arr.optJSONObject(i) ?: continue
+                            MetaRow(c.str("name", "note"), c.optInt("count").toString())
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                GlassCard {
+                    Text("By layer", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(4.dp))
+                    s.optJSONArray("by_layer")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val c = arr.optJSONObject(i) ?: continue
+                            MetaRow(c.str("name", "raw").replace('_', ' '), c.optInt("count").toString())
+                        }
+                    }
+                }
+            } else if (loading) {
+                SkeletonList(3); LoadingRow("Measuring encrypted storage…")
+            }
+            Spacer(Modifier.height(10.dp))
+            GlassCard(accent = Amber) {
+                Text("No hidden cloud storage", style = MaterialTheme.typography.titleMedium, color = Amber)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Everything counted here is stored in SecretVault's app-private directory on this phone. Clearing cache removes temporary export/starter files only; your encrypted vault, notes and attachments are kept until you wipe the vault in Security settings.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    SecondaryButton("Clear temp cache", Modifier.weight(1f)) {
+                        val freed = cacheBytes()
+                        context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+                        info = "Cleared ${formatBytes(freed)} of temporary files."
+                        load()
+                    }
+                    PrimaryButton("Backup & restore", Modifier.weight(1f), onClick = onOpenBackup)
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
 @Composable
 fun AboutScreen(repo: VaultRepository, onBack: () -> Unit) {
-    val context = LocalContext.current
     var info by remember { mutableStateOf<JSONObject?>(null) }
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        try {
-            info = repo.call("vault.info")
-        } catch (_: Exception) {
-        }
+    LaunchedEffect(Unit) {
+        try { info = repo.call("vault.info") } catch (_: Exception) {}
     }
     SvScaffold(title = "About SecretVault", subtitle = "Rust-first local AI memory", onBack = onBack) { padding ->
         Column(
@@ -288,7 +385,7 @@ fun AboutScreen(repo: VaultRepository, onBack: () -> Unit) {
                 Text("SecretVault 0.1.0", style = MaterialTheme.typography.headlineSmall)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "A local-first second brain where you own the vault and external AI reaches it only through scoped MCP tools. Every AI access is authenticated, authorized and audit-logged; locked memories are invisible to AI and excluded from cloud sync.",
+                    "A free, local-first second brain where you own the vault and external AI reaches it only through scoped MCP tools running on your phone. Every AI access is authenticated, authorized and audit-logged; locked memories are invisible to AI. No cloud gateway, no account, no subscription.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -298,24 +395,22 @@ fun AboutScreen(repo: VaultRepository, onBack: () -> Unit) {
             GlassCard {
                 MetaRow("Core", "Rust (secretvault-core)")
                 MetaRow("Interface", "Kotlin + Jetpack Compose")
-                MetaRow("Bridge", "JNI JSON dispatcher")
+                MetaRow("Bridge", "JNI JSON dispatcher + service handle")
                 MetaRow("Storage", "Encrypted SQLite + encrypted attachments")
                 MetaRow("Crypto", "XChaCha20-Poly1305 · HKDF-SHA256 · HMAC blind index")
                 MetaRow("Backups", "Argon2id + XChaCha20-Poly1305")
-                MetaRow("MCP", "Streamable HTTP (loopback) + remote gateway (OAuth 2.1)")
+                MetaRow("MCP", "Phone-hosted Streamable HTTP · loopback or gated private LAN")
                 MetaRow("Core version", repo.version.value)
-                val i = info
-                if (i != null) {
-                    MetaRow("Schema", i.optInt("schema_version").toString())
-                }
+                info?.let { MetaRow("Schema", it.optInt("schema_version").toString()) }
             }
             Spacer(Modifier.height(8.dp))
             SectionTitle("What this build does not claim")
             GlassCard(accent = Amber) {
                 Text(
-                    "• Cloud sync is not end-to-end encrypted when using the hosted gateway: the gateway holds an application encryption key so it can index and serve MCP. Self-host it or keep sync off for full local control.\n" +
+                    "• There is no automatic cloud sync and no remote MCP gateway. Transfers are manual and encrypted.\n" +
                         "• Semantic search is deterministic hashed character/word n-gram vector similarity, not a neural embedding model.\n" +
-                        "• Local processing is heuristic (summaries, tags, entities, decision extraction, duplicate hashing). It does not call a cloud LLM by itself; richer synthesis is delegated to MCP clients.\n" +
+                        "• Local processing is heuristic (summaries, tags, entities, decision extraction, duplicate hashing). Richer synthesis is delegated to your local MCP client.\n" +
+                        "• The foreground service cannot guarantee 24/7 uptime against Android/OEM battery management.\n" +
                         "• No telemetry, analytics or crash reporting libraries are bundled.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -326,6 +421,7 @@ fun AboutScreen(repo: VaultRepository, onBack: () -> Unit) {
                 MetaRow("Package", "com.secretvault.app")
                 MetaRow("License", "Apache-2.0")
                 MetaRow("Repository", "github.com/beyondreasonn/SecretVault")
+                MetaRow("Community", "discord.gg/csnXKkxdt")
             }
             Spacer(Modifier.height(24.dp))
         }

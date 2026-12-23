@@ -12,12 +12,12 @@ pub mod http;
 pub mod mcp;
 pub mod models;
 pub mod processing;
-pub mod sync;
+pub mod starter;
 pub mod tokenize;
 pub mod vault;
+pub mod vault_clients;
 pub mod vault_memories;
 pub mod vault_search;
-pub mod vault_sync;
 
 pub use auth::AuthContext;
 pub use error::{ErrorBody, Result, SvError};

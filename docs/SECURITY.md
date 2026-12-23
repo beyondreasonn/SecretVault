@@ -2,85 +2,78 @@
 
 ## Assets
 
-- Memory contents, titles, summaries, tags, entities, project names, relationship evidence, attachment bytes.
-- Master key / wrapped master key; on-device Keystore key.
-- MCP client tokens, OAuth access/refresh tokens, account sync tokens, gateway `DATA_ENCRYPTION_KEY`.
-- Audit metadata (timestamps, actor, action, resource IDs) — sensitive but content-free.
+- Memory titles, content, summaries, tags, entities, folders, project names, relationship evidence and attachment bytes.
+- Master key / AndroidKeystore-wrapped master key.
+- MCP client bearer tokens (stored hashed), audit metadata (content-free).
+- Backups exported by the user.
 
-## Adversaries and assumptions
+## Scope and non-goals
+
+SecretVault `0.1.0` is **phone-only**. There is no Cloudflare Worker, remote MCP gateway, OAuth server, account system or automatic cloud sync in this build. The main network surface is the on-device MCP HTTP server (loopback by default; optional private-LAN mode).
+
+Non-goals / explicit non-claims:
+
+- No protection against a rooted/compromised device while the app is unlocked.
+- No formal secure-enclave proof for Android Keystore; wrapping raises the bar but is not an absolute guarantee.
+- No guarantee of 24/7 background service uptime against Android/OEM battery management.
+- No runtime Android validation of Keystore/JNI/service/notification paths in this environment (no device/emulator available).
+- No bundled dependency CVE monitoring; `cargo audit` was not available offline here. Dependencies are intentionally minimal and pinned in `rust/Cargo.lock`.
+
+## Adversaries and mitigations
 
 | Adversary | Capability | Mitigations |
 |---|---|---|
-| Device thief / offline attacker | Reads app-private files, SQLite DB, attachment directory, backups | Field ciphertext XChaCha20-Poly1305; HKDF split keys; master key wrapped by AndroidKeyStore AES-GCM key (non-exportable hardware-backed where available); Argon2id-wrapped encrypted backups; no plaintext in logs/audit |
-| Malicious or curious MCP client | Valid scoped token, tries to read locked/sensitive/out-of-scope data, inject arguments | Locked memories denied for read/update/delete/resources/graph/context; sensitive memories require `memory:read:sensitive`; strict tool schemas with unknown-argument rejection; per-tool scopes; AI saves default to `needs_review`; AI cannot create/change locked flag; audit of every call without content |
-| Network attacker (local HTTP MCP) | Intercepts loopback? | Server binds 127.0.0.1 only; bearer auth; Host/Origin checks; body limits; no permissive CORS |
-| Network attacker (remote gateway) | Intercepts/redirects OAuth, steals codes/tokens | HTTPS-only redirect URIs except loopback http; PKCE S256 mandatory (43–128 char verifier/challenge); single-use 10-min auth codes; short-lived access tokens (default 900 s); refresh rotation with reuse detection revoking the whole family; token hashes only at rest; `Cache-Control: no-store`; generic error responses |
-| Malicious OAuth client / open redirect | Registers arbitrary redirect URIs | DCR allows only https or loopback (127.0.0.1/localhost/[::1]) without fragments; redirect_uri must exactly match a registered URI; no wildcard; `sync` scope not available to OAuth clients |
-| Abuse / resource exhaustion | Spams registration, sync, MCP, authorize, token | Per-IP/per-token rate-limit buckets (D1), daily MCP quota, sync body (2 MiB default), per-request record cap (500), record size cap (512 KiB), record count quota (5,000), attachment validation, loopback body limits |
-| Malicious attachment / file URI | Path traversal, spoofed MIME, oversized file | Filename sanitization; path-confined storage; MIME normalization strips parameters and validates type/subtype; size cap; type allowlist |
-| Cross-tenant access | One account tries to read another's records | Every record/token/auth-code/usage/audit query keyed by `account_id` (or token hash resolving to one); object keys are `a/<account_id>/<collection>/<record_id>.enc`; tokens random 256-bit; cross-tenant test |
-| Server compromise (gateway) | Reads D1 + R2 + secrets | Gateway can decrypt synced records by design (server-side application encryption, not E2EE); locked memories never reach gateway; per-account token hashes; minimize secrets/logs; account deletion wipes D1 rows and R2 objects |
-| Insider/log leakage | Memory contents in logs or audit | Audit records only action/resource/status; errors generic; no memory content logged in Worker (`console.error` only message for unexpected errors) |
+| Device thief / offline attacker | Reads app-private SQLite, attachment files, backups | XChaCha20-Poly1305 field encryption with per-vault keys derived via HKDF-SHA256; AndroidKeystore AES-GCM wrapping of the 256-bit master key; Argon2id + XChaCha20-Poly1305 encrypted backups; audit log excludes content/query text |
+| Malicious/curious MCP client | Valid scoped bearer token, crafted arguments | Rust-enforced per-tool scopes; locked memories denied everywhere; sensitive memories require `memory:read:sensitive`; strict schemas reject unknown/extra args; AI-created notes default `needs_review`; AI cannot create locked notes; delete requires `memory:delete` + explicit confirm; every call audited without content; rate limits; revocation |
+| Local network attacker (LAN opt-in) | Connects over same Wi-Fi | Loopback default; LAN must be explicitly enabled; non-private/non-loopback peers rejected; Host must match reached local IP; Origin validated; bearer token still required; body limits; no permissive CORS; never meant for internet exposure |
+| Malicious ZIP / starter archive | Path traversal, zip slip, symlinks, encrypted entries, bombs, extra files, tampered checksums | Strict allow-list and metadata validation in Rust before writes and again inside transaction; limits on ZIP size, entry count, per-file/total uncompressed size and compression ratio; duplicate/traversal/absolute/backslash/NUL/forbidden chars rejected; checksum + manifest verification; atomic rollback; identical existing notes skipped |
+| Malicious attachment/file URI | Path traversal, spoofed MIME, oversized content | Filename sanitization, path-confined encrypted storage, MIME normalization and validation, size limits |
+| Log/audit leakage | Reads logs/audit DB | No memory contents or query text written to audit/logs; detail encrypted; UI discloses content-free logging |
 
-## Non-goals / explicitly not claimed
+## Cryptography
 
-- **No end-to-end encryption for cloud sync.** The gateway must decrypt synced records to answer remote MCP tools. The README, Worker responses (`/health`, registration, account info) and UI state this. Local-only mode retains the master key on-device.
-- **No protection against a rooted/compromised device with the app unlocked** or against a malicious OS/Keystore that extracts keys while the app runs. Keystore wrapping raises the bar; it is not a formal secure enclave proof.
-- **No runtime Android validation of Keystore/JNI flows yet** (no device in this environment).
-- **No proof of D1 rate-limit atomicity under global concurrency.** Bucket updates are read-then-write and can over-admit slightly under bursty parallel requests; a production deployment should move to Durable Objects or an edge rate-limit primitive.
-- **No automated dependency CVE monitoring wired in CI**; run `cargo audit`/`npm audit` in CI once the repo has credentials. Dependencies are intentionally minimal: `rusqlite` (bundled SQLite), `serde`, `serde_json`, `chacha20poly1305`, `hkdf`, `hmac`, `sha2`, `argon2`, `getrandom`, `base64`, `hex`, `tiny_http` (loopback server), plus JNI. Worker uses WebCrypto/fetch only (no runtime npm dependencies).
+- Master key: 32 random bytes, provided on Android by `VaultKeys` and wrapped with AES-GCM under a non-exportable AndroidKeyStore key; only wrapped bytes stored in app-private preferences.
+- Subkeys: HKDF-SHA256 with domain-separated info strings for field encryption, blind indexes and content-hash dedup.
+- Field encryption: XChaCha20-Poly1305 with a fresh random 192-bit nonce per value; storage envelope base64-encoded.
+- Blind indexes: HMAC-SHA256(keyed) over normalized tokens; raw tokens are not stored.
+- Duplicate detection: HMAC-SHA256 content hash keyed by the vault dedup key.
+- Backups: passphrase-derived key with Argon2id; envelope sealed with XChaCha20-Poly1305 (and AES-GCM envelope support); wrong passphrase fails authentication.
+- MCP tokens: random 256-bit tokens; only SHA-256 hash + prefix stored; revoked tokens fail immediately.
 
-## Crypto details
+## Token scopes & policy
 
-- Master key: 32 random bytes, hex/bytes input. HKDF-SHA256 with domain-separated info strings derives independent 32-byte keys for field encryption, blind indexing and content dedup hashes.
-- Field encryption: XChaCha20-Poly1305 (24-byte random nonce, 16-byte tag), authenticated encryption; each field has its own nonce/ciphertext envelope.
-- Blind index: HMAC-SHA256 over normalized tokens using the blind-index key; raw terms are not stored in the index.
-- Dedup: HMAC-SHA256 content hash using the dedup key (not plain SHA-256 of content).
-- Backups: entire export encrypted with Argon2id-derived key (salt + params stored alongside) and AEAD; wrong passphrase fails authentication.
-- Android master key wrap: random 256-bit vault key encrypted with an AndroidKeyStore AES-GCM key (`VaultKeys.kt`); app-private preferences store only wrapped bytes.
-- Worker at-rest: AES-256-GCM via WebCrypto, random 12-byte IV per record, gateway secret 32 bytes base64. Token/code storage uses SHA-256 hashes (tokens have 256 bits of entropy, so unsalted hashing is acceptable for lookup).
-- PKCE: S256 only; verifier checked against stored challenge via SHA-256 base64url.
+Allowed scopes: `memory:read`, `memory:write`, `memory:delete`, `memory:read:sensitive`. The legacy `sync` scope is rejected; there is no sync engine or remote auth.
 
-## Token lifecycle and scopes
+- Locked memories are excluded from MCP read/search/graph/context/resources and denied for update/delete.
+- Sensitive memories require `memory:read:sensitive` for read/write interactions allowed by policy.
+- `memory:delete` requires `confirm=true`; deletion is soft-delete.
+- Per-client rate limits apply; audit records action/actor/resource without content.
+- Permissions changes and revocations are audited.
 
-Allowed scopes: `memory:read`, `memory:write`, `memory:delete`, `memory:read:sensitive`, `sync` (sync scope is reserved for the account sync token, not OAuth).
+## Local HTTP MCP server
 
-- Access token TTL default 900 s; refresh TTL default 30 days.
-- Refresh token reuse of a rotated token revokes all refresh and access tokens in the family and writes `oauth.refresh_reuse` audit.
-- Revocation endpoint marks access/refresh tokens revoked.
-- Account deletion wipes records, tokens, auth codes, usage, audit and R2 blobs, then marks account deleted with nulled email; the sync token stops working.
-- Local MCP client tokens: stored hashed, prefix shown once (first 8 chars + `...`), scopes/expiry enforced, revocable, audit log.
+- Default bind: `127.0.0.1` loopback only.
+- Bounded worker pool: 4 workers, queue capacity 16; excess requests are rejected rather than unbounded threads.
+- Bearer token required on MCP requests; Host/Origin checks; request-body limits; no permissive CORS.
+- LAN opt-in binds `0.0.0.0`, validates peer IP is private/loopback, checks Host matches the local address reached, validates Origin, and still requires a bearer token. The UI warns not to expose it publicly.
 
-## Tool-level authorization matrix (remote MCP)
+## Android storage & lifecycle
 
-| Tool | Required scope | Locked memories | Sensitive memories |
-|---|---|---|---|
-| `search_memory`, `search_documents` | `memory:read` | Excluded from results | Excluded unless `memory:read:sensitive` |
-| `get_memory`, `get_memory_sources`, `find_relationships`, `get_project_context`, `list_projects`, `get_knowledge_graph` | `memory:read` | Not found / excluded from nodes, context, relations, source lookups | Excluded unless `memory:read:sensitive` |
-| `save_memory` | `memory:write` | Cannot create `locked=true`; rejected | Creating sensitive/restricted requires `memory:read:sensitive`; status defaults `needs_review` |
-| `update_memory` | `memory:write` | Denied (ingress never stores locked, so not found; if present, explicit locked denial) | Requires sensitive scope to read; changing sensitivity to sensitive requires it; locked flag immutable |
-| `delete_memory` | `memory:delete` + `confirm=true` | Denied | Requires sensitive scope to access |
+- Vault database and attachments live in app-private storage (`filesDir/vault`).
+- Cache is only for temporary exports/starter ZIP staging and can be cleared in Storage management.
+- Locking clears the UI Rust handle and in-memory key/cache material; a separate foreground-service handle remains until the service is stopped, by design.
+- Wipe deletes vault data, attachments, tokens, audit and the Keystore-wrapped key and stops the background service.
+- `FileProvider` is used only for explicit export/share; no exports happen automatically.
 
-Local MCP applies the same rules in Rust (`mcp.rs`), with locked memories explicitly returning `locked` errors and audit entries for every call without content.
+## Secret handling & repository hygiene
 
-## Threat model for data flows
+- No API keys, passwords, webhook URLs, private keys or GitHub tokens are committed in source or docs.
+- The obsolete Cloudflare directory (including any config) was removed from the repository.
+- Local delivery credentials/PATs should be rotated if they were ever held outside a credential manager; never commit them.
+- The Android app has no analytics, crash reporting or telemetry libraries.
 
-```text
-capture -> validate -> encrypt fields -> blind tokens -> SQLite
-                                 └-> attachments encrypted to vault dir
-search  -> tokenize -> HMAC tokens -> candidate IDs -> decrypt -> rank -> snippets
-MCP     -> auth/scope/rate -> validate args -> locked/sensitive filter -> tool -> audit(no content)
-sync    -> client excludes locked -> TLS -> Worker auth -> drop locked -> AES-GCM -> R2 + D1 meta
-backup  -> serialize -> Argon2id -> AEAD -> file
-delete  -> local wipe / account delete (D1 + R2) + audit
-```
+## Verification
 
-## Recommendations for production
-
-1. Rotate the GitHub PAT used for delivery and never store it in `.git/config`; use a credential helper or GitHub App.
-2. Replace the debug signing key with a private release keystore and enable Play App Signing if distributing via Play.
-3. Run `cargo audit`, `npm audit` (when any dev deps are added), `cargo deny`, and Android lint in CI.
-4. Add certificate pinning only if remote sync stability/operational cost is acceptable; rely on platform TLS by default.
-5. Add Turnstile/hosted CAPTCHA and per-account email verification before public account registration.
-6. Move rate limiting to Durable Objects or an edge limiter for strict global enforcement; add anomaly alerts on `oauth.refresh_reuse`, `rate_limited` and MCP delete bursts.
-7. Obtain an independent security review before storing highly sensitive personal data at scale; add Android hardware-backed Keystore attestation checks where available.
+- Rust unit/integration tests cover encrypted-at-rest plaintext scans (including WAL), wrong-key isolation, MCP scope/locked/sensitive enforcement, audit content exclusion, HTTP auth/Host hardening, starter ZIP adversarial cases and token lifecycle/rate limits.
+- Secret-pattern scan over tracked files is performed before release; `/dist/` and build outputs are ignored by Git.
+- Device-level verification checklist is in `docs/ANDROID_BACKGROUND_SERVICE.md`; it remains pending because no Android device is available in this environment.

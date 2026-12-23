@@ -71,8 +71,15 @@ impl Vault {
             .as_deref()
             .map(str::trim)
             .filter(|q| !q.is_empty());
-        if query_filter.is_some() {
-            // Filter after decryption; cap scan to a bounded window for predictable latency.
+        let folder_filter = filter
+            .folder
+            .as_deref()
+            .map(str::trim)
+            .filter(|f| !f.is_empty());
+        let needs_scan = query_filter.is_some() || folder_filter.is_some();
+        if needs_scan {
+            // Folder is encrypted, and free-text query needs decrypted content.
+            // Cap the scan window for predictable latency on large vaults.
             sql.push_str(" LIMIT 2000");
         } else {
             sql.push_str(" LIMIT ? OFFSET ?");
@@ -89,6 +96,11 @@ impl Vault {
 
         let mut out = Vec::new();
         for raw in raws {
+            if let Some(folder) = folder_filter {
+                if self.dec(&raw.folder_enc)? != folder {
+                    continue;
+                }
+            }
             if let Some(q) = query_filter {
                 let title = self.dec(&raw.title_enc)?;
                 let summary = self.dec(&raw.summary_enc)?;
@@ -104,7 +116,7 @@ impl Vault {
             }
             out.push(self.summary_from_raw(conn, &raw)?);
         }
-        if query_filter.is_some() {
+        if needs_scan {
             let start = offset as usize;
             let end = (start + limit as usize).min(out.len());
             if start >= out.len() {
@@ -318,6 +330,7 @@ impl Vault {
             summary: doc.summary.clone(),
             source_type: raw.source_type.clone(),
             source_ref: self.dec(&raw.source_ref_enc)?,
+            folder: self.dec(&raw.folder_enc)?,
             project_id: raw.project_id.clone(),
             project_name: match &raw.project_name_enc {
                 Some(e) => Some(self.dec(e)?),
@@ -488,6 +501,7 @@ impl Vault {
                     memory_id: raw.id.clone(),
                     source_type: raw.source_type.clone(),
                     source_ref: summary_model.source_ref.clone(),
+                    folder: summary_model.folder.clone(),
                     project_id: raw.project_id.clone(),
                     project_name: summary_model.project_name.clone(),
                     title: summary_model.title.clone(),
@@ -522,7 +536,6 @@ impl Vault {
             total_tags,
             active_clients,
             revoked_clients,
-            sync_last_at,
         ) = {
             let conn = self
                 .conn
@@ -552,9 +565,6 @@ impl Vault {
             )?;
             let revoked_clients =
                 q("SELECT COUNT(*) FROM mcp_clients WHERE revoked_at IS NOT NULL")?;
-            let sync_last_at = self
-                .meta_get(&conn, "sync_last_at")?
-                .and_then(|s| s.parse::<i64>().ok());
             (
                 total_memories,
                 total_projects,
@@ -568,7 +578,6 @@ impl Vault {
                 total_tags,
                 active_clients,
                 revoked_clients,
-                sync_last_at,
             )
         };
         let recent_memories = self.list_memories(&ListFilter {
@@ -598,7 +607,6 @@ impl Vault {
             storage,
             active_clients,
             revoked_clients,
-            sync_last_at,
             db_path: self.db_path.display().to_string(),
         })
     }

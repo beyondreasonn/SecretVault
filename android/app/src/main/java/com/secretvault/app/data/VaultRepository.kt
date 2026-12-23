@@ -3,6 +3,7 @@ package com.secretvault.app.data
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.secretvault.app.McpServiceController
 import com.secretvault.app.core.NativeBridge
 import com.secretvault.app.core.VaultKeys
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +59,8 @@ class VaultRepository(private val context: Context) {
 
     /** Wipes local data and the wrapped key (account deletion). */
     suspend fun destroyVault(): JSONObject = withContext(Dispatchers.IO) {
+        McpServiceController.stop(context)
+        try { NativeBridge.nativeServiceStop() } catch (_: Throwable) {}
         val result = try {
             if (!_locked.value) callRaw("account.wipe", JSONObject()) else null
         } finally {
@@ -97,6 +100,80 @@ class VaultRepository(private val context: Context) {
     }
 
     suspend fun recoveryKeyHex(): String? = withContext(Dispatchers.IO) { VaultKeys.peekRecoveryKey(context) }
+
+
+    // ---------- starter vault import ----------
+    data class StarterStaging(val preview: JSONObject, val tempFile: File)
+
+    suspend fun stageStarter(uri: Uri): StarterStaging = withContext(Dispatchers.IO) {
+        val tmp = File(context.cacheDir, "starter_${System.currentTimeMillis()}.zip")
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(32 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > 16L * 1024 * 1024) {
+                            throw ApiException("invalid_input", "Starter ZIP exceeds the 16 MiB limit")
+                        }
+                        out.write(buf, 0, n)
+                    }
+                }
+            } ?: throw ApiException("io_error", "Unable to open the selected ZIP")
+            val preview = call("starter.inspect", JSONObject().put("path", tmp.absolutePath))
+            StarterStaging(preview, tmp)
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    suspend fun stageBundledStarter(): StarterStaging = withContext(Dispatchers.IO) {
+        val tmp = File(context.cacheDir, "bundled_starter_${System.currentTimeMillis()}.zip")
+        try {
+            context.assets.open("SecretVault-Starter-Vault-v1.0.0.zip").use { input ->
+                tmp.outputStream().use { out -> input.copyTo(out, 32 * 1024) }
+            }
+            val preview = call("starter.inspect", JSONObject().put("path", tmp.absolutePath))
+            StarterStaging(preview, tmp)
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    suspend fun importStarter(staging: StarterStaging): JSONObject = withContext(Dispatchers.IO) {
+        try {
+            val args = JSONObject()
+                .put("path", staging.tempFile.absolutePath)
+                .put("expected_vault_id", staging.preview.str("vault_id"))
+            call("starter.import", args)
+        } finally {
+            staging.tempFile.delete()
+        }
+    }
+
+    // ---------- background MCP service ----------
+    suspend fun serviceStatus(): JSONObject = withContext(Dispatchers.IO) {
+        McpServiceController.status(context)
+    }
+
+    fun startMcpService(port: Int, lan: Boolean) {
+        McpServiceController.start(context, port, lan)
+    }
+
+    fun stopMcpService() {
+        McpServiceController.stop(context)
+    }
+
+    fun setBootRecovery(enabled: Boolean) {
+        McpServiceController.setBootRecovery(context, enabled)
+    }
+
+    fun bootRecoveryEnabled(): Boolean = McpServiceController.bootRecovery(context)
 
     /** Copies a content URI into a private temp file and imports it via the Rust dispatcher. */
     suspend fun importUri(uri: Uri, project: String? = null): JSONObject = withContext(Dispatchers.IO) {

@@ -6,7 +6,7 @@ use rusqlite::Connection;
 
 use crate::error::Result;
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS memories (
     summary_enc TEXT NOT NULL,
     source_type TEXT NOT NULL DEFAULT 'manual',
     source_ref_enc TEXT NOT NULL,
+    folder_enc TEXT NOT NULL DEFAULT '',
     project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
     status TEXT NOT NULL DEFAULT 'active',
     sensitivity TEXT NOT NULL DEFAULT 'normal',
@@ -153,14 +154,6 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at DESC);
 
-CREATE TABLE IF NOT EXISTS sync_outbox (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    entity_type TEXT NOT NULL,
-    entity_id TEXT NOT NULL,
-    op TEXT NOT NULL,
-    updated_at INTEGER NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS rate_limits (
     bucket TEXT PRIMARY KEY,
     window_start INTEGER NOT NULL,
@@ -170,9 +163,35 @@ CREATE TABLE IF NOT EXISTS rate_limits (
 
 pub fn migrate(conn: &mut Connection) -> Result<()> {
     conn.execute_batch(
-        "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
+        "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; \
+         PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-4096;",
     )?;
     conn.execute_batch(MIGRATION_V1)?;
+
+    // v2: encrypted folder/collection path on every memory. Existing vaults are
+    // upgraded in place without rewriting user rows.
+    let has_folder: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(memories)")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        let mut found = false;
+        for name in rows {
+            if name? == "folder_enc" {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+    if !has_folder {
+        conn.execute(
+            "ALTER TABLE memories ADD COLUMN folder_enc TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    // Cloud sync was removed in favor of phone-only operation; drop the legacy
+    // outbox so no stale change records remain on disk.
+    conn.execute_batch("DROP TABLE IF EXISTS sync_outbox;")?;
+
     let current: Option<String> = conn
         .query_row(
             "SELECT value FROM meta WHERE key='schema_version'",
@@ -188,6 +207,16 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
         conn.execute(
             "INSERT OR IGNORE INTO meta(key, value) VALUES('created_at', ?1)",
             [crate::now_ms().to_string()],
+        )?;
+    } else if current
+        .as_deref()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0)
+        < SCHEMA_VERSION
+    {
+        conn.execute(
+            "UPDATE meta SET value=?1 WHERE key='schema_version'",
+            [SCHEMA_VERSION.to_string()],
         )?;
     }
     Ok(())

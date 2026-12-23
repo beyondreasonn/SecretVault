@@ -38,7 +38,6 @@ pub const SCOPES: &[&str] = &[
     "memory:write",
     "memory:delete",
     "memory:read:sensitive",
-    "sync",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,6 +77,9 @@ pub struct MemorySummary {
     pub summary: String,
     pub source_type: String,
     pub source_ref: String,
+    /// Logical folder path from imported Markdown/starter vaults. Stored encrypted.
+    #[serde(default)]
+    pub folder: String,
     pub project_id: Option<String>,
     pub project_name: Option<String>,
     pub status: String,
@@ -156,6 +158,9 @@ pub struct CaptureInput {
     pub source_type: String,
     #[serde(default)]
     pub source_ref: String,
+    /// Optional logical folder path (e.g. "Projects/Alpha").
+    #[serde(default)]
+    pub folder: Option<String>,
     #[serde(default)]
     pub project: Option<String>,
     #[serde(default)]
@@ -194,6 +199,7 @@ impl Default for CaptureInput {
             layer: default_layer(),
             source_type: String::new(),
             source_ref: String::new(),
+            folder: None,
             project: None,
             project_id: None,
             tags: vec![],
@@ -225,6 +231,8 @@ pub struct MemoryPatch {
     #[serde(default)]
     pub source_ref: Option<String>,
     #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
     pub project_id: Option<String>,
     #[serde(default)]
     pub clear_project: bool,
@@ -254,6 +262,8 @@ pub struct ListFilter {
     pub kind: Option<String>,
     #[serde(default)]
     pub layer: Option<String>,
+    #[serde(default)]
+    pub folder: Option<String>,
     #[serde(default)]
     pub tag: Option<String>,
     #[serde(default)]
@@ -323,6 +333,9 @@ pub struct SourceAttribution {
     pub memory_id: String,
     pub source_type: String,
     pub source_ref: String,
+    /// Logical folder path from imported Markdown/starter vaults. Stored encrypted.
+    #[serde(default)]
+    pub folder: String,
     pub project_id: Option<String>,
     pub project_name: Option<String>,
     pub title: String,
@@ -370,7 +383,6 @@ pub struct DashboardStats {
     pub storage: StorageStats,
     pub active_clients: i64,
     pub revoked_clients: i64,
-    pub sync_last_at: Option<i64>,
     pub db_path: String,
 }
 
@@ -459,6 +471,13 @@ pub struct McpServerStatus {
     pub port: u16,
     pub endpoint: String,
     pub active_clients: i64,
+    /// "loopback" (default) or "lan" (explicit opt-in, private peers only).
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub bind_address: String,
+    #[serde(default)]
+    pub lan_enabled: bool,
     pub note: String,
 }
 
@@ -489,4 +508,46 @@ pub struct DeleteSummary {
     pub deleted_projects: usize,
     pub deleted_attachments: usize,
     pub wiped: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StarterFile {
+    pub path: String,
+    pub folder: String,
+    pub title: String,
+    pub category: String,
+    pub kind: String,
+    pub bytes: usize,
+    pub sha256: String,
+    pub template: bool,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StarterPreview {
+    pub format: String,
+    pub version: String,
+    pub vault_id: String,
+    pub title: String,
+    pub description: String,
+    pub categories: Vec<CountItem>,
+    pub templates: Vec<String>,
+    pub file_count: usize,
+    pub total_bytes: usize,
+    pub files: Vec<StarterFile>,
+    pub warnings: Vec<String>,
+    pub manifest_verified: bool,
+    pub checksum_verified: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StarterImportSummary {
+    pub vault_id: String,
+    pub version: String,
+    pub imported: usize,
+    pub skipped_duplicates: usize,
+    pub skipped_files: usize,
+    pub total_files: usize,
+    pub categories: Vec<CountItem>,
+    pub warnings: Vec<String>,
 }

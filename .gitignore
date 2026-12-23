@@ -14,11 +14,6 @@
 /android/captures/
 /android/.cxx/
 
-# Node
-/cloudflare/node_modules/
-/cloudflare/.wrangler/
-/cloudflare/.dev.vars
-
 # OS / editor
 .DS_Store
 *.swp

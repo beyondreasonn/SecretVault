@@ -17,8 +17,9 @@ use crate::now_ms;
 use crate::processing;
 use crate::tokenize;
 use crate::vault::{
-    restrict_dir, restrict_file, validate_color, validate_enum, Vault, MAX_ATTACHMENT_BYTES,
-    MAX_CONTENT_CHARS, MAX_SOURCE_REF_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, MEMORY_STATUSES,
+    normalize_folder, restrict_dir, restrict_file, validate_color, validate_enum, Vault,
+    MAX_ATTACHMENT_BYTES, MAX_CONTENT_CHARS, MAX_SOURCE_REF_CHARS, MAX_SUMMARY_CHARS,
+    MAX_TITLE_CHARS, MEMORY_STATUSES,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -54,6 +55,8 @@ struct ExportMemory {
     summary: String,
     source_type: String,
     source_ref: String,
+    #[serde(default)]
+    folder: String,
     project_id: Option<String>,
     status: String,
     sensitivity: String,
@@ -190,7 +193,6 @@ impl Vault {
             "INSERT INTO attachments(id,memory_id,filename_enc,mime,size,sha256,storage_name,extracted,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,0,?8)",
             params![id, memory_id, self.enc(&filename)?, mime, bytes.len() as i64, sha256, storage_name, now],
         )?;
-        self.outbox_conn(conn, "memory", memory_id, "upsert")?;
         self.audit_conn(
             conn,
             actor,
@@ -474,7 +476,7 @@ impl Vault {
             let mut memories = Vec::new();
             {
                 let mut stmt = conn.prepare(
-                    "SELECT id,kind,layer,title_enc,content_enc,summary_enc,source_type,source_ref_enc,project_id,status,sensitivity,locked,pinned,importance,confidence,created_at,updated_at,revision FROM memories WHERE deleted_at IS NULL ORDER BY created_at",
+                    "SELECT id,kind,layer,title_enc,content_enc,summary_enc,source_type,source_ref_enc,folder_enc,project_id,status,sensitivity,locked,pinned,importance,confidence,created_at,updated_at,revision FROM memories WHERE deleted_at IS NULL ORDER BY created_at",
                 )?;
                 let rows = stmt.query_map([], |r| {
                     Ok((
@@ -486,16 +488,17 @@ impl Vault {
                         r.get::<_, String>(5)?,
                         r.get::<_, String>(6)?,
                         r.get::<_, String>(7)?,
-                        r.get::<_, Option<String>>(8)?,
-                        r.get::<_, String>(9)?,
+                        r.get::<_, String>(8)?,
+                        r.get::<_, Option<String>>(9)?,
                         r.get::<_, String>(10)?,
-                        r.get::<_, i64>(11)?,
+                        r.get::<_, String>(11)?,
                         r.get::<_, i64>(12)?,
-                        r.get::<_, f64>(13)?,
+                        r.get::<_, i64>(13)?,
                         r.get::<_, f64>(14)?,
-                        r.get::<_, i64>(15)?,
+                        r.get::<_, f64>(15)?,
                         r.get::<_, i64>(16)?,
                         r.get::<_, i64>(17)?,
+                        r.get::<_, i64>(18)?,
                     ))
                 })?;
                 let raw_rows: Vec<_> = rows.collect::<std::result::Result<Vec<_>, _>>()?;
@@ -509,6 +512,7 @@ impl Vault {
                         s,
                         st,
                         sr,
+                        folder_enc,
                         pid,
                         status,
                         sens,
@@ -576,6 +580,7 @@ impl Vault {
                         summary: self.dec(&s)?,
                         source_type: st,
                         source_ref: self.dec(&sr)?,
+                        folder: self.dec(&folder_enc)?,
                         project_id: pid,
                         status,
                         sensitivity: sens,
@@ -688,7 +693,6 @@ impl Vault {
                 "INSERT INTO projects(id,name_enc,description_enc,color,created_at,updated_at,archived,revision) VALUES(?1,?2,?3,?4,?5,?6,?7,1)",
                 params![p.id, self.enc(&name)?, self.enc(&desc)?, color, p.created_at, p.updated_at, p.archived as i64],
             )?;
-            self.outbox_conn(&conn, "project", &p.id, "upsert")?;
         }
         let mut valid_memories: std::collections::HashSet<String> = {
             let mut stmt = conn.prepare("SELECT id FROM memories")?;
@@ -746,6 +750,7 @@ impl Vault {
             };
             let summary = tokenize::sanitize_text(&summary_source, MAX_SUMMARY_CHARS);
             let source_ref = tokenize::sanitize_text(&m.source_ref, MAX_SOURCE_REF_CHARS);
+            let folder = normalize_folder(&m.folder).unwrap_or_default();
             let project_id = m
                 .project_id
                 .clone()
@@ -786,8 +791,8 @@ impl Vault {
                     let new_rev = local_rev.max(m.revision) + 1;
                     let hash = self.crypto.content_hash(&title, &content);
                     conn.execute(
-                        "UPDATE memories SET kind=?1,layer=?2,title_enc=?3,content_enc=?4,summary_enc=?5,source_type=?6,source_ref_enc=?7,project_id=?8,status=?9,sensitivity=?10,locked=?11,pinned=?12,importance=?13,confidence=?14,deleted_at=NULL,updated_at=?15,revision=?16,content_hash=?17 WHERE id=?18",
-                        params![kind, layer, self.enc(&title)?, self.enc(&content)?, self.enc(&summary)?, tokenize::sanitize_text(&m.source_type, 40), self.enc(&source_ref)?, project_id, status, sensitivity, m.locked as i64, m.pinned as i64, importance, confidence, m.updated_at, new_rev, hash, m.id],
+                        "UPDATE memories SET kind=?1,layer=?2,title_enc=?3,content_enc=?4,summary_enc=?5,source_type=?6,source_ref_enc=?7,folder_enc=?8,project_id=?9,status=?10,sensitivity=?11,locked=?12,pinned=?13,importance=?14,confidence=?15,deleted_at=NULL,updated_at=?16,revision=?17,content_hash=?18 WHERE id=?19",
+                        params![kind, layer, self.enc(&title)?, self.enc(&content)?, self.enc(&summary)?, tokenize::sanitize_text(&m.source_type, 40), self.enc(&source_ref)?, self.enc(&folder)?, project_id, status, sensitivity, m.locked as i64, m.pinned as i64, importance, confidence, m.updated_at, new_rev, hash, m.id],
                     )?;
                     let normalized = self.set_memory_tags(&conn, &m.id, &tags)?;
                     self.set_memory_entities(&conn, &m.id, &entities)?;
@@ -800,7 +805,6 @@ impl Vault {
                         &source_ref,
                         &normalized,
                     )?;
-                    self.outbox_conn(&conn, "memory", &m.id, "upsert")?;
                     imported += 1;
                 } else {
                     skipped += 1;
@@ -825,6 +829,7 @@ impl Vault {
                     &summary,
                     &st,
                     &source_ref,
+                    &folder,
                     project_id.as_deref(),
                     &status,
                     &sensitivity,
@@ -918,7 +923,7 @@ impl Vault {
              DELETE FROM memory_tags; DELETE FROM memory_entities; DELETE FROM memory_tokens;
              DELETE FROM memory_versions; DELETE FROM attachments; DELETE FROM relationships;
              DELETE FROM memories; DELETE FROM tags; DELETE FROM entities; DELETE FROM projects;
-             DELETE FROM mcp_clients; DELETE FROM audit_log; DELETE FROM sync_outbox; DELETE FROM rate_limits;",
+             DELETE FROM mcp_clients; DELETE FROM audit_log; DELETE FROM rate_limits;",
         )?;
         // Clear operational meta except schema identity.
         conn.execute(

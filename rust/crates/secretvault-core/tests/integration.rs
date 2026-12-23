@@ -60,7 +60,6 @@ fn full_client(vault: &Vault) -> (AuthContext, CreatedClient) {
                 "memory:write".into(),
                 "memory:delete".into(),
                 "memory:read:sensitive".into(),
-                "sync".into(),
             ],
             None,
             "user",
@@ -1220,125 +1219,19 @@ fn backup_export_import_encrypted_and_conflict_handling() {
 }
 
 #[test]
-fn sync_engine_excludes_locked_and_resolves_conflicts() {
+fn cloud_sync_is_removed_and_mcp_client_scopes_stay_local() {
     let dir = TempDir::new().unwrap();
     let vault = open_vault(dir.path());
-    let normal = capture(&vault, "Synced note", "normal content for sync");
-    let locked = vault
-        .capture_memory(
-            &CaptureInput {
-                title: "Never leaves device".into(),
-                content: "locked sync secret".into(),
-                locked: true,
-                ..Default::default()
-            },
-            "user",
-        )
-        .unwrap();
-
-    let payload = vault.export_sync_payload(None).unwrap();
-    let payload_json = serde_json::to_string(&payload).unwrap();
-    assert!(payload_json.contains("Synced note"));
-    assert!(!payload_json.contains("Never leaves device"));
-    assert!(!payload_json.contains(&locked.summary.id));
-    assert!(!payload.records.iter().any(|r| r.id == locked.summary.id));
-
-    // Initial since=0 includes normal; delta since cursor excludes locked tombstones.
-    let since = payload.client_outbox_seq;
-    let delta = vault.export_sync_payload(Some(since)).unwrap();
-    assert!(!delta
-        .records
-        .iter()
-        .any(|r| r.id == locked.summary.id && !r.deleted));
-
-    // Export from device A, apply to device B, then mutate on A and apply delta.
-    let dir_b = TempDir::new().unwrap();
-    let vault_b = open_vault(dir_b.path());
-    let remote = json!({"server_seq": 1, "records": payload.records});
-    let applied = vault_b.apply_sync_response(&remote.to_string()).unwrap();
-    assert!(applied.applied >= 1);
-    let got = vault_b.get_memory(&normal.summary.id, false).unwrap();
-    assert_eq!(got.content, "normal content for sync");
-
-    // Newer remote update overwrites; older remote update is skipped with conflict.
-    let updated = vault
-        .update_memory(
-            &normal.summary.id,
-            &MemoryPatch {
-                content: Some("newer synced content".into()),
-                ..Default::default()
-            },
-            "user",
-        )
-        .unwrap();
-    let newer_remote = json!({"server_seq": 2, "records": [{
-        "collection": "memory", "id": normal.summary.id, "updated_at": updated.summary.updated_at + 5000,
-        "revision": updated.summary.revision, "deleted": false,
-        "data": {"kind": "note", "layer": "raw", "title": "Synced note", "content": "remote newer content", "summary": "remote", "source_type": "sync", "updated_at": updated.summary.updated_at + 5000, "revision": updated.summary.revision + 1}
-    }, {
-        "collection": "memory", "id": normal.summary.id, "updated_at": 1, "revision": 1, "deleted": false,
-        "data": {"title": "Stale", "content": "old content", "updated_at": 1, "revision": 1}
-    }]});
-    let r2 = vault_b
-        .apply_sync_response(&newer_remote.to_string())
-        .unwrap();
-    assert!(r2.applied >= 1);
-    assert!(r2.conflicts >= 1);
-    assert_eq!(
-        vault_b
-            .get_memory(&normal.summary.id, false)
-            .unwrap()
-            .content,
-        "remote newer content"
-    );
-
-    // Locked local memory cannot be overwritten via sync.
-    let locked_remote = json!({"server_seq": 3, "records": [{
-        "collection": "memory", "id": locked.summary.id, "updated_at": i64::MAX / 2, "revision": 99, "deleted": false,
-        "data": {"title": "Overwrite", "content": "overwrite locked", "updated_at": i64::MAX / 2, "revision": 99}
-    }]});
-    let r3 = vault
-        .apply_sync_response(&locked_remote.to_string())
-        .unwrap();
-    assert!(r3.conflicts >= 1);
-    assert_eq!(
-        vault
-            .get_memory(&locked.summary.id, false)
-            .unwrap()
-            .summary
-            .title,
-        "Never leaves device"
-    );
-
-    // Ack clears outbox and tracks server seq. (A local update was made after the first
-    // payload, so take a fresh delta cursor before acking.)
-    let latest_seq = vault
-        .export_sync_payload(Some(payload.client_outbox_seq))
-        .unwrap()
-        .client_outbox_seq;
-    let stale = vault.ack_sync(payload.client_outbox_seq, None).unwrap();
-    assert_eq!(stale.pending_changes, 1);
-    let state = vault.ack_sync(latest_seq, Some(3)).unwrap();
-    assert_eq!(state.pending_changes, 0);
-    assert_eq!(state.server_seq, 3);
-    assert_eq!(vault.sync_state().unwrap().server_seq, 3);
-
-    // Remote deletion.
-    let delete_remote = json!({"server_seq": 4, "records": [{
-        "collection": "memory", "id": normal.summary.id, "updated_at": secretvault_core::now_ms() + 1_000_000, "revision": 999, "deleted": true
-    }]});
-    vault_b
-        .apply_sync_response(&delete_remote.to_string())
-        .unwrap();
-    assert!(vault_b.get_memory(&normal.summary.id, false).is_err());
-
-    // State and locked tombstone on delta after lock.
-    vault.set_locked(&normal.summary.id, true, "user").unwrap();
-    let delta2 = vault.export_sync_payload(Some(0)).unwrap();
-    assert!(!delta2
-        .records
-        .iter()
-        .any(|r| r.id == normal.summary.id && r.data.is_some()));
+    // The legacy sync scope is rejected rather than silently accepted.
+    assert!(vault
+        .create_client("Legacy", vec!["sync".into()], None, "user")
+        .is_err());
+    let (auth, _client) = full_client(&vault);
+    let response = dispatch(&Arc::new(vault), "mcp.status", &json!({}));
+    assert_eq!(response["ok"], true);
+    assert_eq!(response["data"]["running"], false);
+    assert_eq!(response["data"]["mode"], "loopback");
+    assert!(!auth.scopes.iter().any(|s| s == "sync"));
 }
 
 #[test]
@@ -1699,4 +1592,288 @@ fn search_scans_beyond_recent_window_and_cache_invalidates_on_update() {
         old_term.hits.is_empty(),
         "old blind tokens/content must not be returned after update"
     );
+}
+
+// ---------- Starter vault ZIP validation / import ----------
+
+fn starter_zip_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../dist/SecretVault-Starter-Vault-v1.0.0.zip")
+}
+
+fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    use zip::write::SimpleFileOptions;
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut cursor);
+        let opts = SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .last_modified_time(zip::DateTime::from_date_and_time(2026, 1, 1, 0, 0, 0).unwrap());
+        for (name, bytes) in entries {
+            writer.start_file(*name, opts).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    cursor.into_inner()
+}
+
+fn minimal_starter_zip(
+    note_name: &str,
+    note_body: &str,
+    bad_checksum: bool,
+    extra: Option<(&str, &[u8])>,
+) -> Vec<u8> {
+    let note = format!("# Sample Note\n\n{note_body}\n").into_bytes();
+    let note_hash = secretvault_core::crypto::sha256_hex(&note);
+    let manifest = json!({
+        "format": "secretvault-starter",
+        "version": "1.0.0",
+        "vault_id": "test-starter",
+        "title": "Test Starter",
+        "description": "test",
+        "categories": ["Inbox"],
+        "files": [{
+            "path": note_name,
+            "folder": "Inbox",
+            "title": "Sample Note",
+            "category": "Inbox",
+            "kind": "note",
+            "bytes": note.len(),
+            "sha256": note_hash,
+            "template": false,
+            "summary": "Sample summary"
+        }]
+    })
+    .to_string();
+    let manifest_hash = secretvault_core::crypto::sha256_hex(manifest.as_bytes());
+    let shown_note_hash = if bad_checksum {
+        "0".repeat(64)
+    } else {
+        note_hash.clone()
+    };
+    let checksums = format!("{manifest_hash}  manifest.json\n{shown_note_hash}  {note_name}\n");
+    let mut entries: Vec<(&str, &[u8])> = vec![
+        ("manifest.json", manifest.as_bytes()),
+        ("SHA256SUMS.txt", checksums.as_bytes()),
+        (note_name, &note),
+    ];
+    if let Some((name, bytes)) = extra {
+        entries.push((name, bytes));
+    }
+    make_zip(&entries)
+}
+
+#[test]
+fn starter_zip_imports_into_clean_vault_and_skips_duplicates() {
+    let path = starter_zip_path();
+    assert!(path.is_file(), "starter ZIP must exist at {path:?}");
+    let preview = secretvault_core::starter::inspect_starter_file(&path).expect("inspect starter");
+    assert_eq!(preview.format, "secretvault-starter");
+    assert_eq!(preview.version, "1.0.0");
+    assert_eq!(preview.file_count, 33);
+    assert_eq!(preview.files.len(), 33);
+    assert_eq!(preview.categories.len(), 11);
+    assert_eq!(preview.templates.len(), 12);
+    assert!(preview.manifest_verified && preview.checksum_verified);
+    assert_eq!(preview.templates.len(), 12);
+
+    let dir = TempDir::new().unwrap();
+    let vault = open_vault(dir.path());
+    assert!(vault
+        .list_memories(&ListFilter::default())
+        .unwrap()
+        .is_empty());
+
+    let summary = vault
+        .import_starter_file(&path, Some("secretvault-starter-v1"), "user")
+        .expect("import starter");
+    assert_eq!(summary.imported, 33);
+    assert_eq!(summary.skipped_duplicates, 0);
+    assert_eq!(summary.total_files, 33);
+    assert_eq!(summary.categories.len(), 11);
+
+    let all = vault.list_memories(&ListFilter::default()).unwrap();
+    assert_eq!(all.len(), 33);
+    // Every starter file is preserved under its exact folder, including templates.
+    let projects = vault
+        .list_memories(&ListFilter {
+            folder: Some("Projects".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        !projects.is_empty(),
+        "Projects folder must have sample notes"
+    );
+    assert!(projects.iter().all(|m| m.folder == "Projects"));
+    let templates = vault
+        .list_memories(&ListFilter {
+            folder: Some("_Templates".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(templates.len(), 12);
+
+    // Notes are immediately searchable and editable.
+    let hits = vault
+        .search_memory(&SearchQuery {
+            query: "template".into(),
+            mode: "keyword".into(),
+            limit: Some(10),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!hits.hits.is_empty(), "imported notes must be searchable");
+
+    let target = projects[0].clone();
+    let patched = vault
+        .update_memory(
+            &target.id,
+            &MemoryPatch {
+                folder: Some("Projects/Updated".into()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    assert_eq!(patched.summary.folder, "Projects/Updated");
+
+    // Re-importing the same ZIP never overwrites or duplicates existing notes.
+    let again = vault
+        .import_starter_file(&path, Some("secretvault-starter-v1"), "user")
+        .expect("duplicate import");
+    assert_eq!(again.imported, 0);
+    assert_eq!(again.skipped_duplicates, 33);
+
+    // Wrong preview id is rejected before any write.
+    let mismatch = vault.import_starter_file(&path, Some("different-vault"), "user");
+    assert!(mismatch.is_err());
+
+    // Persist across reopen with folders intact.
+    let reopened = open_vault(dir.path());
+    assert_eq!(
+        reopened
+            .list_memories(&ListFilter::default())
+            .unwrap()
+            .len(),
+        33
+    );
+    let updated = reopened
+        .list_memories(&ListFilter {
+            folder: Some("Projects/Updated".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(updated.len(), 1);
+}
+
+#[test]
+fn starter_zip_rejects_malicious_and_malformed_archives() {
+    // Path traversal entry.
+    let evil = minimal_starter_zip(
+        "Inbox/note.md",
+        "hello",
+        false,
+        Some(("../evil.md", b"evil")),
+    );
+    assert!(secretvault_core::starter::inspect_starter_bytes(&evil).is_err());
+    // Absolute path.
+    let absolute = minimal_starter_zip(
+        "Inbox/note.md",
+        "hello",
+        false,
+        Some(("/etc/passwd.md", b"evil")),
+    );
+    assert!(secretvault_core::starter::inspect_starter_bytes(&absolute).is_err());
+    // Undeclared extra file.
+    let extra = minimal_starter_zip(
+        "Inbox/note.md",
+        "hello",
+        false,
+        Some(("Inbox/extra.md", b"extra")),
+    );
+    assert!(secretvault_core::starter::inspect_starter_bytes(&extra).is_err());
+    // Checksum mismatch.
+    let bad_sum = minimal_starter_zip("Inbox/note.md", "hello", true, None);
+    assert!(secretvault_core::starter::inspect_starter_bytes(&bad_sum).is_err());
+    // Not a ZIP / empty.
+    assert!(secretvault_core::starter::inspect_starter_bytes(b"not a zip").is_err());
+    assert!(secretvault_core::starter::inspect_starter_bytes(b"").is_err());
+
+    // Failed validation must leave the vault completely untouched.
+    let dir = TempDir::new().unwrap();
+    let vault = open_vault(dir.path());
+    let _ = vault.import_starter_bytes(&evil, None, "user");
+    assert!(vault
+        .list_memories(&ListFilter::default())
+        .unwrap()
+        .is_empty());
+
+    // A valid synthetic starter imports atomically.
+    let good = minimal_starter_zip("Inbox/note.md", "hello starter", false, None);
+    let preview = secretvault_core::starter::inspect_starter_bytes(&good).unwrap();
+    assert_eq!(preview.file_count, 1);
+    let res = vault.import_starter_bytes(&good, None, "user").unwrap();
+    assert_eq!(res.imported, 1);
+    let all = vault.list_memories(&ListFilter::default()).unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].folder, "Inbox");
+}
+
+#[test]
+fn folder_update_is_validated_and_filtered() {
+    let dir = TempDir::new().unwrap();
+    let vault = open_vault(dir.path());
+    let m = capture(&vault, "Folder test", "Content about folders.");
+    let bad = vault.update_memory(
+        &m.summary.id,
+        &MemoryPatch {
+            folder: Some("../escape".into()),
+            ..Default::default()
+        },
+        "user",
+    );
+    assert!(bad.is_err());
+    let ok = vault
+        .update_memory(
+            &m.summary.id,
+            &MemoryPatch {
+                folder: Some("Personal Knowledge/Deep".into()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    assert_eq!(ok.summary.folder, "Personal Knowledge/Deep");
+    let found = vault
+        .list_memories(&ListFilter {
+            folder: Some("Personal Knowledge/Deep".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    let none = vault
+        .list_memories(&ListFilter {
+            folder: Some("Other".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(none.is_empty());
+}
+
+#[test]
+fn schema_is_v2_and_legacy_sync_surface_is_removed() {
+    let dir = TempDir::new().unwrap();
+    let vault = open_vault(dir.path());
+    let info = dispatch(&Arc::new(vault), "vault.info", &json!({}));
+    assert_eq!(info["ok"], true);
+    assert_eq!(info["data"]["schema_version"], 2);
+    let dir2 = TempDir::new().unwrap();
+    let vault = open_vault(dir2.path());
+    let arc = Arc::new(vault);
+    let sync_state = dispatch(&arc, "sync.state", &json!({}));
+    assert_eq!(sync_state["ok"], false);
+    let clients = arc.create_client("NoSync", vec!["sync".into()], None, "user");
+    assert!(clients.is_err(), "sync scope must no longer be accepted");
 }

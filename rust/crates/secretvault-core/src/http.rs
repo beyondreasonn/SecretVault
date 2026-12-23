@@ -1,30 +1,49 @@
-//! Minimal loopback Streamable HTTP transport for the local MCP server.
+//! Minimal local Streamable HTTP transport for the phone-hosted MCP server.
 //!
-//! Binds 127.0.0.1 only, requires per-client bearer tokens, validates Host and
-//! Origin headers, enforces body and header limits, rate-limits per token, and
-//! never exposes a public interface. Remote access uses the Cloudflare gateway.
+//! Loopback (`127.0.0.1`) is the default. An explicit opt-in LAN mode can bind
+//! the Wi-Fi interface, but rejects non-private peers, requires a Host header
+//! matching the device's local address, and still requires a per-client bearer
+//! token. There is no cloud gateway or public listener.
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::error::{Result, SvError};
 use crate::models::McpServerStatus;
 use crate::vault::Vault;
 
-#[derive(Debug)]
+const HTTP_WORKERS: usize = 4;
+const HTTP_QUEUE: usize = 16;
+
+#[derive(Debug, Clone, Copy)]
+struct ServerConfig {
+    allow_lan: bool,
+}
+
 pub struct HttpServerHandle {
     pub port: u16,
+    pub mode: &'static str,
+    pub bind_address: String,
+    pub lan_enabled: bool,
     stop: Arc<AtomicBool>,
-    join: Option<std::thread::JoinHandle<()>>,
+    sender: Option<std::sync::mpsc::SyncSender<TcpStream>>,
+    accept_join: Option<std::thread::JoinHandle<()>>,
+    workers: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl HttpServerHandle {
     pub fn stop(mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(j) = self.join.take() {
+        // Drop the sender so idle workers leave their receive loop.
+        self.sender.take();
+        if let Some(j) = self.accept_join.take() {
+            let _ = j.join();
+        }
+        for j in self.workers.drain(..) {
             let _ = j.join();
         }
     }
@@ -32,55 +51,131 @@ impl HttpServerHandle {
 
 impl Vault {
     pub fn start_http_server(self: &Arc<Self>, requested_port: u16) -> Result<McpServerStatus> {
+        self.start_http_server_with_mode(requested_port, false)
+    }
+
+    pub fn start_http_server_with_mode(
+        self: &Arc<Self>,
+        requested_port: u16,
+        allow_lan: bool,
+    ) -> Result<McpServerStatus> {
         {
             let guard = self
                 .http_server
                 .lock()
                 .map_err(|_| SvError::storage("server lock poisoned"))?;
             if let Some(h) = guard.as_ref() {
-                return Ok(self.http_status_with(Some(h.port)));
+                return Ok(self.http_status_with(Some(h)));
             }
         }
-        let listener = TcpListener::bind(("127.0.0.1", requested_port)).map_err(SvError::io)?;
+        let bind_addr = if allow_lan {
+            format!("0.0.0.0:{requested_port}")
+        } else {
+            format!("127.0.0.1:{requested_port}")
+        };
+        let listener = TcpListener::bind(&bind_addr).map_err(SvError::io)?;
         let port = listener.local_addr().map_err(SvError::io)?.port();
         listener.set_nonblocking(true).map_err(SvError::io)?;
+
         let stop = Arc::new(AtomicBool::new(false));
-        let stop_thread = stop.clone();
-        let vault = Arc::clone(self);
+        let config = ServerConfig { allow_lan };
+        let (sender, receiver) = sync_channel::<TcpStream>(HTTP_QUEUE);
+        let receiver = Arc::new(Mutex::new(receiver));
+
+        let mut workers = Vec::with_capacity(HTTP_WORKERS);
+        for idx in 0..HTTP_WORKERS {
+            let vault = Arc::clone(self);
+            let rx = Arc::clone(&receiver);
+            let stop_worker = Arc::clone(&stop);
+            let join = std::thread::Builder::new()
+                .name(format!("secretvault-mcp-worker-{idx}"))
+                .spawn(move || loop {
+                    if stop_worker.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let next = {
+                        let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.recv_timeout(Duration::from_millis(120))
+                    };
+                    match next {
+                        Ok(stream) => {
+                            let _ = handle_connection(&vault, stream, config);
+                        }
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                })
+                .map_err(SvError::io)?;
+            workers.push(join);
+        }
+
+        let stop_thread = Arc::clone(&stop);
+        let accept_sender = sender.clone();
         let join = std::thread::Builder::new()
-            .name("secretvault-mcp-http".into())
+            .name("secretvault-mcp-accept".into())
             .spawn(move || {
                 while !stop_thread.load(Ordering::SeqCst) {
                     match listener.accept() {
-                        Ok((stream, _addr)) => {
-                            let _ = handle_connection(&vault, stream);
+                        Ok((stream, peer)) => {
+                            let allowed = if config.allow_lan {
+                                is_private_or_loopback(peer.ip())
+                            } else {
+                                peer.ip().is_loopback()
+                            };
+                            if allowed {
+                                // Bounded queue: under burst load, drop new sockets
+                                // instead of allocating unbounded threads/memory.
+                                let _ = accept_sender.try_send(stream);
+                            }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(12));
+                            std::thread::sleep(Duration::from_millis(15));
                         }
-                        Err(_) => std::thread::sleep(Duration::from_millis(30)),
+                        Err(_) => std::thread::sleep(Duration::from_millis(35)),
                     }
                 }
             })
             .map_err(SvError::io)?;
+
+        let handle = HttpServerHandle {
+            port,
+            mode: if allow_lan { "lan" } else { "loopback" },
+            bind_address: if allow_lan {
+                "0.0.0.0".into()
+            } else {
+                "127.0.0.1".into()
+            },
+            lan_enabled: allow_lan,
+            stop,
+            sender: Some(sender),
+            accept_join: Some(join),
+            workers,
+        };
         let mut guard = self
             .http_server
             .lock()
             .map_err(|_| SvError::storage("server lock poisoned"))?;
-        *guard = Some(HttpServerHandle {
-            port,
-            stop,
-            join: Some(join),
-        });
+        *guard = Some(handle);
+        drop(guard);
         self.audit_conn(
             &self.conn.lock().unwrap_or_else(|e| e.into_inner()),
             "user",
             "mcp.server.start",
             "mcp_server",
             "",
-            &format!("port={port}"),
+            &format!(
+                "port={port};mode={}",
+                if allow_lan { "lan" } else { "loopback" }
+            ),
         )?;
-        Ok(self.http_status_with(Some(port)))
+        let status = {
+            let guard = self
+                .http_server
+                .lock()
+                .map_err(|_| SvError::storage("server lock poisoned"))?;
+            self.http_status_with(guard.as_ref())
+        };
+        Ok(status)
     }
 
     pub fn stop_http_server(&self) -> Result<McpServerStatus> {
@@ -105,16 +200,22 @@ impl Vault {
         Ok(self.http_status_with(None))
     }
 
-    fn http_status_with(&self, port: Option<u16>) -> McpServerStatus {
-        let running = port.is_some();
-        let port = port.unwrap_or(0);
+    fn http_status_with(&self, handle: Option<&HttpServerHandle>) -> McpServerStatus {
+        let running = handle.is_some();
+        let port = handle.map(|h| h.port).unwrap_or(0);
+        let (lan_enabled, mode) = handle
+            .map(|h| (h.lan_enabled, h.mode.to_string()))
+            .unwrap_or_else(|| (false, "loopback".to_string()));
         let (active, revoked) = {
             let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             let now = crate::now_ms();
-            let active: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM mcp_clients WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)",
-                [now], |r| r.get(0),
-            ).unwrap_or(0);
+            let active: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM mcp_clients WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)",
+                    [now],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
             let revoked: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM mcp_clients WHERE revoked_at IS NOT NULL",
@@ -124,29 +225,72 @@ impl Vault {
                 .unwrap_or(0);
             (active, revoked)
         };
+        let endpoint = if !running {
+            String::new()
+        } else if lan_enabled {
+            format!("http://<phone-lan-ip>:{port}/mcp")
+        } else {
+            format!("http://127.0.0.1:{port}/mcp")
+        };
+        let note = if !running {
+            "Server is stopped. Start it from MCP connections or the background service."
+                .to_string()
+        } else if lan_enabled {
+            format!("Opt-in private LAN mode: bind 0.0.0.0:{port}, non-private peers are rejected, Host must match the phone's local address, and a bearer token is required. Never port-forward this service to the internet. Revoked clients: {revoked}.")
+        } else {
+            format!("Loopback only (127.0.0.1:{port}). Requires a client bearer token created in SecretVault. Revoked clients: {revoked}. No cloud gateway or public listener.")
+        };
         McpServerStatus {
-            running, port,
-            endpoint: if running { format!("http://127.0.0.1:{port}/mcp") } else { String::new() },
+            running,
+            port,
+            endpoint,
             active_clients: active,
-            note: format!("Loopback only (127.0.0.1). Requires a client bearer token created in SecretVault. Revoked clients: {revoked}. Remote access is provided by the opt-in Cloudflare gateway, not by exposing this port."),
+            mode,
+            bind_address: if !running {
+                String::new()
+            } else if lan_enabled {
+                "0.0.0.0".into()
+            } else {
+                "127.0.0.1".into()
+            },
+            lan_enabled,
+            note,
         }
     }
 
     pub fn http_server_status(&self) -> Result<McpServerStatus> {
-        let port = {
-            let guard = self
-                .http_server
-                .lock()
-                .map_err(|_| SvError::storage("server lock poisoned"))?;
-            guard.as_ref().map(|h| h.port)
-        };
-        Ok(self.http_status_with(port))
+        let guard = self
+            .http_server
+            .lock()
+            .map_err(|_| SvError::storage("server lock poisoned"))?;
+        Ok(self.http_status_with(guard.as_ref()))
     }
 }
 
-fn handle_connection(vault: &Vault, mut stream: TcpStream) -> Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
-    stream.set_write_timeout(Some(Duration::from_secs(10))).ok();
+fn is_private_or_loopback(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4 == Ipv4Addr::LOCALHOST
+        }
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() {
+                return true;
+            }
+            let seg = v6.segments();
+            // fc00::/7 unique local, fe80::/10 link-local.
+            (seg[0] & 0xfe00) == 0xfc00 || (seg[0] & 0xffc0) == 0xfe80 || v6 == Ipv6Addr::LOCALHOST
+        }
+    }
+}
+
+fn handle_connection(vault: &Vault, mut stream: TcpStream, config: ServerConfig) -> Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(4))).ok();
+    stream.set_write_timeout(Some(Duration::from_secs(5))).ok();
+    let local_ip = stream
+        .local_addr()
+        .ok()
+        .map(|a| a.ip().to_string())
+        .unwrap_or_default();
     let mut buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 2048];
     let header_end;
@@ -196,21 +340,36 @@ fn handle_connection(vault: &Vault, mut stream: TcpStream) -> Result<()> {
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
         }
     }
-    // DNS-rebinding / CSRF hardening for the loopback listener.
-    if let Some(host) = headers.get("host") {
-        let h = host.split(':').next().unwrap_or("").to_ascii_lowercase();
-        if h != "127.0.0.1" && h != "localhost" && h != "[::1]" {
-            return respond(
-                &mut stream,
-                403,
-                "application/json",
-                br#"{"error":"invalid host"}"#,
-            );
-        }
+    // DNS-rebinding / CSRF hardening. Loopback only accepts loopback host names;
+    // LAN mode only accepts the exact local IP the socket was reached on.
+    let host_header = headers.get("host").cloned().unwrap_or_default();
+    let host_only = host_without_port(&host_header).to_ascii_lowercase();
+    let host_ok = if config.allow_lan {
+        host_only == "127.0.0.1"
+            || host_only == "localhost"
+            || host_only == "::1"
+            || host_only == "[::1]"
+            || (!local_ip.is_empty() && host_only == local_ip.to_ascii_lowercase())
+    } else {
+        host_only == "127.0.0.1" || host_only == "localhost" || host_only == "[::1]"
+    };
+    if !host_header.is_empty() && !host_ok {
+        return respond(
+            &mut stream,
+            403,
+            "application/json",
+            br#"{"error":"invalid host"}"#,
+        );
     }
     if let Some(origin) = headers.get("origin") {
-        let ok = origin.starts_with("http://127.0.0.1") || origin.starts_with("http://localhost");
-        if !ok {
+        let lower = origin.to_ascii_lowercase();
+        let loopback_origin =
+            lower.starts_with("http://127.0.0.1") || lower.starts_with("http://localhost");
+        let lan_origin = config.allow_lan
+            && !local_ip.is_empty()
+            && (lower == format!("http://{}", local_ip.to_ascii_lowercase())
+                || lower.starts_with(&format!("http://{}:", local_ip.to_ascii_lowercase())));
+        if !loopback_origin && !lan_origin {
             return respond(
                 &mut stream,
                 403,
@@ -329,7 +488,7 @@ fn handle_connection(vault: &Vault, mut stream: TcpStream) -> Result<()> {
     let auth = match vault.authenticate_token(token) {
         Ok(a) => a,
         Err(_) => {
-            // Count unauthenticated failures against a loopback bucket to blunt token guessing.
+            // Count unauthenticated failures against a shared bucket to blunt guessing.
             let _ = vault.check_rate_limit("http_unauth", 60, 60_000);
             let mut hdrs = [(
                 "WWW-Authenticate",
@@ -392,6 +551,17 @@ fn handle_connection(vault: &Vault, mut stream: TcpStream) -> Result<()> {
         Some(json) => respond(&mut stream, 200, "application/json", json.as_bytes()),
         None => respond(&mut stream, 202, "application/json", b""),
     }
+}
+
+fn host_without_port(host: &str) -> &str {
+    let trimmed = host.trim();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        // [::1]:port -> [::1]
+        if let Some(end) = rest.find(']') {
+            return &trimmed[..end + 2];
+        }
+    }
+    trimmed.split(':').next().unwrap_or(trimmed)
 }
 
 fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {

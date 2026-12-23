@@ -45,10 +45,16 @@ private val FILTER_LAYERS = listOf("all", "raw", "processed", "long_term", "deci
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MemoriesScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onGoCapture: () -> Unit) {
+fun MemoriesScreen(
+    repo: VaultRepository,
+    onOpenMemory: (String) -> Unit,
+    onGoCapture: () -> Unit,
+    initialFolder: String = "",
+) {
     val scope = rememberCoroutineScope()
     val runner = remember { ActionRunner(scope) }
     var layer by remember { mutableStateOf("all") }
+    var folder by remember { mutableStateOf(initialFolder) }
     var queryText by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -58,15 +64,21 @@ fun MemoriesScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onGoCa
         runner.run({ loading = it }, { error = it }) {
             val args = JSONObject().put("limit", 200)
             if (layer != "all") args.put("layer", layer)
+            if (folder.isNotBlank()) args.put("folder", folder.trim())
             if (queryText.isNotBlank()) args.put("query", queryText.trim())
             items = repo.callArray("memories.list", args).objects()
         }
     }
-    LaunchedEffect(layer) { load() }
+    LaunchedEffect(layer, initialFolder) {
+        folder = initialFolder
+        load()
+    }
 
-    SvScaffold(title = "Memories", subtitle = "${items.size} shown") { padding ->
+    SvScaffold(title = "Memory browser", subtitle = "${items.size} shown${if (folder.isNotBlank()) " · $folder" else ""}") { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             SvTextField(queryText, { queryText = it }, "Filter within list")
+            Spacer(Modifier.height(6.dp))
+            SvTextField(folder, { folder = it }, "Folder path (empty = all folders)")
             Spacer(Modifier.height(8.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("all", "raw", "long_term", "decision", "processed").forEach { l ->
@@ -117,6 +129,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
     var editTitle by remember { mutableStateOf("") }
     var editContent by remember { mutableStateOf("") }
     var editTags by remember { mutableStateOf("") }
+    var editFolder by remember { mutableStateOf("") }
     var showDelete by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
@@ -137,8 +150,8 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
     }
 
     SvScaffold(
-        title = "Memory",
-        subtitle = detail?.str("id")?.take(12)?.let { "$it…" } ?: "Loading",
+        title = "Memory details",
+        subtitle = detail?.str("title")?.take(42)?.ifBlank { "Loading" } ?: "Loading",
         onBack = onBack,
         actions = {
             val d = detail
@@ -147,6 +160,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                     editTitle = d.str("title")
                     editContent = d.str("content")
                     editTags = d.arr("tags").let { a -> (0 until a.length()).mapNotNull { a.optString(it).ifBlank { null } }.joinToString(", ") }
+                    editFolder = d.str("folder")
                     editing = !editing
                 }) { Text(if (editing) "Close edit" else "Edit") }
             }
@@ -172,6 +186,10 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                     Pill(d.str("status"), if (d.str("status") == "needs_review") Amber else Mint)
                     if (d.optBoolean("locked")) Pill("locked", Amber)
                     if (d.str("sensitivity") != "normal") Pill(d.str("sensitivity"), Rose)
+                }
+                if (d.str("folder").isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Folder · ${d.str("folder")}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Spacer(Modifier.height(12.dp))
                 if (!editing) {
@@ -204,6 +222,8 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                         SvTextField(editContent, { editContent = it }, "Content", singleLine = false, minLines = 6, maxLines = 16)
                         Spacer(Modifier.height(8.dp))
                         SvTextField(editTags, { editTags = it }, "Tags, comma separated")
+                        Spacer(Modifier.height(8.dp))
+                        SvTextField(editFolder, { editFolder = it }, "Folder path")
                         Spacer(Modifier.height(10.dp))
                         PrimaryButton("Save changes", loading = busy, onClick = {
                             runner.run({ busy = it }, { error = it }) {
@@ -211,6 +231,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                                     .put("title", editTitle)
                                     .put("content", editContent)
                                     .put("tags", org.json.JSONArray(editTags.split(',').map { it.trim() }.filter { it.isNotEmpty() }))
+                                    .put("folder", editFolder.trim())
                                     .put("change_reason", "mobile edit")
                                 repo.call("memories.update", JSONObject().put("id", memoryId).put("patch", patch))
                                 editing = false

@@ -10,8 +10,8 @@ use crate::now_ms;
 use crate::processing;
 use crate::tokenize;
 use crate::vault::{
-    clean_title, contains_ci, validate_enum, validate_unit, RawMemory, Vault, MAX_CONTENT_CHARS,
-    MAX_SOURCE_REF_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, MEMORY_STATUSES,
+    clean_title, contains_ci, normalize_folder, validate_enum, validate_unit, RawMemory, Vault,
+    MAX_CONTENT_CHARS, MAX_SOURCE_REF_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, MEMORY_STATUSES,
 };
 
 impl Vault {
@@ -27,6 +27,7 @@ impl Vault {
         summary: &str,
         source_type: &str,
         source_ref: &str,
+        folder: &str,
         project_id: Option<&str>,
         status: &str,
         sensitivity: &str,
@@ -42,18 +43,17 @@ impl Vault {
     ) -> Result<()> {
         let content_hash = self.crypto.content_hash(title, content);
         conn.execute(
-            "INSERT INTO memories(id,kind,layer,title_enc,content_enc,summary_enc,source_type,source_ref_enc,project_id,status,sensitivity,locked,pinned,importance,confidence,deleted_at,created_at,updated_at,revision,content_hash)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,NULL,?16,?17,?18,?19)",
+            "INSERT INTO memories(id,kind,layer,title_enc,content_enc,summary_enc,source_type,source_ref_enc,folder_enc,project_id,status,sensitivity,locked,pinned,importance,confidence,deleted_at,created_at,updated_at,revision,content_hash)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,NULL,?17,?18,?19,?20)",
             params![
                 id, kind, layer, self.enc(title)?, self.enc(content)?, self.enc(summary)?,
-                source_type, self.enc(source_ref)?, project_id, status, sensitivity,
+                source_type, self.enc(source_ref)?, self.enc(folder)?, project_id, status, sensitivity,
                 locked as i64, pinned as i64, importance, confidence, created_at, updated_at, revision, content_hash
             ],
         )?;
         let tags = self.set_memory_tags(conn, id, tags)?;
         self.set_memory_entities(conn, id, entities)?;
         self.rebuild_tokens(conn, id, title, content, summary, source_ref, &tags)?;
-        self.outbox_conn(conn, "memory", id, "upsert")?;
         Ok(())
     }
 
@@ -143,6 +143,7 @@ impl Vault {
         let content = tokenize::sanitize_text(input.content.trim(), MAX_CONTENT_CHARS);
         let title_raw = tokenize::sanitize_text(input.title.trim(), MAX_TITLE_CHARS);
         let source_ref = tokenize::sanitize_text(input.source_ref.trim(), MAX_SOURCE_REF_CHARS);
+        let folder = normalize_folder(input.folder.as_deref().unwrap_or(""))?;
         if content.is_empty() && source_ref.is_empty() {
             return Err(SvError::invalid("content or source_ref is required"));
         }
@@ -206,6 +207,7 @@ impl Vault {
             &summary,
             &source_type,
             &source_ref,
+            &folder,
             project_id.as_deref(),
             &status,
             &sensitivity,
@@ -260,6 +262,7 @@ impl Vault {
         let mut layer = raw.layer.clone();
         let mut source_type = raw.source_type.clone();
         let mut source_ref = self.dec(&raw.source_ref_enc)?;
+        let mut folder = self.dec(&raw.folder_enc)?;
         let mut project_id = raw.project_id.clone();
         let mut sensitivity = raw.sensitivity.clone();
         let mut locked = raw.locked;
@@ -310,6 +313,12 @@ impl Vault {
         }
         if let Some(s) = &patch.source_ref {
             source_ref = tokenize::sanitize_text(s.trim(), MAX_SOURCE_REF_CHARS);
+        }
+        if let Some(f) = &patch.folder {
+            let clean = normalize_folder(f)?;
+            if clean != folder {
+                folder = clean;
+            }
         }
         if patch.clear_project {
             project_id = None;
@@ -371,7 +380,8 @@ impl Vault {
             || patch.project_id.is_some()
             || patch.clear_project
             || patch.source_ref.is_some()
-            || patch.source_type.is_some();
+            || patch.source_type.is_some()
+            || patch.folder.is_some();
         if !text_changed && !explicit_meta_change && tags.is_none() {
             return self.detail_conn(conn, &raw);
         }
@@ -393,11 +403,11 @@ impl Vault {
         let new_hash = self.crypto.content_hash(&title, &content);
         let new_revision = raw.revision + 1;
         conn.execute(
-            "UPDATE memories SET kind=?1,layer=?2,title_enc=?3,content_enc=?4,summary_enc=?5,source_type=?6,source_ref_enc=?7,project_id=?8,status=?9,sensitivity=?10,locked=?11,pinned=?12,importance=?13,confidence=?14,updated_at=?15,revision=?16,content_hash=?17 WHERE id=?18",
+            "UPDATE memories SET kind=?1,layer=?2,title_enc=?3,content_enc=?4,summary_enc=?5,source_type=?6,source_ref_enc=?7,folder_enc=?8,project_id=?9,status=?10,sensitivity=?11,locked=?12,pinned=?13,importance=?14,confidence=?15,updated_at=?16,revision=?17,content_hash=?18 WHERE id=?19",
             params![
                 kind, layer, self.enc(&title)?, self.enc(&content)?, self.enc(&summary)?, source_type,
-                self.enc(&source_ref)?, project_id, status, sensitivity, locked as i64, pinned as i64,
-                importance, confidence, now, new_revision, new_hash, id
+                self.enc(&source_ref)?, self.enc(&folder)?, project_id, status, sensitivity,
+                locked as i64, pinned as i64, importance, confidence, now, new_revision, new_hash, id
             ],
         )?;
         let normalized_tags = self.set_memory_tags(conn, id, &final_tags)?;
@@ -416,7 +426,6 @@ impl Vault {
             &source_ref,
             &normalized_tags,
         )?;
-        self.outbox_conn(conn, "memory", id, "upsert")?;
         self.audit_conn(
             conn,
             actor,
@@ -467,7 +476,6 @@ impl Vault {
             "UPDATE memories SET deleted_at=?1,status='archived' WHERE id=?2",
             params![now, id],
         )?;
-        self.outbox_conn(&conn, "memory", id, "delete")?;
         self.audit_conn(&conn, actor, "memory.delete", "memory", id, "soft_delete")?;
         Ok(())
     }
@@ -487,7 +495,6 @@ impl Vault {
             "UPDATE memories SET deleted_at=NULL,status='active',updated_at=?1,revision=revision+1 WHERE id=?2",
             params![now, id],
         )?;
-        self.outbox_conn(&tx, "memory", id, "upsert")?;
         self.audit_conn(&tx, actor, "memory.restore", "memory", id, "")?;
         let updated = self.fetch_raw_memory(&tx, id, false)?;
         let detail = self.detail_conn(&tx, &updated)?;
@@ -552,7 +559,6 @@ impl Vault {
             &source_ref,
             &tags,
         )?;
-        self.outbox_conn(&tx, "memory", memory_id, "upsert")?;
         self.audit_conn(
             &tx,
             actor,
@@ -665,6 +671,7 @@ impl Vault {
                 &dsummary,
                 "derived",
                 &dsource,
+                "",
                 raw.project_id.as_deref(),
                 "needs_review",
                 &raw.sensitivity,
@@ -772,7 +779,6 @@ impl Vault {
                 }
             }
         }
-        self.outbox_conn(conn, "memory", memory_id, "upsert")?;
         Ok(ProcessResult {
             memory_id: memory_id.to_string(),
             summary,
@@ -844,7 +850,6 @@ impl Vault {
             "user",
             "",
         )?;
-        self.outbox_conn(&conn, "memory", duplicate_id, "delete")?;
         self.audit_conn(
             &conn,
             actor,
