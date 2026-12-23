@@ -1,0 +1,37 @@
+{
+  "scope": "v0.1.0 polish pass report",
+  "status": "delivered_and_verified",
+  "attempted_at_utc": "2026-12-23T07:53:04Z",
+  "http_status": 200,
+  "message_chars": 1974,
+  "discord_message_id": "1585203571278880900",
+  "discord_channel_id": "1583004290879066243",
+  "discord_channel_name": "Video",
+  "discord_timestamp": "2026-12-23T07:53:03.051000+00:00",
+  "webhook_id_prefix": "15794055",
+  "webhook_fingerprint_sha256_10": "29e76a1cec",
+  "webhook_source": "active webhook recovered read-only from local OpenCode DB freed pages/WAL; previous Henka-session webhook rows were not present (same disclosed channel fallback as baseline delivery)",
+  "verified_via_get": {
+    "http_status": 200,
+    "content_chars": 1974,
+    "discord_timestamp": "2026-12-23T07:53:03.051000+00:00",
+    "attachments": [],
+    "verified_at_utc": "2026-12-23T07:53:04Z"
+  },
+  "content_checks": {
+    "apk_sha256": true,
+    "branch_named": true,
+    "tests_reported": true,
+    "limitations_disclosed": true,
+    "local_link": true,
+    "release_link": true
+  },
+  "artifacts": {
+    "apk": {
+      "name": "SecretVault-0.1.0-arm64-release.apk",
+      "bytes": 10139528,
+      "sha256": "53debf21b9263f49287811f3386e0c7e434001d41234d364cd4a042caaf21760"
+    }
+  },
+  "webhook_url": "intentionally not stored; never logged"
+}
