@@ -19,7 +19,6 @@ base64.workspace = true
 zeroize.workspace = true
 argon2.workspace = true
 uuid.workspace = true
-zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 tempfile = "3"

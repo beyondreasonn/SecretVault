@@ -2,44 +2,60 @@
 
 ## Design measures
 
-- **Rust release profile:** `opt-level = "s"`, LTO, single codegen unit, panic abort, stripped JNI `.so` (about 2.3 MB) to keep APK/RAM overhead low.
+- **Rust release profile:** `opt-level = "s"`, LTO, single codegen unit, panic abort, stripped JNI `.so` to keep APK/RAM overhead low.
 - **Bounded concurrency:** HTTP MCP uses a 4-worker pool with queue capacity 16; no unbounded thread-per-connection; SQLite writes are transactional.
-- **Bounded memory:** 64 MiB derived-document cache per vault, dropped on lock and invalidated on updates; ZIP decompression reads bounded chunks and enforces byte/ratio limits; file-picker staging is bounded while streaming (16 MiB starter ZIP, 25 MB notes/attachments, 120 MiB backup read) and stale cache files are cleaned on repository startup.
+- **Bounded memory:** 64 MiB derived-document cache per vault, dropped on lock and invalidated on updates; file-picker/import staging is bounded while streaming (25 MB notes/attachments, 120 MiB backup read) and stale cache files are cleaned on repository startup.
 - **Rust-side aggregate queries for UI lists:** `folders.list` (`Vault::folder_overview`) scans only folder/source/updated metadata, decrypts folder names in Rust and returns real folder counts instead of shipping up to 500 full memory records over JNI; `documents.list` (`Vault::list_documents`) filters documents server-side and decrypts only matching documents. Both replace Kotlin-side filtering/counting of `memories.list`.
-- **Lazy/paginated UI:** screens load via `ActionRunner`/coroutines off the main thread (`VaultRepository` wraps JNI calls in `Dispatchers.IO`); lists request limits (e.g. 20–500) and render lazily; attachments and document content load on demand; temp-cache walks/deletes run on `Dispatchers.IO`; no telemetry/network libraries.
-- **Search completeness with caching:** previous recency-window candidate caps were removed; older memories are included. The candidate scan selects lightweight metadata (no encrypted body) and loads/decrypts bodies only on cache miss, stops scanning after `offset + limit`, and folder-only views skip tag decryption. Added indexes cover project/layer and common filters. The derived-doc feature-cache hash no longer depends on ciphertext length.
-- **Visual/asset budget:** five static ~34 KB Outfit subsets (~180 KB total) and 101 compact vector drawables (~404 KB total) replace Material Icons Core; illustrations are drawn with Compose Canvas (no bitmap assets). Static cosmic background/star field avoids animation loops.
+- **Scoped graph queries in Rust:** `graph` validates the requested project in SQL, filters `project_id` plus locked/sensitive flags in SQL, loads project metadata only for projects in scope, bulk-fetches entities/relationships with bounded `IN` queries and caps edges at `limit * 8`. The UI requests at most 90 nodes and excludes locked/sensitive memories by default. Project and global graphs share the same code path with explicit scope metadata, so a project graph never decrypts or ships unrelated projects' nodes.
+- **Schema version 3 indexes:** additive indexes cover project/layer and common filter/graph lookups; the migration from v2 is additive and preserves existing memories/folders/projects (including clearing the old Starter folder label if present).
+- **Lazy/paginated UI:** screens load via `ActionRunner`/coroutines off the main thread (`VaultRepository` wraps JNI calls in `Dispatchers.IO`); lists request limits and render lazily; attachments and document content load on demand; temp-cache walks/deletes run on `Dispatchers.IO`; no telemetry/network libraries.
+- **Search completeness with caching:** previous recency-window candidate caps were removed; older memories are included. The candidate scan selects lightweight metadata (no encrypted body) and loads/decrypts bodies only on cache miss, stops scanning after `offset + limit`, and folder-only views skip tag decryption. The derived-doc feature-cache hash no longer depends on ciphertext length.
+- **Graph rendering budget:** deterministic radial layout (no force simulation loop), `Canvas` remember-cached `Paint`/brushes and projected layout, label throttling/dedup on dense graphs, and an accessible lazy memory list beneath the canvas for large graphs.
+- **Lifecycle/UI responsiveness:** `ActionRunner` cancels superseded work and ignores stale results so rapid tab/screen switching cannot queue stale JNI work; skeleton/list states avoid animation when reduced motion is active; `GraphScreen` uses remembered state and caps requested nodes.
+- **Visual/asset budget:** five static ~34 KB Outfit subsets (~180 KB total) and 101 compact vector drawables (~404 KB total) replace Material Icons Core; illustrations are drawn with Compose Canvas (no bitmap assets); launcher icon layers are vectors; static cosmic background/star field avoids animation loops.
 - **Startup:** Compose graph is in-process over a single JNI JSON dispatcher; Rust vault opens only on unlock; service starting is deferred to user action unless boot recovery was explicitly enabled.
 
-## Host measurements (Linux container, release build)
+## Host benchmark: before vs after overhaul
 
-Measured on **2026-12-23** with `rust/target/release/secretvault benchmark --count N --queries 100` on this development environment (Linux aarch64 shared container, release profile, rusqlite 0.41.1 / bundled SQLite 3.54.1). This is the Rust core/CLI benchmark, not an Android UI/JNI measurement. Raw JSON is intentionally not committed to the repository; the synthetic workload is deterministic and reproducible with the command above.
+Captured on **2026-12-23** with the release CLI benchmark in the same aarch64 Linux shared container:
 
-| Memories | Capture avg / p95 (ms) | DB size | Peak RSS (host) | Indexing total | Local search p50 keyword / semantic / hybrid (ms) | Global search p50 k / s / h (ms) |
-|---:|---:|---:|---:|---:|---:|---:|
-| 250 | 6.22 / 19.52 | 3.67 MB | 9.0 MB | 1.56 s | 1.77 / 1.59 / 1.59 | 3.11 / 2.49 / 2.51 |
-| 1,000 | 8.65 / 25.26 | 14.23 MB | 13.3 MB | 8.65 s | 4.64 / 2.87 / 2.85 | 14.69 / 7.03 / 6.65 |
-| 5,000 | 25.05 / 51.60 | 70.85 MB | 36.8 MB | 125.24 s | 39.28 / 20.97 / 20.60 | 93.29 / 42.96 / 37.74 |
+```bash
+rust/target/release/secretvault benchmark --count 600 --queries 60
+```
 
-### UI aggregate queries (same benchmark runs, 20 samples each)
+Both JSON captures use the same synthetic deterministic workload: 600 memories with tags, projects and decision lines; 60 timed queries per search mode (local project-filtered and global, `limit=10`); 20 samples each for `folders.list`/`documents.list`; 10 samples each for project and global graph queries. "Before" is baseline commit `8241190`; "after" includes the scoped graph rewrite, schema v3 indexes, Starter removal and UI/aggregate changes. Search cache is warm after the first (cold) query.
 
-| Memories | `folders.list` p50 / p95 (ms) | `documents.list` p50 / p95 (ms) |
-|---:|---:|---:|
-| 250 | 0.28 / 0.33 | 0.29 / 0.32 |
-| 1,000 | 1.10 / 1.63 | 0.64 / 0.78 |
-| 5,000 | 12.01 / 13.87 | 9.09 / 9.53 |
+| Metric (600 memories) | Before p50 / p95 (ms) | After p50 / p95 (ms) | Change p50 / p95 |
+|---|---:|---:|---:|
+| Capture (mean 7.33 → 5.90 ms) | 6.02 / 19.32 | 4.42 / 19.99 | −27% / +3% (p95 noise) |
+| Indexing total (600 captures) | 4,395 ms total | 3,540 ms total | −19% |
+| Local search hybrid | 2.25 / 5.14 | 1.86 / 2.03 | −17% / −61% |
+| Local search keyword | 2.32 / 5.00 | 2.49 / 3.62 | +7% / −28% |
+| Local search semantic | 2.13 / 5.33 | 1.86 / 2.12 | −13% / −60% |
+| Global search hybrid | 4.29 / 7.91 | 4.11 / 4.53 | −4% / −43% |
+| Global search keyword | 6.84 / 9.62 | 6.69 / 7.62 | −2% / −21% |
+| Global search semantic | 5.03 / 9.01 | 4.19 / 4.89 | −17% / −46% |
+| `folders.list` | 0.679 / 2.031 | 0.679 / 0.746 | 0% / −63% |
+| `documents.list` (0 items) | 0.410 / 0.448 | 0.464 / 0.522 | +13% / +17% (sub-ms) |
+| Project graph (121 nodes, 276 edges) | 5.85 / 11.31 | 5.96 / 6.25 | +2% / −45% |
+| Global graph (124 nodes, 379 edges) | 7.78 / 11.70 | 8.44 / 8.81 | +8% / −25% |
+| Database size | 8,904,704 bytes | 9,338,880 bytes | +434,176 bytes (~4.9%) |
+| Peak RSS | 11,668 KB | 11,636 KB | −32 KB |
 
-Notes:
+Graph payload sizes were nearly unchanged (project 91,078 → 91,171 bytes; global 114,517 → 114,572 bytes) because the synthetic workload's project graph and global graph include most of the same synthetic records; the added scope/truncation metadata is tiny. The database growth comes from the additive schema v3 indexes. Capture mean improved and indexing time dropped ~19%, while p95 capture stayed around 20 ms. Keyword local p50 and global graph p50 rose slightly within run-to-run noise, while tail latencies (p95) dropped substantially across search and graph queries.
 
-- Local search samples use `limit=10` plus a project filter; global search scans all eligible memories (`limit=10`, 25 queries per mode). Warm p50 excludes the first (cold) query; use the benchmark JSON output for cold/p95/max fields.
-- The synthetic notes-only workload has no document-kind memories, so `documents.list` returns zero items there; its timing reflects the filtered query scan, not decrypting a full document list. The UI benefit is structural: Kotlin no longer fetches and filters up to 500 full memory rows, and real vaults only decrypt matching documents.
-- Capture average/p95 includes processing/indexing work. The shared container is subject to CPU/IO contention, so absolute timings vary between runs; compare scaling and order of magnitude rather than treating these as phone benchmarks.
-- These are **host** measurements in a shared container, **not** Android device measurements. Real phone latency, RAM, battery, thermal behavior and startup time depend on the device, Android version and thermal/battery state and were **not measured** here (no device/emulator/adb/display available).
-- Battery impact is expected to come mainly from the foreground MCP service and active client requests; idle battery drain was not measurable in this environment. Stop the service when not needed to avoid keeping the process alive.
+Notes and limits:
+
+- These are **host** measurements in a shared container, **not Android phone measurements**. Absolute latency, RAM, battery, thermal behavior and UI/JNI startup time depend on the device, Android version and state and were **not measured** here (no device/emulator/adb/display available).
+- Both captures are single-run snapshots ~16 minutes apart; the container shares CPU/IO and absolute timings vary between runs. Compare direction and order of magnitude, not exact percentages.
+- Search samples use `limit=10`; local search applies a project filter and global search scans all eligible memories. Warm p50 excludes the first (cold) query; the raw JSON contains cold/p95/max fields and is not committed to the repository.
+- The synthetic notes-only workload has no document-kind memories, so `documents.list` returns zero items; its sub-millisecond timing reflects the filtered query scan, not decrypting a full document list. The structural UI benefit is that Kotlin no longer fetches/filters up to 500 full memory rows.
+- Battery impact is expected to come mainly from the foreground MCP service and active client requests; idle battery drain was not measurable in this environment. Stop the service when not needed.
+- Release APK size and host binary size are rebuild-dependent; measure the final artifact in the release checklist.
 
 ## Scaling guidance
 
 - Search cost is linear in the number of eligible memories for semantic/global scans; keyword search benefits from blind-token prefiltering. For very large vaults, use filters (folder, project, kind, layer) and paginate UI lists.
-- Capture/indexing cost grows with processing (tokenization, entities, vectors); capture with `run_processing` disabled in bulk imports where appropriate (starter import uses deterministic processing within one transaction).
+- Capture/indexing cost grows with processing (tokenization, entities, vectors); capture with `run_processing` disabled in bulk imports where appropriate.
 - Folder overview decrypts each folder field and is O(memories); for very large vaults prefer `memories.list` filters for per-folder browsing. `documents.list` is capped at 500 most-recent items.
-- Release APK size and host binary measurements are rebuild-dependent; verify the final artifact size/contents in the release checklist rather than relying on historical numbers.
+- Project graph queries are bounded by project membership and `max_nodes`; global graph queries scan all eligible memories. Very large graphs are truncated by the node/edge caps, with a truncation indicator in the UI.

@@ -6,7 +6,7 @@ use rusqlite::Connection;
 
 use crate::error::Result;
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -194,6 +194,23 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
     // Cloud sync was removed in favor of phone-only operation; drop the legacy
     // outbox so no stale change records remain on disk.
     conn.execute_batch("DROP TABLE IF EXISTS sync_outbox;")?;
+
+    // v3: focused scoped-graph and list indexes. Purely additive; existing
+    // encrypted rows and project assignments are never rewritten.
+    conn.execute_batch(
+        "
+        CREATE INDEX IF NOT EXISTS idx_memories_project_updated
+            ON memories(project_id, deleted_at, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_memories_active_updated
+            ON memories(deleted_at, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_memory_entities_memory
+            ON memory_entities(memory_id, entity_id);
+        CREATE INDEX IF NOT EXISTS idx_relationships_from_to
+            ON relationships(from_id, to_id);
+        CREATE INDEX IF NOT EXISTS idx_relationships_to_from
+            ON relationships(to_id, from_id);
+        ",
+    )?;
 
     let current: Option<String> = conn
         .query_row(

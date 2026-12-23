@@ -6,6 +6,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -47,6 +49,7 @@ import kotlinx.coroutines.launch
  * gem wordmark, original aurora mountain hero, one primary action, honest local-only
  * promises.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OnboardingScreen(repo: VaultRepository, onUnlocked: () -> Unit) {
     val context = LocalContext.current
@@ -133,11 +136,14 @@ fun OnboardingScreen(repo: VaultRepository, onUnlocked: () -> Unit) {
                         icon = SvIcons.folder_managed,
                         tint = Amber,
                         title = "Start organized",
-                        detail = "Bundled Starter Vault or bring Markdown",
+                        detail = "Create projects and capture notes, links or files",
                     )
                 } else {
                     Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Pill("Vault on device", Cyan)
                         Pill("No account", Mint)
                     }
@@ -222,7 +228,10 @@ fun OnboardingScreen(repo: VaultRepository, onUnlocked: () -> Unit) {
             }
 
             Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Pill("Offline-first", Cyan)
                 Pill("Phone-hosted MCP", VioletBright)
                 Pill("Free", Mint)

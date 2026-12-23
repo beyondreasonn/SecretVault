@@ -1,7 +1,10 @@
 package com.secretvault.app.ui
 
 import android.content.Context
+import android.database.ContentObserver
 import android.media.SoundPool
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -12,8 +15,13 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -325,15 +333,42 @@ private val SvShapes = Shapes(
 )
 
 @Composable
-fun SecretVaultTheme(settings: AppSettings, sound: SoundCues?, content: @Composable () -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val systemReducedMotion = remember {
+private fun rememberSystemReducedMotion(): Boolean {
+    val context = LocalContext.current
+    val resolver = context.contentResolver
+    fun readScale(): Boolean = try {
+        Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    } catch (_: Exception) {
+        false
+    }
+    var reduced by remember { mutableStateOf(readScale()) }
+    DisposableEffect(resolver) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                reduced = readScale()
+            }
+        }
         try {
-            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+            resolver.registerContentObserver(
+                Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
+                false,
+                observer,
+            )
         } catch (_: Exception) {
-            false
+        }
+        onDispose {
+            try {
+                resolver.unregisterContentObserver(observer)
+            } catch (_: Exception) {
+            }
         }
     }
+    return reduced
+}
+
+@Composable
+fun SecretVaultTheme(settings: AppSettings, sound: SoundCues?, content: @Composable () -> Unit) {
+    val systemReducedMotion = rememberSystemReducedMotion()
     val dark = when (settings.themeMode) {
         ThemeMode.DARK -> true
         ThemeMode.LIGHT -> false

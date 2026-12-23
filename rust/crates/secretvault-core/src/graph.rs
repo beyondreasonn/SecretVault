@@ -34,6 +34,21 @@ impl Vault {
                 );
             }
         }
+        // A scoped graph must prove its project exists even when empty, so an
+        // invalid/deleted project can never be mistaken for the global graph.
+        let scoped_project: Option<(String, String)> = if let Some(p) = pid.as_deref() {
+            let name_enc: String = conn
+                .query_row("SELECT name_enc FROM projects WHERE id=?1", [p], |r| {
+                    r.get(0)
+                })
+                .map_err(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => SvError::not_found("project"),
+                    other => SvError::from(other),
+                })?;
+            Some((p.to_string(), self.dec(&name_enc)?))
+        } else {
+            None
+        };
         let limit = max_memories.unwrap_or(120).clamp(10, 300);
         let mut sql = format!("{MEMORY_SELECT} WHERE m.deleted_at IS NULL");
         let mut vals: Vec<rusqlite::types::Value> = Vec::new();
@@ -43,7 +58,7 @@ impl Vault {
         if !include_locked {
             sql.push_str(" AND m.locked=0");
         }
-        if let Some(p) = &pid {
+        if let Some((p, _)) = &scoped_project {
             sql.push_str(" AND m.project_id=?");
             vals.push(rusqlite::types::Value::Text(p.clone()));
         }
@@ -63,22 +78,35 @@ impl Vault {
         let mut edges = Vec::new();
         let mut memory_ids = HashSet::new();
         let mut project_ids = HashSet::new();
-        let mut project_nodes: HashMap<String, GraphNode> = HashMap::new();
+        if let Some((p, _)) = &scoped_project {
+            project_ids.insert(p.clone());
+        }
+        for raw in &raws {
+            memory_ids.insert(raw.id.clone());
+            if let Some(pid) = &raw.project_id {
+                project_ids.insert(pid.clone());
+            }
+        }
 
-        // Fetch project metadata once for labels.
+        // Fetch project metadata only for projects actually in scope.
         let mut project_meta: HashMap<String, String> = HashMap::new();
-        {
-            let mut pstmt = conn.prepare("SELECT id,name_enc FROM projects")?;
-            let prows =
-                pstmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-            for p in prows {
-                let (id, name_enc) = p?;
-                project_meta.insert(id, self.dec(&name_enc)?);
+        if let Some((p, name)) = &scoped_project {
+            project_meta.insert(p.clone(), name.clone());
+        }
+        for p in &project_ids {
+            if project_meta.contains_key(p) {
+                continue;
+            }
+            if let Ok(name_enc) =
+                conn.query_row("SELECT name_enc FROM projects WHERE id=?1", [p], |r| {
+                    r.get::<_, String>(0)
+                })
+            {
+                project_meta.insert(p.clone(), self.dec(&name_enc)?);
             }
         }
 
         for raw in &raws {
-            memory_ids.insert(raw.id.clone());
             let title = self.dec(&raw.title_enc)?;
             let node_type = match raw.layer.as_str() {
                 "decision" | "historical_decision" => "decision",
@@ -102,25 +130,6 @@ impl Vault {
                 locked: raw.locked,
             });
             if let Some(pid) = &raw.project_id {
-                project_ids.insert(pid.clone());
-                if !project_nodes.contains_key(pid) {
-                    let pname = project_meta
-                        .get(pid)
-                        .cloned()
-                        .unwrap_or_else(|| "Project".into());
-                    let pnode = GraphNode {
-                        id: pid.clone(),
-                        label: pname,
-                        node_type: "project".into(),
-                        layer: None,
-                        kind: None,
-                        project_id: Some(pid.clone()),
-                        weight: 1.4,
-                        inferred: false,
-                        locked: false,
-                    };
-                    project_nodes.insert(pid.clone(), pnode);
-                }
                 edges.push(GraphEdge {
                     id: format!("belongs:{}:{}", raw.id, pid),
                     from: raw.id.clone(),
@@ -132,25 +141,68 @@ impl Vault {
                 });
             }
         }
-        for pnode in project_nodes.into_values() {
-            nodes.push(pnode);
+        for pid in &project_ids {
+            let label = project_meta
+                .get(pid)
+                .cloned()
+                .unwrap_or_else(|| "Project".into());
+            nodes.push(GraphNode {
+                id: pid.clone(),
+                label,
+                node_type: "project".into(),
+                layer: None,
+                kind: None,
+                project_id: Some(pid.clone()),
+                weight: 1.4,
+                inferred: false,
+                locked: false,
+            });
         }
 
-        // Entities become concept nodes; edges are inferred because they come from extraction.
-        for mid in &memory_ids {
-            let mut estmt = conn.prepare(
-                "SELECT e.name_enc FROM entities e JOIN memory_entities me ON me.entity_id=e.id WHERE me.memory_id=?1",
-            )?;
-            let erows = estmt.query_map([mid], |r| r.get::<_, String>(0))?;
-            let mut count = 0;
+        // Entity mentions are loaded in one IN-query and decrypted once per
+        // distinct entity instead of issuing one query (and N decrypts) per memory.
+        if !memory_ids.is_empty() {
+            let mut ids: Vec<&String> = memory_ids.iter().collect();
+            ids.sort();
+            let list = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+            let sql = format!(
+                "SELECT me.memory_id, e.name_hash, e.name_enc FROM memory_entities me \
+                 JOIN entities e ON e.id=me.entity_id WHERE me.memory_id IN ({list}) \
+                 ORDER BY me.memory_id, e.id"
+            );
+            let mut estmt = conn.prepare(&sql)?;
+            let params_iter = ids.iter().map(|s| s.as_str());
+            let erows = estmt.query_map(rusqlite::params_from_iter(params_iter), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            let mut entity_labels: HashMap<String, String> = HashMap::new();
+            let mut seen_nodes: HashSet<String> = HashSet::new();
+            let mut mention_counts: HashMap<String, usize> = HashMap::new();
             for er in erows {
-                let name = self.dec(&er?)?;
-                let eid = format!("entity:{}", self.crypto.entity_hash(&name));
-                let exists = nodes.iter().any(|n| n.id == eid);
-                if !exists {
+                let (mid, name_hash, name_enc) = er?;
+                let count = mention_counts.entry(mid.clone()).or_insert(0);
+                if *count >= 10 {
+                    continue;
+                }
+                *count += 1;
+                let eid = format!("entity:{name_hash}");
+                if !seen_nodes.contains(&eid) {
+                    let label = match entity_labels.get(&eid) {
+                        Some(l) => l.clone(),
+                        None => {
+                            let decrypted = self.dec(&name_enc)?;
+                            entity_labels.insert(eid.clone(), decrypted.clone());
+                            decrypted
+                        }
+                    };
+                    seen_nodes.insert(eid.clone());
                     nodes.push(GraphNode {
                         id: eid.clone(),
-                        label: crate::truncate_chars(&name, 48),
+                        label: crate::truncate_chars(&label, 48),
                         node_type: "concept".into(),
                         layer: None,
                         kind: None,
@@ -162,26 +214,33 @@ impl Vault {
                 }
                 edges.push(GraphEdge {
                     id: format!("mentions:{mid}:{eid}"),
-                    from: mid.clone(),
+                    from: mid,
                     to: eid,
                     relation: "mentions".into(),
                     confirmed: false,
                     inferred: true,
                     weight: 0.55,
                 });
-                count += 1;
-                if count >= 10 {
-                    break;
-                }
             }
         }
 
-        // Explicit and inferred memory-to-memory relationships.
-        {
-            let mut rstmt = conn.prepare(
-                "SELECT id,from_id,to_id,relation,confidence,confirmed,origin FROM relationships ORDER BY created_at",
-            )?;
-            let rrows = rstmt.query_map([], |r| {
+        // Explicit and inferred relationships between the selected memories only,
+        // filtered in SQL instead of scanning every relationship in the vault.
+        let max_edges = limit * 8;
+        if !memory_ids.is_empty() {
+            let mut ids: Vec<&String> = memory_ids.iter().collect();
+            ids.sort();
+            let list = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+            let sql = format!(
+                "SELECT id,from_id,to_id,relation,confidence,confirmed,origin FROM relationships \
+                 WHERE from_id IN ({list}) AND to_id IN ({list}) ORDER BY created_at"
+            );
+            let mut rstmt = conn.prepare(&sql)?;
+            let params_iter = ids
+                .iter()
+                .map(|s| s.as_str())
+                .chain(ids.iter().map(|s| s.as_str()));
+            let rrows = rstmt.query_map(rusqlite::params_from_iter(params_iter), |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -194,9 +253,6 @@ impl Vault {
             })?;
             for r in rrows {
                 let (id, from_id, to_id, relation, confidence, confirmed, origin) = r?;
-                if !memory_ids.contains(&from_id) || !memory_ids.contains(&to_id) {
-                    continue;
-                }
                 let inferred = !(confirmed != 0) || origin == "inference" || origin == "extraction";
                 edges.push(GraphEdge {
                     id,
@@ -209,13 +265,20 @@ impl Vault {
                 });
             }
         }
-        let max_edges = limit * 5;
         if edges.len() > max_edges {
             edges.truncate(max_edges);
+            // Keep only edges whose endpoints remain visible when truncated.
         }
         let total_nodes = nodes.len();
         let total_edges = edges.len();
         Ok(KnowledgeGraph {
+            scope: if scoped_project.is_some() {
+                "project".into()
+            } else {
+                "global".into()
+            },
+            project_id: scoped_project.as_ref().map(|(id, _)| id.clone()),
+            project_name: scoped_project.as_ref().map(|(_, name)| name.clone()),
             nodes,
             edges,
             total_nodes,

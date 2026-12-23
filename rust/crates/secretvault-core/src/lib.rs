@@ -12,7 +12,6 @@ pub mod http;
 pub mod mcp;
 pub mod models;
 pub mod processing;
-pub mod starter;
 pub mod tokenize;
 pub mod vault;
 pub mod vault_clients;

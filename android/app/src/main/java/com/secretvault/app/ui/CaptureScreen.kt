@@ -137,7 +137,7 @@ fun CaptureScreen(repo: VaultRepository, initialContent: String = "", onSaved: (
                     color = Rose,
                 )
                 Spacer(Modifier.height(4.dp))
-                ToggleRow("Lock from AI", "Locked memories never appear in MCP responses or backups", locked) { locked = it }
+                ToggleRow("Lock from AI", "Locked memories stay hidden from MCP clients and graphs. Passphrase-protect backups that contain them.", locked) { locked = it }
                 ToggleRow("Pin", "Pinned memories rank higher on the dashboard", pinned) { pinned = it }
             }
 

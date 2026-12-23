@@ -4,60 +4,65 @@
 
 SecretVault is a free, local-first Android app for capturing notes, projects and documents in an encrypted vault you own. It is built around a Rust core with an on-device MCP server, so compatible AI clients on the same phone or private Wi-Fi can read and write your vault through scoped, audited tools — without an account, subscription, cloud gateway or public internet listener.
 
+![Generated preview of the SecretVault adaptive, round and monochrome launcher icon](docs/assets/launcher-icon-preview.png)
+
+*Generated preview of the redesigned launcher icon vectors (not a device screenshot). Android renders the final adaptive, round and Android 13+ themed monochrome icon from `android/app/src/main/res/`.*
+
 ## What it does
 
 - **Capture and organize** notes, ideas, projects, research notes, decisions, reviews and documents in encrypted folders.
+- **Keep projects separate** with isolated per-project knowledge graphs, plus an explicitly opt-in **Global graph** overview when you want to see everything together.
 - **Search locally** with keyword, semantic-style and hybrid retrieval — fast, offline and deterministic.
 - **Host MCP on the phone** in an Android foreground service. Loopback `127.0.0.1` is the default; optional private-Wi-Fi LAN mode is explicitly gated and still requires a bearer token.
-- **Control AI access** with per-client bearer tokens, least-privilege scopes, rate limits, revocation and an audit log that never records memory contents. Locked memories are never exposed to AI.
-- **Import an organized Starter Vault** — 11 Second Brain categories, 12 reusable templates and clearly fictional sample notes in a validated, checksum-verified ZIP.
-- **Export encrypted backups** with Argon2id + XChaCha20-Poly1305, or restore with conflict handling.
+- **Control AI access** with per-client bearer tokens, least-privilege scopes, rate limits, revocation and an audit log that never records memory contents. Locked memories are hidden from AI, search and graphs by default.
+- **Export encrypted backups** with Argon2id + XChaCha20-Poly1305, or restore with conflict handling. Backups without a passphrase are plain JSON and clearly labelled accordingly.
 - **No hidden cloud**: no automatic cloud sync, no remote MCP gateway, no analytics or tracking.
-- **17-screen cosmic-violet interface**: Outfit typography, original Canvas illustrations (gem, aurora mountains, rocket, shield, storage ring), Material Symbols Rounded icons, a central Capture FAB, truthful local-only labels and real Rust-backed counts/storage data.
+- **17-screen cosmic-violet interface**: Outfit typography, original Canvas illustrations, Material Symbols Rounded icons, responsive layouts for different screen widths and font scales, reduced-motion support, a central Capture FAB and real Rust-backed counts/storage data.
 
 ## Why SecretVault
 
-Most "AI memory" products are cloud services first. SecretVault keeps the vault, keys, retrieval and MCP runtime on your phone. Rust owns security-sensitive and substantive logic; Kotlin/Jetpack Compose handles only UI, Android lifecycle, the foreground service, notifications, permissions, Keystore wrapping, file picker/share and JNI.
+Most "AI memory" products are cloud services first. SecretVault keeps the vault, keys, retrieval, graph logic and MCP runtime on your phone. Rust owns security-sensitive and substantive logic — encryption, SQLite, validation, search, graphs, MCP protocol/authorization, backups, HTTP and background service handles. Kotlin/Jetpack Compose handles only UI, navigation, lifecycle, Android APIs (Keystore, notifications, file picker/share) and a thin JNI bridge.
 
-## Get started
+## Quick start (beginner friendly)
 
-1. Download the release APK from the [v0.1.0 GitHub release](https://github.com/beyondreasonn/SecretVault/releases/tag/v0.1.0) and install it on an arm64 Android phone.
-2. Open SecretVault and tap **Create encrypted vault**. The master key is generated on-device and wrapped by Android Keystore.
-3. From **Vault**, import `SecretVault-Starter-Vault-v1.0.0.zip` using **Use bundled copy** or choose the ZIP from your files. Preview and validation happen before anything is written.
-4. Open **MCP Connections** (from Home's local AI card), start the background service and create a scoped client token under **Connected clients**.
-5. Follow [docs/AI_AGENT_SETUP.md](docs/AI_AGENT_SETUP.md) for the client you use. A local client on the same phone can use `http://127.0.0.1:8765/mcp`; a laptop/desktop client needs the explicit private-Wi-Fi **LAN mode** setting and the phone's private IP. ChatGPT/Claude web and mobile cloud connectors cannot reach a phone-local server, and SecretVault deliberately does not expose one publicly.
+No account, email or cloud sign-in is needed. SecretVault works fully offline; AI setup is optional.
+
+1. Download `SecretVault-0.1.0-arm64-release.apk` from the [v0.1.0 GitHub release](https://github.com/beyondreasonn/SecretVault/releases/tag/v0.1.0) and install it on an arm64 Android phone (Android 8.0 / API 26 or newer). This engineering preview is signed with the Android debug key, so Android will show an unknown/development signer warning.
+2. Open **SecretVault** and tap **Create encrypted vault**. A random 256-bit master key is generated on the phone and wrapped by Android Keystore. On later launches tap **Unlock vault**.
+3. On **Home**, tap the central **+** button to open **Quick capture**, write your note, pick a **Type** and **Layer** if you want, then tap **Capture memory**.
+4. Open the **Vault** tab to see **Knowledge Vault**, real folder labels and **All memories**. Use **Search** to try **Keyword**, **Semantic** or **Hybrid** search.
+5. Open the **Projects** tab and tap **New project** to create a project. Open the project and tap **View graph** to see its isolated **Project graph**. Tap the **Graph** tab (or **Global graph** in **Knowledge Vault**) for the optional **Global graph** overview across all projects.
+6. Make a backup from **Account settings → Synchronization & transfer → Open backup & restore**. Type a **Backup passphrase** of 12+ characters so the primary button changes to **Export encrypted backup**, then save the file somewhere safe.
+7. Optional AI setup: open **Home → Connect a local AI** (or **MCP Connections**), tap **Start service**, then **Connected clients → New client token**. Copy the token immediately (it is shown once) and follow [docs/AI_AGENT_SETUP.md](docs/AI_AGENT_SETUP.md).
+
+The complete step-by-step guide with explanations of every term, actual screen/button names and troubleshooting is in [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 
 ## Download in this release
 
-- **APK:** `SecretVault-0.1.0-arm64-release.apk` (signed with the Android debug key as an engineering preview, not a production key)
-- **Starter Vault ZIP:** `SecretVault-Starter-Vault-v1.0.0.zip`
+- **APK:** `SecretVault-0.1.0-arm64-release.apk` (arm64-v8a; signed with the Android debug key as an engineering preview, not a production key)
 - **Source archive:** `SecretVault-0.1.0-source.tar.gz`
 - **Checksums:** `SHA256SUMS.txt`
 
-All release files live on the [v0.1.0 release page](https://github.com/beyondreasonn/SecretVault/releases/tag/v0.1.0). Only artifacts verified by the build and tests are published.
+All release files live on the [v0.1.0 release page](https://github.com/beyondreasonn/SecretVault/releases/tag/v0.1.0). Only artifacts verified by the build and tests are published. The old Starter Vault ZIP is no longer part of the app, repository or release.
 
-## Starter Vault
+## Documentation
 
-The Starter Vault is an importable, fictional Second Brain template. It contains 33 Markdown notes across 11 categories (`Inbox`, `Personal Knowledge`, `Projects`, `Goals and Planning`, `Notes and Ideas`, `Research`, `Learning and Education`, `Work and Productivity`, `Reference Library`, `Daily and Weekly Reviews`, `Archive`) plus 12 reusable templates under `_Templates/`. Every file is UTF-8 Markdown, covered by `manifest.json` and `SHA256SUMS.txt`, and validated by Rust before extraction. See [docs/STARTER_VAULT.md](docs/STARTER_VAULT.md).
-
-## Support
-
-- Community and support: **https://discord.gg/csnXKkxdt**
-- Issues: [github.com/beyondreasonn/SecretVault/issues](https://github.com/beyondreasonn/SecretVault/issues)
-
-## Technical documentation
-
+- [User guide (beginner to advanced)](docs/USER_GUIDE.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [AI agent / MCP setup guide](docs/AI_AGENT_SETUP.md)
-- [MCP setup](docs/MCP_SETUP.md)
+- [MCP setup quick reference](docs/MCP_SETUP.md)
 - [Android background service](docs/ANDROID_BACKGROUND_SERVICE.md)
 - [Security & threat model](docs/SECURITY.md)
-- [Starter Vault & ZIP import](docs/STARTER_VAULT.md)
 - [Performance](docs/PERFORMANCE.md)
 - [Design system](docs/DESIGN_SYSTEM.md)
 - [Third-party references, assets & licenses](docs/ATTRIBUTIONS.md)
 - [Release guide](docs/RELEASE_GUIDE.md)
 - [Changelog](CHANGELOG.md)
+
+## Support
+
+- Community and support: **https://discord.gg/csnXKkxdt**
+- Issues: [github.com/beyondreasonn/SecretVault/issues](https://github.com/beyondreasonn/SecretVault/issues)
 
 ## License
 
@@ -65,4 +70,4 @@ Apache License 2.0 — see [LICENSE](LICENSE).
 
 ## Status and honest limits
 
-Version `0.1.0` (versionCode `1`), package `com.secretvault.app`. The Rust core, starter ZIP validation/import and MCP protocol behavior are covered by automated tests, and the Android release build is verified in this repository. This development environment has no Android device, emulator or display, so rendered UI, notifications, Keystore/JNI on-device behavior, battery use and real-device performance have **not** been visually or physically verified. Android/OEM battery policies can also stop the foreground service, so 24/7 uptime is not guaranteed. The current preview APK is signed with the Android debug key, not a production release key. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md) for host measurements and verification limits, and [docs/ATTRIBUTIONS.md](docs/ATTRIBUTIONS.md) for bundled font/icon licenses.
+Version `0.1.0` (versionCode `1`), package `com.secretvault.app`. Automated Rust unit/integration tests (12 unit + 23 integration), formatting/clippy checks, a host benchmark and the Android Kotlin compile/release APK build are the verification performed in this repository. This development environment has no Android device, emulator or display, so rendered UI/touch interaction, notifications, Keystore/JNI on-device behavior, share sheet, battery use and real-device performance have **not** been visually or physically verified. Android/OEM battery policies can also stop the foreground service, so 24/7 uptime is not guaranteed. The current preview APK is signed with the Android debug key, not a production release key. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md) for host measurements and verification limits, and [docs/ATTRIBUTIONS.md](docs/ATTRIBUTIONS.md) for bundled font/icon licenses.

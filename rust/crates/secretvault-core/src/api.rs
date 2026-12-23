@@ -186,9 +186,32 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
         "graph" => {
             let include_sensitive = opt_bool(args, "include_sensitive").unwrap_or(false);
             let include_locked = opt_bool(args, "include_locked").unwrap_or(true);
+            let mut project_id = opt_str(args, "project_id");
+            let mut project = opt_str(args, "project");
+            match opt_str(args, "scope").as_deref() {
+                Some("global") => {
+                    project_id = None;
+                    project = None;
+                }
+                Some("project") => {
+                    if project_id
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty()
+                        && project.as_deref().map(str::trim).unwrap_or("").is_empty()
+                    {
+                        return Err(SvError::invalid(
+                            "project_id or project is required for scope=project",
+                        ));
+                    }
+                }
+                Some(_) => return Err(SvError::invalid("scope must be project or global")),
+                None => {}
+            }
             let g = vault.get_knowledge_graph(
-                opt_str(args, "project_id").as_deref(),
-                opt_str(args, "project").as_deref(),
+                project_id.as_deref(),
+                project.as_deref(),
                 opt_i64(args, "max_nodes").map(|v| v as usize),
                 include_sensitive,
                 include_locked,
@@ -303,20 +326,6 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
             )?)
         }
         "account.wipe" => Ok(serde_json::to_value(vault.delete_all_data()?)?),
-
-        // ---------- starter vault ----------
-        "starter.inspect" => {
-            let path = arg_str(args, "path")?;
-            let preview = crate::starter::inspect_starter_file(Path::new(&path))?;
-            Ok(serde_json::to_value(preview)?)
-        }
-        "starter.import" => {
-            let path = arg_str(args, "path")?;
-            let expected = opt_str(args, "expected_vault_id");
-            let summary =
-                vault.import_starter_file(Path::new(&path), expected.as_deref(), actor)?;
-            Ok(serde_json::to_value(summary)?)
-        }
 
         // ---------- MCP clients ----------
         "clients.list" => Ok(serde_json::to_value(vault.list_clients()?)?),

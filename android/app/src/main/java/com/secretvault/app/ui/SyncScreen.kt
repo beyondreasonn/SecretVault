@@ -21,15 +21,13 @@ import androidx.compose.ui.unit.dp
 import com.secretvault.app.data.VaultRepository
 
 /**
- * Screen 14 of 17: Synchronization. Truthful label: SecretVault has no automatic
- * cloud sync and no remote gateway. Data moves deliberately through encrypted
- * backup files or validated Starter Vault ZIP imports.
+ * Synchronization. Truthful label: SecretVault has no automatic cloud sync and
+ * no remote gateway. Data moves deliberately through encrypted backup files.
  */
 @Composable
 fun SynchronizationScreen(
     repo: VaultRepository,
     onBack: () -> Unit,
-    onOpenBrowser: () -> Unit,
     onOpenBackup: () -> Unit,
 ) {
     SvScaffold(
@@ -62,13 +60,6 @@ fun SynchronizationScreen(
                     }
                 }
             }
-
-            SectionTitle("Bring in knowledge")
-            StarterImportPanel(
-                repo = repo,
-                onImported = { },
-                onOpenBrowser = onOpenBrowser,
-            )
 
             SectionTitle("Encrypted backup & restore")
             GlassCard(accent = Violet, padding = 16.dp) {

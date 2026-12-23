@@ -178,7 +178,11 @@ fun BackupScreen(repo: VaultRepository, onBack: () -> Unit) {
                 ToggleRow("Include attachment bytes", "Base64-encodes decrypted attachments into the backup; larger files", includeAttachments) { includeAttachments = it }
                 Spacer(Modifier.height(8.dp))
                 PrimaryButton(
-                    text = if (loading) "Working…" else "Export encrypted backup",
+                    text = when {
+                        loading -> "Working…"
+                        passphrase.isBlank() -> "Export plain JSON backup"
+                        else -> "Export encrypted backup"
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     loading = loading,
                     onClick = { doExport() },

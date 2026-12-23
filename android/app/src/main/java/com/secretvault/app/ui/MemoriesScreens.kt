@@ -53,6 +53,7 @@ fun MemoriesScreen(
     onOpenMemory: (String) -> Unit,
     onGoCapture: () -> Unit,
     initialFolder: String = "",
+    onBack: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val runner = remember { ActionRunner(scope) }
@@ -73,14 +74,20 @@ fun MemoriesScreen(
             items = repo.callArray("memories.list", args).objects()
         }
     }
+    var appliedFolder by remember { mutableStateOf(initialFolder) }
     LaunchedEffect(layer, initialFolder) {
-        folder = initialFolder
+        if (appliedFolder != initialFolder) {
+            appliedFolder = initialFolder
+            folder = initialFolder
+            if (initialFolder.isNotBlank()) showFilters = true
+        }
         load()
     }
 
     SvScaffold(
         title = "Memories",
         subtitle = "${items.size} shown${if (folder.isNotBlank()) " · $folder" else ""}",
+        onBack = onBack,
         actions = {
             SvGlassIconButton(icon = SvIcons.note_add, contentDescription = "Capture memory", onClick = onGoCapture)
         },

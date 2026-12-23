@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -38,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -216,7 +218,7 @@ fun AccountSettingsScreen(
                     icon = SvIcons.transfer,
                     iconTint = TileMint,
                     title = "Synchronization & transfer",
-                    subtitle = "Manual encrypted backup and Starter Vault",
+                    subtitle = "Manual encrypted backup and restore",
                     onClick = onOpenSync,
                 )
                 SettingsRow(
@@ -333,17 +335,18 @@ fun SecurityScreen(repo: VaultRepository, onBack: () -> Unit, onWiped: () -> Uni
             Box(modifier = Modifier.fillMaxWidth()) {
                 HeroGlow(modifier = Modifier.size(170.dp).align(Alignment.TopEnd), color = Violet)
                 GlassCard(accent = Violet, padding = 16.dp) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        ShieldIllustration(modifier = Modifier.size(104.dp))
-                        Column(Modifier.weight(1f)) {
-                            Pill("Bank-grade encryption", Mint)
-                            Spacer(Modifier.height(8.dp))
-                            Text("Sealed on this phone", style = MaterialTheme.typography.headlineSmall)
-                            Text(
-                                "Per-vault keys, encrypted fields and local-only audit. Nothing is sent to a server.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val compact = maxWidth < 320.dp || LocalDensity.current.fontScale > 1.35f
+                        if (compact) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                ShieldIllustration(modifier = Modifier.size(84.dp))
+                                SecurityHeroCopy()
+                            }
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                ShieldIllustration(modifier = Modifier.size(104.dp))
+                                SecurityHeroCopy(Modifier.weight(1f))
+                            }
                         }
                     }
                 }
@@ -352,11 +355,13 @@ fun SecurityScreen(repo: VaultRepository, onBack: () -> Unit, onWiped: () -> Uni
             val s = stats
             if (s != null) {
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    StatTile("Encrypted files", s.optInt("attachment_count").toString(), Cyan, Modifier.weight(1f), icon = SvIcons.attach)
-                    StatTile("Memories", s.optInt("memory_count").toString(), VioletBright, Modifier.weight(1f), icon = SvIcons.notes)
-                    StatTile("Projects", s.optInt("project_count").toString(), Mint, Modifier.weight(1f), icon = SvIcons.folder_managed)
-                }
+                SecurityStatTiles(
+                    listOf(
+                        SecurityStat("Encrypted files", s.optInt("attachment_count").toString(), Cyan, SvIcons.attach),
+                        SecurityStat("Memories", s.optInt("memory_count").toString(), VioletBright, SvIcons.notes),
+                        SecurityStat("Projects", s.optInt("project_count").toString(), Mint, SvIcons.folder_managed),
+                    ),
+                )
                 Spacer(Modifier.height(10.dp))
                 GlassCard(padding = 12.dp) {
                     MetaRow("Database", formatBytes(s.optLong("db_bytes")))
@@ -405,7 +410,7 @@ fun SecurityScreen(repo: VaultRepository, onBack: () -> Unit, onWiped: () -> Uni
                             corner = 12.dp,
                         )
                         Column(Modifier.weight(1f)) {
-                            Text(entry.str("action"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(entry.str("action"), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(
                                 "${entry.str("actor")} · ${entry.str("resource_type")} ${entry.str("resource_id")}",
                                 style = MaterialTheme.typography.labelSmall,
@@ -566,11 +571,13 @@ fun StorageScreen(repo: VaultRepository, onBack: () -> Unit, onOpenBackup: () ->
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    StatTile("Memories", s.optInt("memory_count").toString(), VioletBright, Modifier.weight(1f), icon = SvIcons.notes)
-                    StatTile("Attachments", s.optInt("attachment_count").toString(), Cyan, Modifier.weight(1f), icon = SvIcons.attach)
-                    StatTile("Projects", s.optInt("project_count").toString(), Mint, Modifier.weight(1f), icon = SvIcons.folder_managed)
-                }
+                SecurityStatTiles(
+                    listOf(
+                        SecurityStat("Memories", s.optInt("memory_count").toString(), VioletBright, SvIcons.notes),
+                        SecurityStat("Attachments", s.optInt("attachment_count").toString(), Cyan, SvIcons.attach),
+                        SecurityStat("Projects", s.optInt("project_count").toString(), Mint, SvIcons.folder_managed),
+                    ),
+                )
 
                 val kindRows = s.optJSONArray("by_kind")?.let { arr ->
                     (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
@@ -629,7 +636,7 @@ fun StorageScreen(repo: VaultRepository, onBack: () -> Unit, onOpenBackup: () ->
                     Column(Modifier.weight(1f)) {
                         Text("No hidden cloud storage", style = MaterialTheme.typography.titleMedium, color = Amber)
                         Text(
-                            "Everything counted here is in SecretVault's app-private directory. Clearing cache removes temporary export/starter files only; your encrypted vault is kept until you wipe it in Security settings.",
+                            "Everything counted here is in SecretVault's app-private directory. Clearing cache removes temporary export/import files only; your encrypted vault is kept until you wipe it in Security settings.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -665,6 +672,42 @@ fun StorageScreen(repo: VaultRepository, onBack: () -> Unit, onOpenBackup: () ->
 }
 
 @Composable
+private fun SecurityHeroCopy(modifier: Modifier = Modifier) {
+    Column(modifier = modifier) {
+        Pill("Bank-grade encryption", Mint)
+        Spacer(Modifier.height(8.dp))
+        Text("Sealed on this phone", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            "Per-vault keys, encrypted fields and local-only audit. Nothing is sent to a server.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+private data class SecurityStat(val label: String, val value: String, val color: Color, val icon: Int)
+
+@Composable
+private fun SecurityStatTiles(stats: List<SecurityStat>) {
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val compact = maxWidth < 340.dp || LocalDensity.current.fontScale > 1.5f
+        if (compact) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                stats.forEach { item ->
+                    StatTile(item.label, item.value, item.color, Modifier.fillMaxWidth(), icon = item.icon)
+                }
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                stats.forEach { item ->
+                    StatTile(item.label, item.value, item.color, Modifier.weight(1f), icon = item.icon)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun StorageBarRow(label: String, count: Int, fraction: Float, color: Color) {
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -673,7 +716,7 @@ private fun StorageBarRow(label: String, count: Int, fraction: Float, color: Col
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(count.toString(), style = MaterialTheme.typography.labelLarge, color = color)
@@ -780,7 +823,7 @@ fun AboutScreen(repo: VaultRepository, onBack: () -> Unit) {
                 Text("Attribution & license", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "App code: Apache-2.0. Typeface: Outfit (SIL OFL 1.1). Icons: Material Symbols Rounded (Apache-2.0). Starter Vault and all illustrations are original and fictional.",
+                    "App code: Apache-2.0. Typeface: Outfit (SIL OFL 1.1). Icons: Material Symbols Rounded (Apache-2.0). All illustrations are original and fictional.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -818,8 +861,8 @@ private fun ArchitectureRow(icon: Int, tint: Color, title: String, value: String
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         IconTile(icon = icon, tint = tint, size = 34.dp, iconSize = 17.dp, corner = 11.dp)
-        Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(72.dp))
-        Text(value, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.34f))
+        Text(value, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(0.66f), maxLines = 4, overflow = TextOverflow.Ellipsis)
     }
 }
 

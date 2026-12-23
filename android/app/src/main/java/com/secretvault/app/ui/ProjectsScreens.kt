@@ -44,7 +44,7 @@ import org.json.JSONObject
 /** Screen 7 of 17: Projects. Scoped knowledge spaces with real counts. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit) {
+fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit, onBack: (() -> Unit)? = null) {
     val scope = rememberCoroutineScope()
     val runner = remember { ActionRunner(scope) }
     var loading by remember { mutableStateOf(true) }
@@ -67,6 +67,7 @@ fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit) {
     SvScaffold(
         title = "Projects",
         subtitle = "Scoped knowledge spaces",
+        onBack = onBack,
         actions = {
             SvGlassIconButton(
                 icon = SvIcons.add,
@@ -80,17 +81,15 @@ fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit) {
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             ErrorBanner(error) { error = null }
-            Box(modifier = Modifier.fillMaxWidth()) {
-                RocketHero(modifier = Modifier.fillMaxWidth().height(168.dp))
-                Row(
-                    modifier = Modifier.align(Alignment.BottomStart).padding(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Pill("${projects.size} project${if (projects.size == 1) "" else "s"}", Cyan)
-                    Pill("Local & encrypted", VioletBright)
-                }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Pill("${projects.size} project${if (projects.size == 1) "" else "s"}", Cyan)
+                Pill("Local & encrypted", VioletBright)
+                Pill("One isolated graph per project", Mint)
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 PrimaryButton("New project", Modifier.weight(1f), onClick = {
                     createError = null
@@ -126,7 +125,7 @@ fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit) {
                                     Text(
                                         p.str("name"),
                                         style = MaterialTheme.typography.titleLarge,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     if (p.str("description").isNotBlank()) {
@@ -139,7 +138,10 @@ fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit) {
                                         )
                                     }
                                     Spacer(Modifier.height(6.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
                                         Pill("${p.optInt("memory_count")} memories", accent)
                                         Pill("${p.optInt("decision_count")} decisions", Mint)
                                     }
@@ -281,15 +283,6 @@ fun ProjectDetailScreen(
             if (ctx != null) {
                 val p = ctx.optJSONObject("project") ?: JSONObject()
                 val accent = parseHexColor(p.str("color", "#8B5CF6"))
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    RocketHero(modifier = Modifier.fillMaxWidth().height(168.dp))
-                    Pill(
-                        text = "${p.optInt("memory_count")} memories",
-                        color = accent,
-                        modifier = Modifier.align(Alignment.BottomStart).padding(14.dp),
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
                 GlassCard(accent = accent, padding = 16.dp) {
                     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         IconTile(icon = SvIcons.folder_managed, tint = accent, size = 46.dp, iconSize = 23.dp, corner = 14.dp)

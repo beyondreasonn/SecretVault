@@ -6,6 +6,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -100,6 +102,9 @@ fun DashboardScreen(
                 if (d != null) {
                     VaultPulseCard(d)
                     Spacer(Modifier.height(11.dp))
+                    // Two rows of two tiles stay legible on narrow phones and
+                    // with large accessibility font scales instead of cramming
+                    // four equal columns into one row.
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         QuickActionTile(
                             icon = SvIcons.search,
@@ -115,6 +120,9 @@ fun DashboardScreen(
                             onClick = onGoProjects,
                             modifier = Modifier.weight(1f),
                         )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         QuickActionTile(
                             icon = SvIcons.graph,
                             label = "Graph",
@@ -153,7 +161,7 @@ fun DashboardScreen(
                                     else "Phone-hosted MCP · scoped tokens · loopback by default",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -180,12 +188,13 @@ fun DashboardScreen(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 IconTile(icon = SvIcons.folder_managed, tint = accent, size = 42.dp, iconSize = 21.dp, corner = 13.dp)
                                 Column(Modifier.weight(1f)) {
-                                    Text(p.str("name", "Project"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(p.str("name", "Project"), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     Text(
                                         "${p.optInt("memory_count")} memories · ${p.optInt("decision_count")} decisions",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 SvIcon(SvIcons.chevron_right, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -355,7 +364,8 @@ private fun QuickActionTile(
             label,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
+            maxLines = 2,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
     }
 }
@@ -456,6 +466,7 @@ fun kindIcon(kind: String): Int = when (kind) {
     else -> SvIcons.notes
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MemoryCard(m: JSONObject, onClick: () -> Unit) {
     val layer = m.str("layer", "raw")
@@ -487,16 +498,15 @@ fun MemoryCard(m: JSONObject, onClick: () -> Unit) {
                     )
                 }
                 Spacer(Modifier.height(7.dp))
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Pill(layer.replace('_', ' '), layerColor(layer))
                     if (m.optBoolean("locked")) Pill("locked", Amber)
                     if (m.optBoolean("pinned")) Pill("pinned", VioletBright)
                     if (m.str("sensitivity", "normal") != "normal") Pill(m.str("sensitivity"), Rose)
                     if (m.optInt("attachment_count") > 0) Pill("${m.optInt("attachment_count")} files", Cyan)
-                    Spacer(Modifier.weight(1f))
                     Text(
                         relativeTime(m.optLong("updated_at")),
                         style = MaterialTheme.typography.labelSmall,

@@ -2,6 +2,7 @@ package com.secretvault.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,30 +24,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.secretvault.app.data.VaultRepository
-import com.secretvault.app.data.obj
+import com.secretvault.app.data.arr
 import com.secretvault.app.data.objects
 import com.secretvault.app.data.str
-import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-private val STARTER_CATEGORIES = listOf(
-    "Inbox",
-    "Personal Knowledge",
-    "Projects",
-    "Goals and Planning",
-    "Notes and Ideas",
-    "Research",
-    "Learning and Education",
-    "Work and Productivity",
-    "Reference Library",
-    "Daily and Weekly Reviews",
-    "Archive",
-)
-
-/** Screen 3 of 17: Knowledge vault. Real Rust folder counts + starter import. */
+/** Screen 3 of 17: Knowledge vault. Real Rust folder counts from your memories. */
 @Composable
 fun KnowledgeVaultScreen(
     repo: VaultRepository,
@@ -60,31 +46,18 @@ fun KnowledgeVaultScreen(
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var totalMemories by remember { mutableStateOf(0) }
-    var starterCount by remember { mutableStateOf(0) }
-    var counts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var folders by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
 
     fun load() {
         runner.run({ loading = it }, { error = it }) {
             val overview = repo.call("folders.list")
             totalMemories = overview.optInt("total_memories")
-            starterCount = overview.optInt("starter_count")
-            val map = linkedMapOf<String, Int>()
-            overview.optJSONArray("folders")?.objects()?.forEach { f ->
-                map[f.str("name")] = f.optInt("count")
-            }
-            counts = map
+            folders = overview.arr("folders").objects()
+                .sortedWith(compareBy<JSONObject> { it.str("name", "Unfiled") == "Unfiled" }.thenBy { it.str("name") })
         }
     }
     LaunchedEffect(Unit) { load() }
-
-    val extraFolders = counts.keys.filter { it !in STARTER_CATEGORIES && it != "_Templates" && it != "Unfiled" }.sorted()
-    val folders = buildList {
-        addAll(STARTER_CATEGORIES)
-        add("_Templates")
-        if ((counts["Unfiled"] ?: 0) > 0) add("Unfiled")
-        addAll(extraFolders)
-    }
-    val usedFolders = counts.count { it.value > 0 }
+    val usedFolders = folders.count { it.optInt("count") > 0 }
 
     SvScaffold(
         title = "Knowledge Vault",
@@ -93,7 +66,7 @@ fun KnowledgeVaultScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SvGlassIconButton(icon = SvIcons.search, contentDescription = "Search", onClick = onGoSearch)
                 SvGlassIconButton(icon = SvIcons.document, contentDescription = "Documents", onClick = onOpenDocuments)
-                SvGlassIconButton(icon = SvIcons.graph, contentDescription = "Knowledge graph", onClick = onGoGraph)
+                SvGlassIconButton(icon = SvIcons.graph, contentDescription = "Global knowledge graph", onClick = onGoGraph)
             }
         },
     ) { padding ->
@@ -103,10 +76,19 @@ fun KnowledgeVaultScreen(
         ) {
             item {
                 ErrorBanner(error) { error = null }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    StatTile("Memories", totalMemories.toString(), Violet, Modifier.weight(1f), icon = SvIcons.notes)
-                    StatTile("In use", usedFolders.toString(), Cyan, Modifier.weight(1f), icon = SvIcons.folder_open)
-                    StatTile("Starter", starterCount.toString(), Amber, Modifier.weight(1f), icon = SvIcons.folder_zip)
+                val fontScale = LocalDensity.current.fontScale
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    if (maxWidth < 340.dp || fontScale > 1.6f) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            StatTile("Memories", totalMemories.toString(), Violet, Modifier.fillMaxWidth(), icon = SvIcons.notes)
+                            StatTile("Folders in use", usedFolders.toString(), Cyan, Modifier.fillMaxWidth(), icon = SvIcons.folder_open)
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            StatTile("Memories", totalMemories.toString(), Violet, Modifier.weight(1f), icon = SvIcons.notes)
+                            StatTile("Folders in use", usedFolders.toString(), Cyan, Modifier.weight(1f), icon = SvIcons.folder_open)
+                        }
+                    }
                 }
                 Spacer(Modifier.height(4.dp))
                 GlassCard(onClick = { onOpenFolder(null) }, accent = Violet, padding = 14.dp) {
@@ -115,7 +97,7 @@ fun KnowledgeVaultScreen(
                         Column(Modifier.weight(1f)) {
                             Text("All memories", style = MaterialTheme.typography.titleLarge)
                             Text(
-                                "Browse every note, template and document",
+                                "Browse every note and imported document",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -124,61 +106,82 @@ fun KnowledgeVaultScreen(
                         SvIcon(SvIcons.chevron_right, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                StarterImportPanel(repo = repo, onImported = { load() }, onOpenBrowser = { onOpenFolder(null) })
-                SectionHeader("Folders", actionLabel = "Graph", onAction = onGoGraph)
+                CollapsibleCard(
+                    title = "How folders work",
+                    subtitle = "Folders are optional labels stored encrypted with each memory",
+                    icon = SvIcons.folder_open,
+                    iconTint = Cyan,
+                    initiallyExpanded = false,
+                ) {
+                    Text(
+                        "Set a folder path such as Projects/Alpha when creating or editing a memory. Folder counts update from your own records; projects are separate shared workspaces that group memories, decisions and a dedicated graph.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                SectionHeader("Folders", actionLabel = "Global graph", onAction = onGoGraph)
             }
-            if (loading && counts.isEmpty()) {
+            if (loading && folders.isEmpty()) {
                 item {
                     SkeletonList(4)
                     LoadingRow("Opening encrypted folders…")
                 }
-            }
-            items(folders, key = { it }) { folder ->
-                val display = when (folder) {
-                    "_Templates" -> "Templates"
-                    "Unfiled" -> "Unfiled"
-                    else -> folder
+            } else if (folders.isEmpty()) {
+                item {
+                    EmptyState(
+                        title = "No memories yet",
+                        detail = "Capture a note from Home. Set a folder path on the memory to group it here.",
+                        icon = SvIcons.folder_open,
+                    )
                 }
-                val count = counts[folder] ?: 0
-                val tone = if (folder == "_Templates") TileAmber else if (count == 0) MaterialTheme.colorScheme.outline else folderTone(folder, folder == "_Templates")
-                val accent = if (count == 0) MaterialTheme.colorScheme.outline.copy(alpha = 0.6f) else tone
-                GlassCard(
-                    onClick = { onOpenFolder(folder) },
-                    accent = if (count > 0) accent else null,
-                    padding = 12.dp,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        IconTile(
-                            icon = when (folder) {
-                                "_Templates" -> SvIcons.book
-                                "Inbox" -> SvIcons.archive
-                                "Projects" -> SvIcons.folder_managed
-                                else -> if (count > 0) SvIcons.folder_open else SvIcons.folder
-                            },
-                            tint = if (count > 0) tone else MaterialTheme.colorScheme.outline,
-                            size = 44.dp,
-                            iconSize = 22.dp,
-                            corner = 14.dp,
-                        )
-                        Column(Modifier.weight(1f)) {
-                            Text(display, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                when {
-                                    folder == "_Templates" && count > 0 -> "$count reusable templates"
-                                    folder == "Unfiled" -> "$count notes without a folder"
-                                    count > 0 -> "$count ${if (count == 1) "note" else "notes"}"
-                                    else -> "Empty · capture or import here"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+            } else {
+                items(folders, key = { it.str("name", "Unfiled") }) { f ->
+                    val folder = f.str("name", "Unfiled")
+                    val count = f.optInt("count")
+                    val tone = folderTone(folder)
+                    val accent = if (count == 0) MaterialTheme.colorScheme.outline.copy(alpha = 0.6f) else tone
+                    GlassCard(
+                        onClick = { onOpenFolder(folder) },
+                        accent = if (count > 0) accent else null,
+                        padding = 12.dp,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            IconTile(
+                                icon = if (folder == "Unfiled") SvIcons.notes else if (count > 0) SvIcons.folder_open else SvIcons.folder,
+                                tint = if (count > 0) tone else MaterialTheme.colorScheme.outline,
+                                size = 44.dp,
+                                iconSize = 22.dp,
+                                corner = 14.dp,
                             )
-                        }
-                        if (count > 0) {
-                            Pill(count.toString(), accent)
-                        } else {
-                            SvIcon(SvIcons.chevron_right, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    folder,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 2,
+                                )
+                                Text(
+                                    when {
+                                        folder == "Unfiled" -> "$count notes without a folder"
+                                        count == 0 -> "Empty folder"
+                                        count == 1 -> "1 memory"
+                                        else -> "$count memories"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (f.optLong("last_updated_at") > 0) {
+                                Text(
+                                    relativeTime(f.optLong("last_updated_at")),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (count > 0) {
+                                Pill(count.toString(), accent)
+                            } else {
+                                SvIcon(SvIcons.chevron_right, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }
@@ -187,7 +190,7 @@ fun KnowledgeVaultScreen(
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     SecondaryButton("Document viewer", Modifier.weight(1f), onClick = onOpenDocuments)
-                    SecondaryButton("Knowledge graph", Modifier.weight(1f), onClick = onGoGraph)
+                    SecondaryButton("Global graph", Modifier.weight(1f), onClick = onGoGraph)
                 }
                 Spacer(Modifier.height(20.dp))
             }
@@ -195,10 +198,7 @@ fun KnowledgeVaultScreen(
     }
 }
 
-private val TileAmber = Amber
-
-private fun folderTone(name: String, template: Boolean): Color {
-    if (template) return TileYellow
+private fun folderTone(name: String): Color {
     val index = (name.hashCode() and 0x7fffffff) % SvPalette.folderTones.size
     return SvPalette.folderTones[index]
 }

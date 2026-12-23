@@ -35,7 +35,7 @@ import org.json.JSONObject
 /** Screen 6 of 17: Search. Hybrid encrypted retrieval with clear result scores. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit) {
+fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onBack: (() -> Unit)? = null) {
     val scope = rememberCoroutineScope()
     val runner = remember { ActionRunner(scope) }
     var query by remember { mutableStateOf("") }
@@ -62,7 +62,7 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit) {
         }
     }
 
-    SvScaffold(title = "Search", subtitle = "Hybrid encrypted retrieval") { padding ->
+    SvScaffold(title = "Search", subtitle = "Hybrid encrypted retrieval", onBack = onBack) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),

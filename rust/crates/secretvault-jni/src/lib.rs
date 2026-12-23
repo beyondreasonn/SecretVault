@@ -98,6 +98,19 @@ pub extern "system" fn Java_com_secretvault_app_core_NativeBridge_nativeClose(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_secretvault_app_core_NativeBridge_nativeIsOpen(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    let guard = HANDLE.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_some() {
+        1
+    } else {
+        0
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_secretvault_app_core_NativeBridge_nativeVersion(
     mut env: JNIEnv,
     _class: JClass,

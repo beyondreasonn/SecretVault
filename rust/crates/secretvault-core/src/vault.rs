@@ -1,6 +1,6 @@
 //! Core vault: encrypted SQLite storage, projects, memories, versions, and audit.
-//! The vault type, lifecycle, search, graph, MCP and starter import live in
-//! focused modules using `impl Vault` blocks over the same connection mutex.
+//! The vault type, lifecycle, search, graph and MCP live in focused modules
+//! using `impl Vault` blocks over the same connection mutex.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;

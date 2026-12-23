@@ -97,7 +97,13 @@ impl Vault {
         for row in rows {
             let raw = row?;
             if let Some(folder) = folder_filter {
-                if self.dec(&raw.folder_enc)? != folder {
+                let resolved = self.dec(&raw.folder_enc)?;
+                let matches = if folder.eq_ignore_ascii_case("Unfiled") {
+                    resolved.trim().is_empty()
+                } else {
+                    resolved == folder
+                };
+                if !matches {
                     continue;
                 }
             }
@@ -164,9 +170,8 @@ impl Vault {
         let mut counts: std::collections::HashMap<String, (i64, i64)> =
             std::collections::HashMap::new();
         let mut total_memories = 0i64;
-        let mut starter_count = 0i64;
         for row in rows {
-            let (folder_enc, source_type, updated_at) = row?;
+            let (folder_enc, _source_type, updated_at) = row?;
             let resolved = self.dec(&folder_enc)?;
             let name = if resolved.trim().is_empty() {
                 "Unfiled".to_string()
@@ -174,9 +179,6 @@ impl Vault {
                 resolved
             };
             total_memories += 1;
-            if source_type == "starter" {
-                starter_count += 1;
-            }
             let entry = counts.entry(name).or_insert((0, 0));
             entry.0 += 1;
             if updated_at > entry.1 {
@@ -194,7 +196,6 @@ impl Vault {
         folders.sort_by_key(|a| a.name.to_lowercase());
         Ok(FolderOverview {
             total_memories,
-            starter_count,
             folders,
         })
     }
@@ -209,7 +210,7 @@ impl Vault {
             .lock()
             .map_err(|_| SvError::storage("database lock poisoned"))?;
         let sql = format!(
-            "{MEMORY_SELECT} WHERE m.deleted_at IS NULL AND (m.kind IN ('document','pdf','image','screenshot','audio','voice','url') OR m.source_type IN ('import','starter') OR EXISTS (SELECT 1 FROM attachments a WHERE a.memory_id=m.id)) ORDER BY m.updated_at DESC, m.id DESC LIMIT ?1"
+            "{MEMORY_SELECT} WHERE m.deleted_at IS NULL AND (m.kind IN ('document','pdf','image','screenshot','audio','voice','url') OR m.source_type='import' OR EXISTS (SELECT 1 FROM attachments a WHERE a.memory_id=m.id)) ORDER BY m.updated_at DESC, m.id DESC LIMIT ?1"
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([limit], RawMemory::from_row)?;

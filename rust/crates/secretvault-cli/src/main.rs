@@ -964,6 +964,54 @@ fn run_benchmark(count: usize, queries: usize) -> Result<(), String> {
         );
     }
 
+    let mut graph_results = serde_json::Map::new();
+    for (name, args) in [
+        (
+            "project",
+            json!({"project": "Alpha", "max_nodes": 120, "include_sensitive": true}),
+        ),
+        (
+            "global",
+            json!({"max_nodes": 120, "include_sensitive": true}),
+        ),
+    ] {
+        let mut samples = Vec::with_capacity(10);
+        let mut payload_bytes = 0usize;
+        let mut nodes = 0usize;
+        let mut edges = 0usize;
+        for i in 0..10 {
+            let start = Instant::now();
+            let res = dispatch(&vault, "graph", &args);
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            if i == 0 {
+                payload_bytes = serde_json::to_vec(&res).map(|v| v.len()).unwrap_or(0);
+                nodes = res
+                    .pointer("/data/nodes")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                edges = res
+                    .pointer("/data/edges")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+            }
+            samples.push(elapsed);
+        }
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        graph_results.insert(
+            name.to_string(),
+            json!({
+                "samples": samples.len(),
+                "p50_ms": percentile(&samples, 0.50),
+                "p95_ms": percentile(&samples, 0.95),
+                "nodes": nodes,
+                "edges": edges,
+                "payload_bytes": payload_bytes,
+            }),
+        );
+    }
+
     let db_bytes = fs::metadata(tmp.join("bench.db"))
         .map(|m| m.len())
         .unwrap_or(0);
@@ -989,6 +1037,7 @@ fn run_benchmark(count: usize, queries: usize) -> Result<(), String> {
         "search": results,
         "global_search": global_results,
         "ui_overview": ui_overview,
+        "graph": graph_results,
         "environment": {
             "version": env!("CARGO_PKG_VERSION"),
             "target_arch": std::env::consts::ARCH,

@@ -1,13 +1,13 @@
 # Third-Party Design References, Assets & Licenses
 
-SecretVault's Android presentation layer was designed by adapting principles — not by copying runtime code — from the open-source references below and from the project's 17-screen dark-violet visual reference. No upstream React, Tailwind, JavaScript or CSS bundle is packaged into the APK. All Rust and Kotlin application code and all illustrations in this repository are original project code under the repository's Apache-2.0 license unless noted.
+SecretVault's Android presentation layer was designed by adapting principles — not by copying runtime code — from the open-source references below and from the project's dark-violet visual direction. No upstream React, Tailwind, JavaScript or CSS bundle is packaged into the APK. All Rust and Kotlin application code and all illustrations in this repository are original project code under the repository's Apache-2.0 license unless noted.
 
 ## Design-system references reviewed
 
 | Upstream project | Reference commit | License | What informed SecretVault | What was not used |
 |---|---|---|---|---|
 | **Magic UI** (`magicui`) | `28abf27` | MIT | Component composition ideas: grouped cards, restrained metadata pills, stat tiles and clear list hierarchy. Earlier compact-card work informed `GlassCard`, `Pill` and `StatTile` in `android/app/src/main/java/com/secretvault/app/ui/Components.kt`. | React/Tailwind components and runtime effects. |
-| **Motion** (`motiondivision/motion`) | `95c12c6` | MIT | Interaction principles: spring press feedback, short intentional transitions, no looping decoration, and respect for reduced motion. Translated into Compose in `ui/Motion.kt` (`Modifier.svPressScale`, `LocalReducedMotion`, `SvMotion`) and the Reduce motion setting/system animator-scale check in `ui/Theme.kt`. | Motion's JavaScript runtime and code. |
+| **Motion** (`motiondivision/motion`) | `95c12c6` | MIT | Interaction principles: spring press feedback, short intentional transitions, no looping decoration, and respect for reduced motion. Translated into Compose in `ui/Motion.kt` (`Modifier.svPressScale`, `LocalReducedMotion`, `SvMotion`), the Reduce motion setting and dynamic system animator-scale observation in `ui/Theme.kt`. | Motion's JavaScript runtime and code. |
 | **shadcn/ui** | `b37b8de` | MIT | Component composition conventions, explicit loading/empty/error states, control shapes and token naming. Adapted into `SvSpacing`, `SvRadius`, `SvDesign` in `ui/Theme.kt`, `SvShapes`, and state components in `ui/Components.kt`. | React components, Radix packages and CSS/Tailwind assets. |
 | **UI/UX Pro Max** | `8b5fb8c` | MIT | Local design guidance used to review the dark violet direction, contrast hierarchy, 48 dp touch targets, spacing consistency, icon-only navigation and motion restraint. Results are recorded in `docs/DESIGN_SYSTEM.md`. | Its scripts, datasets or search tooling in the app. |
 
@@ -24,7 +24,7 @@ SecretVault intentionally keeps its dependency surface small. Dependency advisor
 | AndroidX Core KTX | `1.16.0` | Apache-2.0 | Android platform helpers; compiled into APK |
 | AndroidX Activity Compose | `1.10.1` | Apache-2.0 | Compose activity and result contracts; compiled into APK |
 | AndroidX Lifecycle runtime/compose | `2.9.1` | Apache-2.0 | Lifecycle-aware state; compiled into APK |
-| AndroidX Navigation Compose | `2.9.0` | Apache-2.0 | In-process 17-screen navigation graph; compiled into APK |
+| AndroidX Navigation Compose | `2.9.0` | Apache-2.0 | In-process screen navigation; compiled into APK |
 | Jetpack Compose BOM / UI / Graphics / Material 3 | BOM `2025.06.01` | Apache-2.0 | UI toolkit and Material components; largest APK size contributor |
 | Kotlin Coroutines Android | `1.10.2` | Apache-2.0 | Main-safe background work for JNI/IO calls; compiled into APK |
 | Kotlin standard library / Compose compiler plugin | Kotlin 2.x toolchain | Apache-2.0 | Language/runtime; compiled into APK |
@@ -40,8 +40,9 @@ The workspace resolves dependencies through `rust/Cargo.lock`. Key direct depend
 | `rusqlite` + bundled `libsqlite3-sys` | `0.41.x` / `0.39.1` | MIT (rusqlite); SQLite is public domain | Encrypted local SQLite storage; bundled native SQLite 3.54.1 |
 | `chacha20poly1305`, `aead`, `argon2`, `hkdf`, `hmac`, `sha2`, `zeroize` | resolved in `Cargo.lock` | MIT / Apache-2.0 | Field encryption, backup KDF/sealing, blind indexes, key hygiene |
 | `serde`, `serde_json` | `1.0` | MIT / Apache-2.0 | JSON API/JNI envelopes and MCP JSON-RPC |
-| `zip` / `flate2` | resolved in `Cargo.lock` | MIT / MIT OR Apache-2.0 | Strict Starter Vault ZIP inspection/import |
 | `getrandom`, `base64`, `hex`, `uuid`, `jni` | resolved in `Cargo.lock` | MIT / Apache-2.0 | Randomness, encodings, IDs and JNI boundary |
+
+The `zip` / `flate2` crates were removed from the workspace when the Starter Vault ZIP importer was removed.
 
 Android ships `libsecretvault_jni.so` (release profile with size optimization, LTO, one codegen unit, panic abort and stripping). The release APK is minified and resource-shrunk. Desktop/host-only crates and test code are not packaged in the APK.
 
@@ -50,9 +51,8 @@ Android ships `libsecretvault_jni.so` (release profile with size optimization, L
 - **Outfit typeface (SIL Open Font License 1.1):** Copyright 2021 The Outfit Project Authors (https://github.com/Outfitio/Outfit-Fonts). Five static Latin/punctuation subsets (`outfit_regular.ttf`, `outfit_medium.ttf`, `outfit_semibold.ttf`, `outfit_bold.ttf`, `outfit_extrabold.ttf`, ~34 KB each / ~180 KB total) are bundled under `android/app/src/main/res/font/`. Full license text: [`docs/licenses/OFL-Outfit.txt`](licenses/OFL-Outfit.txt).
 - **Material Symbols Rounded icons (Apache License 2.0):** Copyright Google LLC. 101 vector drawables (`ic_sv_*.xml`, viewport 960, ~404 KB total) under `android/app/src/main/res/drawable/` were generated from the official Material Symbols Rounded SVGs (`fonts.gstatic.com/s/i/short-term/release/materialsymbolsrounded/...`). Attribution is recorded here and the license text is the Apache License 2.0 in the repository root [`LICENSE`](../LICENSE). The icons are used as UI glyphs throughout the app through `android/app/src/main/java/com/secretvault/app/ui/SvIcons.kt`.
 - **Illustrations:** `GemLogo`, `SecretVaultWordmark`, `AuroraMountains`, `RocketHero`, `ShieldIllustration`, `LocalTransferIllustration`, `CrownIllustration` and `StorageRing` in `android/app/src/main/java/com/secretvault/app/ui/Illustrations.kt` are original Compose Canvas drawings authored for SecretVault; no external image files are bundled.
-- **Launcher/notification icons:** original SecretVault vector resources (`res/drawable/ic_launcher_foreground.xml`, `ic_stat_vault.xml`, `res/mipmap-anydpi-v26/ic_launcher.xml`).
+- **Launcher/notification icons:** original SecretVault vector resources authored for this project — adaptive background (`res/drawable/ic_launcher_background.xml`), foreground constellation/gem (`res/drawable/ic_launcher_foreground.xml`), monochrome themed layer (`res/drawable/ic_launcher_monochrome.xml`), adaptive/round icon XML (`res/mipmap-anydpi-v26/`, `res/mipmap-anydpi-v33/`) and notification icon (`res/drawable/ic_stat_vault.xml`). `docs/assets/launcher-icon-preview.png` is a generated PIL approximation of these vectors for documentation only; it is not shipped in the APK.
 - **Sound cues:** short generated local WAV cues (`tap.wav`, `save.wav`, `unlock.wav`, `error.wav`) authored for this project; no external sound packs.
-- **Starter Vault:** generated deterministically by `scripts/build-starter-vault.py`; all people, organizations, projects and examples are fictional and authored for this project.
 - **No external photos, stock illustrations, analytics SDKs or web assets** are bundled.
 
 ## License texts

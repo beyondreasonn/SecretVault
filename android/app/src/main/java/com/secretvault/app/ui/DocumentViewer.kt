@@ -124,7 +124,7 @@ private fun DocumentLibrary(repo: VaultRepository, onBack: () -> Unit, onOpenDoc
             } else if (docs.isEmpty()) {
                 EmptyState(
                     title = "No documents yet",
-                    detail = "Import a file from Memory details or import the Starter Vault to read sample notes.",
+                    detail = "Open a memory's details to attach a file, or capture a note from Home.",
                     icon = SvIcons.document,
                 )
             } else if (visible.isEmpty()) {

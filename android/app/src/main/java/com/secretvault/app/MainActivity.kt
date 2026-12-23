@@ -3,6 +3,7 @@ package com.secretvault.app
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -18,11 +19,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -33,10 +35,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,12 +91,61 @@ import com.secretvault.app.ui.SvGradients
 import com.secretvault.app.ui.SvIcon
 import com.secretvault.app.ui.SvIcons
 import com.secretvault.app.ui.SynchronizationScreen
+import com.secretvault.app.ui.ThemeMode
 import com.secretvault.app.ui.Violet
 import com.secretvault.app.ui.VioletBright
 import com.secretvault.app.ui.loadSettings
 import kotlinx.coroutines.launch
 import java.net.URLDecoder
 import java.net.URLEncoder
+
+object Routes {
+    const val DASHBOARD = "dashboard"
+    const val VAULT = "vault"
+    const val GRAPH = "graph"
+    const val ACCOUNT = "account"
+    const val CAPTURE = "capture"
+    const val SEARCH = "search"
+    const val PROJECTS = "projects"
+    const val DOCUMENTS = "documents"
+    const val MCP = "mcp"
+    const val CLIENTS = "clients"
+    const val PERMISSIONS = "permissions"
+    const val SYNC = "sync"
+    const val BACKUP = "backup"
+    const val SECURITY = "security"
+    const val STORAGE = "storage"
+    const val ABOUT = "about"
+    const val REVIEW = "review"
+
+    val topLevel = setOf(DASHBOARD, VAULT, GRAPH, ACCOUNT)
+
+    val allowedPending = setOf(
+        DASHBOARD, VAULT, GRAPH, ACCOUNT, CAPTURE, SEARCH, PROJECTS, DOCUMENTS,
+        MCP, CLIENTS, PERMISSIONS, SYNC, BACKUP, SECURITY, STORAGE, ABOUT, REVIEW,
+    )
+}
+
+private val AppSettingsSaver: Saver<AppSettings, List<Any>> = Saver(
+    save = {
+        listOf(
+            it.themeMode.name,
+            it.soundsEnabled,
+            it.hapticsEnabled,
+            it.largeText,
+            it.reduceMotion,
+        )
+    },
+    restore = { values ->
+        AppSettings(
+            themeMode = runCatching { ThemeMode.valueOf(values[0] as String) }.getOrDefault(ThemeMode.DARK),
+            soundsEnabled = values[1] as Boolean,
+            hapticsEnabled = values[2] as Boolean,
+            largeText = values[3] as Boolean,
+            reduceMotion = values[4] as Boolean,
+        )
+    },
+)
 
 class MainActivity : ComponentActivity() {
     private var pendingText by mutableStateOf<String?>(null)
@@ -100,8 +154,24 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleIntent(intent)
+        // Keep decrypted vault content out of screenshots, screen recordings
+        // and the recent-apps thumbnail.
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (savedInstanceState != null) {
+            pendingText = savedInstanceState.getString(KEY_PENDING_TEXT)
+            pendingRoute = savedInstanceState.getString(KEY_PENDING_ROUTE)
+            pendingStream = savedInstanceState.getString(KEY_PENDING_STREAM)?.let(Uri::parse)
+        } else {
+            handleIntent(intent)
+        }
         setContent { SecretVaultApp() }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_PENDING_TEXT, pendingText)
+        outState.putString(KEY_PENDING_ROUTE, pendingRoute)
+        outState.putString(KEY_PENDING_STREAM, pendingStream?.toString())
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -112,7 +182,10 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
-        intent.getStringExtra("open_route")?.takeIf { it.isNotBlank() }?.let { pendingRoute = it }
+        intent.getStringExtra("open_route")
+            ?.trim()
+            ?.takeIf { it in Routes.allowedPending }
+            ?.let { pendingRoute = it }
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
@@ -120,8 +193,10 @@ class MainActivity : ComponentActivity() {
                 val mime = intent.type
                 if (stream != null && mime != null && !mime.startsWith("text/plain")) {
                     pendingStream = stream
+                    pendingText = null
                 } else if (!text.isNullOrBlank()) {
                     pendingText = text
+                    pendingStream = null
                 }
             }
             Intent.ACTION_VIEW -> {
@@ -129,7 +204,15 @@ class MainActivity : ComponentActivity() {
                 if (data != null && intent.type?.startsWith("text/plain") == true) {
                     try {
                         contentResolver.openInputStream(data)?.bufferedReader()?.use { reader ->
-                            pendingText = reader.readText().take(200_000)
+                            // Bounded read: never load a huge shared text file into memory.
+                            val sb = StringBuilder()
+                            val buf = CharArray(8192)
+                            while (sb.length < 200_000) {
+                                val n = reader.read(buf, 0, minOf(buf.size, 200_000 - sb.length))
+                                if (n <= 0) break
+                                sb.append(buf, 0, n)
+                            }
+                            pendingText = sb.toString()
                         }
                     } catch (_: Exception) {
                     }
@@ -143,27 +226,33 @@ class MainActivity : ComponentActivity() {
         val context = LocalContext.current
         val repo = remember { VaultRepository(context) }
         val sound = remember { SoundCues.get(context) }
-        var settings by remember { mutableStateOf(loadSettings(context)) }
-        var unlocked by remember { mutableStateOf(false) }
+        var settings by rememberSaveable(stateSaver = AppSettingsSaver) {
+            mutableStateOf(loadSettings(context))
+        }
+        val locked by repo.locked.collectAsState()
         val snackbar = remember { SnackbarHostState() }
-
         val density = LocalDensity.current
+        // Respect the system font scale and multiply the app's own large-text
+        // option on top; keep a floor/ceiling so extreme user scales stay usable.
+        val scale = (density.fontScale * if (settings.largeText) 1.2f else 1f)
+            .coerceIn(0.85f, 2.4f)
+
         CompositionLocalProvider(
-            LocalDensity provides Density(density.density, fontScale = if (settings.largeText) 1.22f else density.fontScale),
+            LocalDensity provides Density(density.density, fontScale = scale),
         ) {
             SecretVaultTheme(settings, sound) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    if (!unlocked) {
-                        OnboardingScreen(repo, onUnlocked = { unlocked = true })
+                    if (locked) {
+                        OnboardingScreen(repo, onUnlocked = {})
                     } else {
                         MainNavigation(
                             repo = repo,
                             settings = settings,
                             onSettingsChange = { settings = it },
-                            onLock = { unlocked = false },
+                            onLock = { repo.lock() },
                             onWiped = {
+                                repo.lock()
                                 settings = loadSettings(context)
-                                unlocked = false
                             },
                             pendingText = pendingText,
                             pendingStream = pendingStream,
@@ -180,21 +269,25 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    private companion object {
+        const val KEY_PENDING_TEXT = "pending_text"
+        const val KEY_PENDING_STREAM = "pending_stream"
+        const val KEY_PENDING_ROUTE = "pending_route"
+    }
 }
 
 private data class Tab(val route: String, val label: String, val icon: Int)
 
 private val LEFT_TABS = listOf(
-    Tab("dashboard", "Home", SvIcons.home),
-    Tab("vault", "Vault", SvIcons.folder_open),
+    Tab(Routes.DASHBOARD, "Home", SvIcons.home),
+    Tab(Routes.VAULT, "Vault", SvIcons.folder_open),
 )
 
 private val RIGHT_TABS = listOf(
-    Tab("graph", "Graph", SvIcons.graph),
-    Tab("account", "Account", SvIcons.settings),
+    Tab(Routes.GRAPH, "Graph", SvIcons.graph),
+    Tab(Routes.ACCOUNT, "Account", SvIcons.settings),
 )
-
-private const val TAB_ROUTES = "dashboard,vault,capture,search,graph,account"
 
 @Composable
 private fun MainNavigation(
@@ -211,25 +304,36 @@ private fun MainNavigation(
 ) {
     val nav = rememberNavController()
     val backStack by nav.currentBackStackEntryAsState()
-    val route = backStack?.destination?.route ?: "dashboard"
+    val route = backStack?.destination?.route ?: Routes.DASHBOARD
     val baseRoute = route.substringBefore("?").substringBefore("/")
-    val showTabs = baseRoute in TAB_ROUTES.split(",")
+    val showTabs = baseRoute in Routes.topLevel
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
 
+    /** Single-top navigation for detail destinations prevents duplicate screens. */
+    fun go(target: String) {
+        nav.navigate(target) { launchSingleTop = true }
+    }
+
+    /** Deterministic top-level tab navigation: no stale restored stacks. */
     fun navigateTab(target: String) {
-        if (baseRoute != target) {
-            nav.navigate(target) {
-                popUpTo("dashboard") { saveState = true }
-                launchSingleTop = true
-                restoreState = true
-            }
+        if (baseRoute == target) {
+            return
+        }
+        nav.navigate(target) {
+            popUpTo(Routes.DASHBOARD) { inclusive = target == Routes.DASHBOARD }
+            launchSingleTop = true
         }
     }
 
+    fun openCapture(text: String? = null) {
+        val target = if (text.isNullOrBlank()) Routes.CAPTURE else "capture?text=${encode(text)}"
+        go(target)
+    }
+
     LaunchedEffect(pendingText) {
-        if (!pendingText.isNullOrBlank()) {
-            nav.navigate("capture?text=${encode(pendingText)}")
+        val text = pendingText
+        if (!text.isNullOrBlank()) {
+            openCapture(text)
             onPendingConsumed()
         }
     }
@@ -238,7 +342,7 @@ private fun MainNavigation(
         try {
             val res = repo.importUri(uri, null)
             snackbar.showSnackbar("Imported ${res.str("title")}")
-            nav.navigate("memory/${res.str("id")}")
+            go("memory/${res.str("id")}")
         } catch (e: Exception) {
             snackbar.showSnackbar("Import failed: ${e.message ?: "unknown error"}")
         } finally {
@@ -247,8 +351,8 @@ private fun MainNavigation(
     }
     LaunchedEffect(pendingRoute) {
         val target = pendingRoute ?: return@LaunchedEffect
-        if (target in setOf("mcp", "clients", "permissions", "sync", "security", "storage", "account", "vault", "documents", "projects", "graph")) {
-            nav.navigate(target)
+        if (target in Routes.allowedPending) {
+            if (target in Routes.topLevel) navigateTab(target) else go(target)
         }
         onPendingConsumed()
     }
@@ -262,40 +366,42 @@ private fun MainNavigation(
                 SvBottomBar(
                     selectedRoute = baseRoute,
                     onSelect = { navigateTab(it) },
-                    onCapture = { nav.navigate("capture") },
+                    onCapture = { openCapture() },
                 )
             }
         },
     ) { padding ->
         NavHost(
             navController = nav,
-            startDestination = "dashboard",
-            modifier = Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding()),
+            startDestination = Routes.DASHBOARD,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = padding.calculateBottomPadding()),
         ) {
-            composable("dashboard") {
+            composable(Routes.DASHBOARD) {
                 DashboardScreen(
                     repo = repo,
                     onLock = onLock,
-                    onOpenMemory = { nav.navigate("memory/$it") },
-                    onGoSearch = { nav.navigate("search") },
-                    onGoProjects = { nav.navigate("projects") },
-                    onGoReview = { nav.navigate("review") },
-                    onGoMcp = { nav.navigate("mcp") },
-                    onGoGraph = { nav.navigate("graph") },
-                    onOpenProject = { nav.navigate("project/$it") },
-                    onGoMemories = { nav.navigate("memories") },
-                    onGoStorage = { nav.navigate("storage") },
+                    onOpenMemory = { go("memory/$it") },
+                    onGoSearch = { go(Routes.SEARCH) },
+                    onGoProjects = { go(Routes.PROJECTS) },
+                    onGoReview = { go(Routes.REVIEW) },
+                    onGoMcp = { go(Routes.MCP) },
+                    onGoGraph = { navigateTab(Routes.GRAPH) },
+                    onOpenProject = { go("project/$it") },
+                    onGoMemories = { go("memories") },
+                    onGoStorage = { go(Routes.STORAGE) },
                 )
             }
-            composable("vault") {
+            composable(Routes.VAULT) {
                 KnowledgeVaultScreen(
                     repo = repo,
                     onOpenFolder = { folder ->
-                        nav.navigate("memories?folder=${encode(folder.orEmpty())}")
+                        go("memories?folder=${encode(folder.orEmpty())}")
                     },
-                    onGoGraph = { nav.navigate("graph") },
-                    onOpenDocuments = { nav.navigate("documents") },
-                    onGoSearch = { nav.navigate("search") },
+                    onGoGraph = { navigateTab(Routes.GRAPH) },
+                    onOpenDocuments = { go(Routes.DOCUMENTS) },
+                    onGoSearch = { go(Routes.SEARCH) },
                 )
             }
             composable(
@@ -306,12 +412,16 @@ private fun MainNavigation(
                 CaptureScreen(
                     repo = repo,
                     initialContent = shared,
-                    onSaved = { id -> nav.navigate("memory/$id") },
-                    onBack = { if (!nav.popBackStack()) nav.navigate("dashboard") },
+                    onSaved = { id -> go("memory/$id") },
+                    onBack = { if (!nav.popBackStack()) navigateTab(Routes.DASHBOARD) },
                 )
             }
-            composable("search") {
-                SearchScreen(repo, onOpenMemory = { nav.navigate("memory/$it") })
+            composable(Routes.SEARCH) {
+                SearchScreen(
+                    repo,
+                    onOpenMemory = { go("memory/$it") },
+                    onBack = { if (!nav.popBackStack()) navigateTab(Routes.DASHBOARD) },
+                )
             }
             composable(
                 "memories?folder={folder}",
@@ -320,9 +430,10 @@ private fun MainNavigation(
                 val folder = entry.arguments?.getString("folder").orEmpty().let { if (it.isBlank()) "" else decode(it) }
                 MemoriesScreen(
                     repo = repo,
-                    onOpenMemory = { nav.navigate("memory/$it") },
-                    onGoCapture = { nav.navigate("capture") },
+                    onOpenMemory = { go("memory/$it") },
+                    onGoCapture = { openCapture() },
                     initialFolder = folder,
+                    onBack = { if (!nav.popBackStack()) navigateTab(Routes.VAULT) },
                 )
             }
             composable("memory/{id}") { entry ->
@@ -330,41 +441,54 @@ private fun MainNavigation(
                 MemoryDetailScreen(
                     repo = repo,
                     memoryId = id,
-                    onBack = { nav.popBackStack() },
-                    onDeleted = { nav.popBackStack() },
+                    onBack = { if (!nav.popBackStack()) navigateTab(Routes.DASHBOARD) },
+                    onDeleted = { if (!nav.popBackStack()) navigateTab(Routes.DASHBOARD) },
                 )
             }
-            composable("projects") {
-                ProjectsScreen(repo, onOpenProject = { nav.navigate("project/$it") })
+            composable(Routes.PROJECTS) {
+                ProjectsScreen(
+                    repo,
+                    onOpenProject = { go("project/$it") },
+                    onBack = { if (!nav.popBackStack()) navigateTab(Routes.DASHBOARD) },
+                )
             }
             composable("project/{id}") { entry ->
                 val id = entry.arguments?.getString("id") ?: ""
                 ProjectDetailScreen(
                     repo = repo,
                     projectId = id,
-                    onBack = { nav.popBackStack() },
-                    onOpenMemory = { nav.navigate("memory/$it") },
-                    onOpenGraph = { nav.navigate("graph?id=$it") },
+                    onBack = { if (!nav.popBackStack()) navigateTab(Routes.DASHBOARD) },
+                    onOpenMemory = { go("memory/$it") },
+                    onOpenGraph = { go("project_graph/$it") },
                 )
             }
-            composable(
-                "graph?id={id}",
-                arguments = listOf(navArgument("id") { type = NavType.StringType; defaultValue = "" }),
-            ) { entry ->
+            // Global graph is a top-level tab; project graphs are a distinct,
+            // nested route so the two scopes can never share arguments or state.
+            composable(Routes.GRAPH) {
                 GraphScreen(
                     repo = repo,
-                    projectId = entry.arguments?.getString("id")?.takeIf { it.isNotBlank() },
-                    onBack = { nav.popBackStack() },
-                    onOpenMemory = { nav.navigate("memory/$it") },
+                    projectId = null,
+                    onBack = null,
+                    onOpenMemory = { go("memory/$it") },
                 )
             }
-            composable("documents") {
+            composable("project_graph/{id}") { entry ->
+                val id = entry.arguments?.getString("id") ?: ""
+                GraphScreen(
+                    repo = repo,
+                    projectId = id,
+                    onBack = { if (!nav.popBackStack()) navigateTab(Routes.PROJECTS) },
+                    onOpenMemory = { go("memory/$it") },
+                    onOpenGlobalGraph = { navigateTab(Routes.GRAPH) },
+                )
+            }
+            composable(Routes.DOCUMENTS) {
                 DocumentViewerScreen(
                     repo = repo,
                     memoryId = null,
-                    onBack = { if (!nav.popBackStack()) nav.navigate("vault") },
-                    onOpenDocument = { nav.navigate("document/$it") },
-                    onOpenMemory = { nav.navigate("memory/$it") },
+                    onBack = { if (!nav.popBackStack()) navigateTab(Routes.VAULT) },
+                    onOpenDocument = { go("document/$it") },
+                    onOpenMemory = { go("memory/$it") },
                 )
             }
             composable("document/{id}") { entry ->
@@ -372,74 +496,78 @@ private fun MainNavigation(
                 DocumentViewerScreen(
                     repo = repo,
                     memoryId = id,
-                    onBack = { nav.popBackStack() },
-                    onOpenDocument = { nav.navigate("document/$it") },
-                    onOpenMemory = { nav.navigate("memory/$it") },
+                    onBack = { if (!nav.popBackStack()) navigateTab(Routes.VAULT) },
+                    onOpenDocument = { go("document/$it") },
+                    onOpenMemory = { go("memory/$it") },
                 )
             }
-            composable("mcp") {
+            composable(Routes.MCP) {
                 McpScreen(
                     repo = repo,
-                    onOpenClients = { nav.navigate("clients") },
-                    onOpenPermissions = { nav.navigate("permissions") },
+                    onOpenClients = { go(Routes.CLIENTS) },
+                    onOpenPermissions = { go(Routes.PERMISSIONS) },
+                    onBack = { if (!nav.popBackStack()) navigateTab(Routes.DASHBOARD) },
                 )
             }
-            composable("clients") {
+            composable(Routes.CLIENTS) {
                 ConnectedClientsScreen(
                     repo = repo,
-                    onBack = { nav.popBackStack() },
-                    onOpenPermissions = { nav.navigate("permissions") },
+                    onBack = { if (!nav.popBackStack()) go(Routes.MCP) },
+                    onOpenPermissions = { go(Routes.PERMISSIONS) },
                 )
             }
-            composable("permissions") {
+            composable(Routes.PERMISSIONS) {
                 PermissionsScreen(
                     repo = repo,
-                    onBack = { nav.popBackStack() },
-                    onOpenClients = { nav.navigate("clients") },
+                    onBack = { if (!nav.popBackStack()) go(Routes.MCP) },
+                    onOpenClients = { go(Routes.CLIENTS) },
                 )
             }
-            composable("sync") {
+            composable(Routes.SYNC) {
                 SynchronizationScreen(
                     repo = repo,
-                    onBack = { if (!nav.popBackStack()) nav.navigate("account") },
-                    onOpenBrowser = { nav.navigate("vault") },
-                    onOpenBackup = { nav.navigate("backup") },
+                    onBack = { if (!nav.popBackStack()) navigateTab(Routes.ACCOUNT) },
+                    onOpenBackup = { go(Routes.BACKUP) },
                 )
             }
-            composable("backup") {
-                BackupScreen(repo, onBack = { nav.popBackStack() })
+            composable(Routes.BACKUP) {
+                BackupScreen(repo, onBack = { if (!nav.popBackStack()) navigateTab(Routes.ACCOUNT) })
             }
-            composable("security") {
+            composable(Routes.SECURITY) {
                 SecurityScreen(
                     repo = repo,
-                    onBack = { nav.popBackStack() },
+                    onBack = { if (!nav.popBackStack()) navigateTab(Routes.ACCOUNT) },
                     onWiped = { onWiped() },
                 )
             }
-            composable("storage") {
+            composable(Routes.STORAGE) {
                 StorageScreen(
                     repo = repo,
-                    onBack = { nav.popBackStack() },
-                    onOpenBackup = { nav.navigate("backup") },
+                    onBack = { if (!nav.popBackStack()) navigateTab(Routes.ACCOUNT) },
+                    onOpenBackup = { go(Routes.BACKUP) },
                 )
             }
-            composable("account") {
+            composable(Routes.ACCOUNT) {
                 AccountSettingsScreen(
                     repo = repo,
                     settings = settings,
                     onSettingsChange = onSettingsChange,
                     onLock = onLock,
-                    onOpenSecurity = { nav.navigate("security") },
-                    onOpenStorage = { nav.navigate("storage") },
-                    onOpenSync = { nav.navigate("sync") },
-                    onOpenAbout = { nav.navigate("about") },
+                    onOpenSecurity = { go(Routes.SECURITY) },
+                    onOpenStorage = { go(Routes.STORAGE) },
+                    onOpenSync = { go(Routes.SYNC) },
+                    onOpenAbout = { go(Routes.ABOUT) },
                 )
             }
-            composable("about") {
-                AboutScreen(repo, onBack = { nav.popBackStack() })
+            composable(Routes.ABOUT) {
+                AboutScreen(repo, onBack = { if (!nav.popBackStack()) navigateTab(Routes.ACCOUNT) })
             }
-            composable("review") {
-                ReviewScreen(repo, onBack = { nav.popBackStack() }, onOpenMemory = { nav.navigate("memory/$it") })
+            composable(Routes.REVIEW) {
+                ReviewScreen(
+                    repo,
+                    onBack = { if (!nav.popBackStack()) navigateTab(Routes.DASHBOARD) },
+                    onOpenMemory = { go("memory/$it") },
+                )
             }
         }
     }
@@ -466,21 +594,36 @@ private fun SvBottomBar(
                 .background(Brush.horizontalGradient(listOf(Color.Transparent, Violet.copy(alpha = 0.55f), Color.Transparent))),
         )
         Row(
-            modifier = Modifier.fillMaxWidth().height(76.dp).padding(horizontal = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 68.dp)
+                .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceEvenly) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 LEFT_TABS.forEach { tab ->
-                    BottomTabItem(tab, selectedRoute == tab.route) { onSelect(tab.route) }
+                    BottomTabItem(
+                        tab = tab,
+                        selected = selectedRoute == tab.route,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onSelect(tab.route) },
+                    )
                 }
             }
-            Box(modifier = Modifier.width(72.dp), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier.widthIn(min = 64.dp).padding(horizontal = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
                 val shape = CircleShape
                 Box(
                     modifier = Modifier
-                        .offset(y = (-6).dp)
-                        .size(58.dp)
+                        .offset(y = (-4).dp)
+                        .size(56.dp)
                         .shadow(14.dp, shape, ambientColor = Violet, spotColor = Violet)
                         .clip(shape)
                         .background(SvGradients.primaryDiagonal)
@@ -488,12 +631,21 @@ private fun SvBottomBar(
                         .clickable(onClick = onCapture),
                     contentAlignment = Alignment.Center,
                 ) {
-                    SvIcon(SvIcons.add, "Capture", Modifier.size(30.dp), tint = Color.White)
+                    SvIcon(SvIcons.add, "Capture", Modifier.size(28.dp), tint = Color.White)
                 }
             }
-            Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceEvenly) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 RIGHT_TABS.forEach { tab ->
-                    BottomTabItem(tab, selectedRoute == tab.route) { onSelect(tab.route) }
+                    BottomTabItem(
+                        tab = tab,
+                        selected = selectedRoute == tab.route,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onSelect(tab.route) },
+                    )
                 }
             }
         }
@@ -501,15 +653,19 @@ private fun SvBottomBar(
 }
 
 @Composable
-private fun BottomTabItem(tab: Tab, selected: Boolean, onClick: () -> Unit) {
+private fun BottomTabItem(
+    tab: Tab,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     val tint = if (selected) VioletBright else MaterialTheme.colorScheme.onSurfaceVariant
     val interaction = remember { MutableInteractionSource() }
     Column(
-        modifier = Modifier
-            .width(64.dp)
+        modifier = modifier
             .clip(RoundedCornerShape(18.dp))
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(vertical = 6.dp),
+            .padding(vertical = 5.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -517,17 +673,28 @@ private fun BottomTabItem(tab: Tab, selected: Boolean, onClick: () -> Unit) {
             modifier = Modifier
                 .clip(RoundedCornerShape(50))
                 .background(if (selected) Violet.copy(alpha = 0.18f) else Color.Transparent)
-                .padding(horizontal = 12.dp, vertical = 3.dp),
+                .padding(horizontal = 10.dp, vertical = 3.dp),
             contentAlignment = Alignment.Center,
         ) {
             SvIcon(tab.icon, tab.label, Modifier.size(22.dp), tint = tint)
         }
-        Text(
-            tab.label,
-            fontSize = 10.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = tint,
-        )
+        val labelDensity = LocalDensity.current
+        CompositionLocalProvider(
+            LocalDensity provides Density(
+                density = labelDensity.density,
+                fontScale = labelDensity.fontScale.coerceAtMost(1.35f),
+            ),
+        ) {
+            Text(
+                tab.label,
+                fontSize = 10.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = tint,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+        }
     }
 }
 

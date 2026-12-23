@@ -37,10 +37,9 @@ class VaultRepository(private val context: Context) {
             val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
             context.cacheDir.listFiles()?.forEach { entry ->
                 val expired = entry.lastModified() < cutoff
-                val tempName = entry.name.startsWith("starter_") ||
-                    entry.name.startsWith("bundled_starter_") ||
-                    entry.name.startsWith("import_") ||
-                    entry.name.startsWith("attach_")
+                val tempName = entry.name.startsWith("import_") ||
+                    entry.name.startsWith("attach_") ||
+                    entry.name.startsWith("backup_")
                 if (entry.isFile && (tempName || expired)) {
                     entry.delete()
                 } else if (entry.isDirectory && entry.name == "exported") {
@@ -64,12 +63,17 @@ class VaultRepository(private val context: Context) {
         return total
     }
 
-    private val _locked = MutableStateFlow(true)
+    // The Rust JNI handle can outlive the Activity (rotation, recents). Deriving
+    // the initial UI lock state from the native handle avoids showing a false
+    // lock screen while the vault is still open, and avoids an unlocked UI after
+    // process death when the native handle is gone.
+    private val _locked = MutableStateFlow(!NativeBridge.nativeIsOpen())
     val locked: StateFlow<Boolean> = _locked
     private val _version = MutableStateFlow("0.1.0")
     val version: StateFlow<String> = _version
 
     val isInitialized: Boolean get() = VaultKeys.isInitialized(context)
+    val isOpen: Boolean get() = !_locked.value
 
     suspend fun createVault(): JSONObject = withContext(Dispatchers.IO) {
         val key = VaultKeys.createAndWrap(context)
@@ -141,53 +145,6 @@ class VaultRepository(private val context: Context) {
     }
 
     suspend fun recoveryKeyHex(): String? = withContext(Dispatchers.IO) { VaultKeys.peekRecoveryKey(context) }
-
-
-    // ---------- starter vault import ----------
-    data class StarterStaging(val preview: JSONObject, val tempFile: File)
-
-    suspend fun stageStarter(uri: Uri): StarterStaging = withContext(Dispatchers.IO) {
-        val tmp = File(context.cacheDir, "starter_${System.currentTimeMillis()}.zip")
-        try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                tmp.outputStream().use { out ->
-                    copyBounded(input, out, 16L * 1024 * 1024, "Starter ZIP exceeds the 16 MiB limit")
-                }
-            } ?: throw ApiException("io_error", "Unable to open the selected ZIP")
-            val preview = call("starter.inspect", JSONObject().put("path", tmp.absolutePath))
-            StarterStaging(preview, tmp)
-        } catch (e: Exception) {
-            tmp.delete()
-            throw e
-        }
-    }
-
-    suspend fun stageBundledStarter(): StarterStaging = withContext(Dispatchers.IO) {
-        val tmp = File(context.cacheDir, "bundled_starter_${System.currentTimeMillis()}.zip")
-        try {
-            context.assets.open("SecretVault-Starter-Vault-v1.0.0.zip").use { input ->
-                tmp.outputStream().use { out ->
-                    copyBounded(input, out, 16L * 1024 * 1024, "Bundled starter ZIP exceeds the 16 MiB limit")
-                }
-            }
-            val preview = call("starter.inspect", JSONObject().put("path", tmp.absolutePath))
-            StarterStaging(preview, tmp)
-        } catch (e: Exception) {
-            tmp.delete()
-            throw e
-        }
-    }
-
-    suspend fun importStarter(staging: StarterStaging): JSONObject = withContext(Dispatchers.IO) {
-        try {
-            val args = JSONObject()
-                .put("path", staging.tempFile.absolutePath)
-                .put("expected_vault_id", staging.preview.str("vault_id"))
-            call("starter.import", args)
-        } finally {
-            staging.tempFile.delete()
-        }
-    }
 
     // ---------- background MCP service ----------
     suspend fun serviceStatus(): JSONObject = withContext(Dispatchers.IO) {

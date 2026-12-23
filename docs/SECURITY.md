@@ -23,11 +23,10 @@ Non-goals / explicit non-claims:
 
 | Adversary | Capability | Mitigations |
 |---|---|---|
-| Device thief / offline attacker | Reads app-private SQLite, attachment files, backups | XChaCha20-Poly1305 field encryption with per-vault keys derived via HKDF-SHA256; AndroidKeystore AES-GCM wrapping of the 256-bit master key; Argon2id + XChaCha20-Poly1305 encrypted backups; audit log excludes content/query text; Android backup and device-transfer extraction excluded in manifest/rules |
-| Malicious/curious MCP client | Valid scoped bearer token, crafted arguments | Rust-enforced per-tool scopes; locked memories denied everywhere (including update/delete/relationship/context/resource/prompt/merge/restore paths); sensitive memories require `memory:read:sensitive` to read, update or delete; strict schemas reject unknown/extra args; AI-created notes default `needs_review`; AI cannot create locked notes; delete requires `memory:delete` + explicit confirm; every call audited without content; rate limits; revocation |
+| Device thief / offline attacker | Reads app-private SQLite, attachment files, backups | XChaCha20-Poly1305 field encryption with per-vault keys derived via HKDF-SHA256; AndroidKeystore AES-GCM wrapping of the 256-bit master key; Argon2id + XChaCha20-Poly1305 encrypted backups; audit log excludes content/query text; Android backup and device-transfer extraction excluded in manifest/rules. Note: backups exported without a passphrase are plain JSON and the UI labels the export button accordingly. |
+| Malicious/curious MCP client | Valid scoped bearer token, crafted arguments | Rust-enforced per-tool scopes; locked memories denied everywhere (including update/delete/relationship/context/resource/prompt/merge/restore paths); sensitive memories require `memory:read:sensitive` to read, update or delete; graph queries exclude locked/sensitive records by default; strict schemas reject unknown/extra args; AI-created notes default `needs_review`; AI cannot create locked notes; delete requires `memory:delete` + explicit confirm; every call audited without content; rate limits; revocation |
 | Local network attacker (LAN opt-in) | Connects over same Wi-Fi | Loopback default; LAN must be explicitly enabled; non-private/non-loopback peers rejected; Host must match reached local IP; Host explicit port must equal listener port; Origin must be an exact loopback/local authority on the listen port; bearer token still required; body limits; duplicate security headers rejected; no permissive CORS; never meant for internet exposure |
-| Malicious ZIP / starter archive | Path traversal, zip slip, symlinks, encrypted entries, bombs, extra files, tampered checksums | Strict allow-list and metadata validation in Rust before writes and again inside transaction; limits on ZIP size, entry count, per-file/total uncompressed size and compression ratio; duplicate/traversal/absolute/backslash/NUL/forbidden chars rejected; checksum + manifest verification; atomic rollback; identical existing notes skipped |
-| Malicious attachment/file URI or backup | Path traversal, spoofed MIME, oversized content, pathological KDF parameters | Bounded streaming copy before Rust validation (16 MiB starter, 25 MB notes/attachments, 120 MiB backup read); filename sanitization; path-confined encrypted storage; MIME normalization and validation; size limits; backup KDF parameter bounds (8–256 MiB, 1–10 passes, 1–4 lanes) and salt-length validation; backup record/ID/relationship caps and normalization |
+| Malicious attachment/file URI or backup | Path traversal, spoofed MIME, oversized content, pathological KDF parameters | Bounded streaming copy before Rust validation (25 MB notes/attachments, 120 MiB backup read); filename sanitization; path-confined encrypted storage; MIME normalization and validation; size limits; backup KDF parameter bounds (8–256 MiB, 1–10 passes, 1–4 lanes) and salt-length validation; backup record/ID/relationship caps and normalization. Imported backups never overwrite locked local memories or newer unlocked records. |
 | Log/audit leakage | Reads logs/audit DB | No memory contents or query text written to audit/logs; detail encrypted; UI discloses content-free logging; connection-test tokens are validated against control characters/length and never logged |
 
 ## Cryptography
@@ -51,6 +50,13 @@ Allowed scopes: `memory:read`, `memory:write`, `memory:delete`, `memory:read:sen
 - Per-client rate limits apply (120 requests/minute per token; 60 failed auth attempts/minute per peer with `429` + `Retry-After`); audit records action/actor/resource without content.
 - Permissions changes and revocations are audited.
 
+## Knowledge graph isolation
+
+- `graph` requires explicit `scope=project` + a project identifier, or `scope=global`. Missing/unknown scopes and unknown project IDs return validation errors — never another project's data or a silent global fallback.
+- Project graphs filter memories by `project_id` in SQL and validate project existence even when the project is empty.
+- Locked and sensitive memories are excluded unless explicitly requested (`include_locked=false`, `include_sensitive=false` from the Android UI); relationship/entity metadata derived from excluded memories is filtered too.
+- The UI keeps project and global graph routes separate (`project_graph/{id}` vs the Graph tab) and requires an explicit action to open the optional global overview from a project graph.
+
 ## Local HTTP MCP server
 
 - Default bind: `127.0.0.1` loopback only.
@@ -64,23 +70,24 @@ Allowed scopes: `memory:read`, `memory:write`, `memory:delete`, `memory:read:sen
 ## Android storage & lifecycle
 
 - Vault database and attachments live in app-private storage (`filesDir/vault`).
-- Cache is only for explicit temporary exports/starter staging/imports and can be cleared in Storage management. Startup cleanup removes expired exported cache files after 24 hours plus stale `starter_`/`bundled_starter_`/`import_`/`attach_` temp files; imports delete temp files immediately in `finally`.
+- Cache is only for explicit temporary exports/imports/attachments and can be cleared in Storage management. Startup cleanup removes expired exported cache files after 24 hours plus stale `import_`/`attach_`/`backup_` temp files; imports delete temp files immediately in `finally`.
 - `FileProvider` exposes only `cache-path` `exported/` for explicit export/share; vault database and app files are never shared through it. No exports happen automatically.
-- Locking clears the UI Rust handle and in-memory key/cache material; a separate foreground-service handle remains until the service is stopped, by design.
+- Lock state is native-backed: `VaultRepository` initializes its locked UI state from `NativeBridge.nativeIsOpen()` rather than a Kotlin-only flag. Locking clears the UI Rust handle and in-memory key/cache material; a separate foreground-service handle remains until the service is stopped, by design.
+- Main activity enables `FLAG_SECURE` so screenshots/recent-app previews do not expose vault content.
 - Wipe stops the background service, deletes secrets/data (vault data, attachments, tokens, audit), clears cache/exports/staging and service/settings preferences, deletes the Keystore-wrapped key and alias, and resets in-memory lock state. Service teardown avoids recreating cleared preferences after the wrapping key is gone.
 - `android:allowBackup="false"`, `fullBackupContent="false"` and `data_extraction_rules.xml` exclude all domains from cloud backup and device transfer.
 
 ## Dependencies & repository hygiene
 
-- Resolved Rust lockfile and declared Android Maven dependencies were queried against OSV on 2026-12-23: no known advisories after upgrading to `rusqlite` 0.41.1 / `libsqlite3-sys` 0.39.1 (bundled SQLite 3.54.1), which addresses RUSTSEC-2026-0459.
+- Resolved Rust lockfile and declared Android Maven dependencies were queried against OSV on 2026-12-23: no known advisories after upgrading to `rusqlite` 0.41.1 / `libsqlite3-sys` 0.39.1 (bundled SQLite 3.54.1), which addresses RUSTSEC-2026-0459. `zip`/`flate2` were removed with the Starter Vault importer.
 - No API keys, passwords, webhook URLs, private keys or GitHub tokens are committed in source or docs.
-- Obsolete Cloudflare code/config, internal research/report/evidence material, project-local design/agent tooling and obsolete site artifacts were removed from the maintained repository and release assets; the private repository history is rewritten before publishing the cleaned release.
+- Obsolete Cloudflare code/config, internal research/report/evidence material, project-local design/agent tooling, Starter Vault assets and obsolete site artifacts were removed from the maintained repository and release assets; the private repository history is rewritten before publishing the cleaned release.
 - Local delivery credentials/PATs should be rotated if they were ever held outside a credential manager; never commit them.
 - The Android app has no analytics, crash reporting or telemetry libraries.
 
 ## Verification
 
-- Rust unit/integration tests (24 integration tests plus unit tests) cover encrypted-at-rest plaintext scans (including WAL), wrong-key isolation, MCP scope/locked/sensitive enforcement, audit content exclusion, HTTP auth/Host/Origin/port/duplicate-header hardening, rate limits, starter ZIP adversarial cases, backup KDF bounds, token lifecycle and the local loopback probe.
-- `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and the Android release build pass in this environment.
+- Rust unit/integration tests (23 integration tests plus 12 unit tests) cover encrypted-at-rest plaintext scans (including WAL), wrong-key isolation, MCP scope/locked/sensitive enforcement, audit content exclusion, HTTP auth/Host/Origin/port/duplicate-header hardening, rate limits, backup KDF bounds, token lifecycle, the local loopback probe and isolated project/global graph behavior (including empty/deleted/unknown projects and locked/sensitive exclusion).
+- `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (12 unit + 23 integration), JNI rebuild and the Android release build pass in this environment.
 - Secret/private-material scans over tracked files, Git history and release assets are performed before release; `/dist/` and build outputs are ignored by Git.
 - Device-level verification checklist is in `docs/ANDROID_BACKGROUND_SERVICE.md`; it remains pending because no Android device is available in this environment.

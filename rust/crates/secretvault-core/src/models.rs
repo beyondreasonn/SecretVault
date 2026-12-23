@@ -77,7 +77,7 @@ pub struct MemorySummary {
     pub summary: String,
     pub source_type: String,
     pub source_ref: String,
-    /// Logical folder path from imported Markdown/starter vaults. Stored encrypted.
+    /// Logical folder path from imported Markdown vaults. Stored encrypted.
     #[serde(default)]
     pub folder: String,
     pub project_id: Option<String>,
@@ -333,7 +333,7 @@ pub struct SourceAttribution {
     pub memory_id: String,
     pub source_type: String,
     pub source_ref: String,
-    /// Logical folder path from imported Markdown/starter vaults. Stored encrypted.
+    /// Logical folder path from imported Markdown vaults. Stored encrypted.
     #[serde(default)]
     pub folder: String,
     pub project_id: Option<String>,
@@ -373,7 +373,6 @@ pub struct FolderSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FolderOverview {
     pub total_memories: i64,
-    pub starter_count: i64,
     pub folders: Vec<FolderSummary>,
 }
 
@@ -444,6 +443,12 @@ pub struct GraphEdge {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KnowledgeGraph {
+    /// `project` when scoped to one project, `global` for the all-project view.
+    pub scope: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_name: Option<String>,
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
     pub total_nodes: usize,
@@ -525,46 +530,4 @@ pub struct DeleteSummary {
     pub deleted_projects: usize,
     pub deleted_attachments: usize,
     pub wiped: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StarterFile {
-    pub path: String,
-    pub folder: String,
-    pub title: String,
-    pub category: String,
-    pub kind: String,
-    pub bytes: usize,
-    pub sha256: String,
-    pub template: bool,
-    pub summary: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StarterPreview {
-    pub format: String,
-    pub version: String,
-    pub vault_id: String,
-    pub title: String,
-    pub description: String,
-    pub categories: Vec<CountItem>,
-    pub templates: Vec<String>,
-    pub file_count: usize,
-    pub total_bytes: usize,
-    pub files: Vec<StarterFile>,
-    pub warnings: Vec<String>,
-    pub manifest_verified: bool,
-    pub checksum_verified: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StarterImportSummary {
-    pub vault_id: String,
-    pub version: String,
-    pub imported: usize,
-    pub skipped_duplicates: usize,
-    pub skipped_files: usize,
-    pub total_files: usize,
-    pub categories: Vec<CountItem>,
-    pub warnings: Vec<String>,
 }

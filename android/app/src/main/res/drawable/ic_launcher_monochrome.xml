@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Original SecretVault emblem: a three-node knowledge constellation
+         linked around a faceted vault gem with a keyhole cut-out. -->
+    <path
+        android:pathData="M54,23 A31,31 0 1,1 53.98,23 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeAlpha="0.8"
+        android:strokeWidth="1.6"
+        android:fillColor="#00000000" />
+
+    <path
+        android:pathData="M54,27 L30.6,67.5 L77.4,67.5 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeAlpha="0.9"
+        android:strokeWidth="2.2"
+        android:strokeLineJoin="round"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+
+    <!-- Nodes -->
+    <path android:pathData="M54,22.8 a4.2,4.2 0 1,1 0,8.4 a4.2,4.2 0 1,1 0,-8.4 Z" android:fillColor="#FFFFFFFF" />
+    <path android:pathData="M30.6,63.3 a4.2,4.2 0 1,1 0,8.4 a4.2,4.2 0 1,1 0,-8.4 Z" android:fillColor="#FFFFFFFF" />
+    <path android:pathData="M77.4,63.3 a4.2,4.2 0 1,1 0,8.4 a4.2,4.2 0 1,1 0,-8.4 Z" android:fillColor="#FFFFFFFF" />
+
+    <!-- Monochrome silhouette for Android 13+ themed icons. -->
+    <path
+        android:fillType="evenOdd"
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,33 L73,53 L54,73 L35,53 Z M50.2,49.4 a3.8,3.8 0 1,1 7.6,0 c0,1.8 -0.9,3.2 -2.2,3.9 v7.2 a1.6,1.6 0 0,1 -3.2,0 v-7.2 c-1.3,-0.7 -2.2,-2.1 -2.2,-3.9 Z" />
+
+    <!-- Crisp facet highlight -->
+    <path
+        android:pathData="M54,36 L68.5,53"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeAlpha="0.7"
+        android:strokeWidth="1.4"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+</vector>

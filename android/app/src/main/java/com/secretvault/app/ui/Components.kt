@@ -76,7 +76,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 fun haptic(context: Context, kind: Int = 1) {
@@ -355,8 +357,9 @@ fun PrimaryButton(
                 text,
                 style = MaterialTheme.typography.labelLarge,
                 color = if (clickable) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
             )
         }
     }
@@ -392,8 +395,9 @@ fun SecondaryButton(
             text,
             style = MaterialTheme.typography.labelLarge,
             color = if (enabled) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.6f),
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
         )
     }
 }
@@ -411,7 +415,7 @@ fun Pill(text: String, color: Color = Violet, modifier: Modifier = Modifier) {
             text,
             style = MaterialTheme.typography.labelSmall,
             color = color,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -441,7 +445,9 @@ fun SvFilterChip(text: String, selected: Boolean, color: Color = Violet, modifie
             text,
             style = MaterialTheme.typography.labelLarge,
             color = if (selected) Color.White else colors.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
         )
     }
 }
@@ -473,16 +479,22 @@ fun IconTile(
 
 @Composable
 fun MetaRow(label: String, value: String) {
-    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.Top) {
+    // Proportional columns instead of a fixed 116dp label width so long labels
+    // wrap cleanly on narrow phones and with large accessibility font scales.
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         Text(
             label,
-            modifier = Modifier.width(116.dp),
+            modifier = Modifier.weight(0.42f),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
             value,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(0.58f),
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.End,
             color = MaterialTheme.colorScheme.onSurface,
@@ -503,19 +515,18 @@ fun StatTile(
             if (icon != null) {
                 IconTile(icon = icon, tint = accent, size = 34.dp, iconSize = 18.dp, corner = 11.dp)
             }
-            Column {
+            Column(Modifier.weight(1f)) {
                 Text(
                     value,
                     style = MaterialTheme.typography.headlineSmall,
                     color = accent,
-                    maxLines = 1,
+                    maxLines = 2,
                 )
                 Text(
                     label,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    maxLines = 2,
                 )
             }
         }
@@ -591,16 +602,27 @@ fun EmptyState(
 
 @Composable
 fun SkeletonList(rows: Int = 4) {
-    val transition = rememberInfiniteTransition(label = "skeleton")
-    val alpha by transition.animateFloat(
-        initialValue = 0.32f,
-        targetValue = 0.62f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "skeletonAlpha",
-    )
+    if (LocalReducedMotion.current) {
+        // Static placeholder when the user asked for reduced motion or the
+        // system animator scale is off; no infinite transition is created.
+        SkeletonRows(rows, alpha = 0.46f)
+    } else {
+        val transition = rememberInfiniteTransition(label = "skeleton")
+        val alpha by transition.animateFloat(
+            initialValue = 0.32f,
+            targetValue = 0.62f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "skeletonAlpha",
+        )
+        SkeletonRows(rows, alpha)
+    }
+}
+
+@Composable
+private fun SkeletonRows(rows: Int, alpha: Float) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         repeat(rows) {
             Box(
@@ -933,7 +955,9 @@ fun SegmentedToggle(
                     option,
                     style = MaterialTheme.typography.labelLarge,
                     color = if (isSelected) Color.White else colors.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
                 )
             }
         }
@@ -953,26 +977,54 @@ fun BrandPromiseStrip(modifier: Modifier = Modifier) {
 }
 
 /**
- * Runs an async repository call with loading/error state. Keeps screen code
- * compact while ensuring every call is cancellable and exceptions are shown.
+ * Runs an async repository call with loading/error state.
+ *
+ * - A newer action cancels the previous one, so rapidly tapping Refresh or
+ *   switching filters can never let an older response overwrite newer state.
+ * - Cancellation is rethrown instead of being rendered as an error banner.
+ * - The previous action's loading flag is cleared synchronously when it is
+ *   superseded (including the common "run an action, then refresh()" pattern
+ *   where a screen starts a follow-up load from inside a block).
  */
 class ActionRunner(private val scope: CoroutineScope) {
+    private var job: Job? = null
+    private var generation = 0L
+    private var activeLoading: ((Boolean) -> Unit)? = null
+
     fun run(
         setLoading: (Boolean) -> Unit,
         setError: (String?) -> Unit,
         block: suspend () -> Unit,
     ) {
-        scope.launch {
-            setLoading(true)
-            setError(null)
+        val previousLoading = activeLoading
+        job?.cancel()
+        previousLoading?.invoke(false)
+        val token = ++generation
+        activeLoading = setLoading
+        setLoading(true)
+        setError(null)
+        job = scope.launch {
             try {
                 block()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                setError(e.message ?: "Operation failed")
+                if (token == generation) setError(e.message ?: "Operation failed")
             } finally {
-                setLoading(false)
+                if (token == generation) {
+                    setLoading(false)
+                    if (activeLoading === setLoading) activeLoading = null
+                }
             }
         }
+    }
+
+    fun cancel() {
+        generation++
+        activeLoading?.invoke(false)
+        activeLoading = null
+        job?.cancel()
+        job = null
     }
 }
 
@@ -1004,7 +1056,7 @@ fun SvScaffold(
                         Text(
                             title,
                             style = MaterialTheme.typography.headlineSmall,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (!subtitle.isNullOrBlank()) {
@@ -1012,7 +1064,7 @@ fun SvScaffold(
                                 subtitle,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }

@@ -1099,6 +1099,218 @@ fn graph_context_sources_and_relationships() {
 }
 
 #[test]
+fn project_graphs_are_isolated_and_global_graph_is_explicit() {
+    let dir = TempDir::new().unwrap();
+    let vault = Arc::new(open_vault(dir.path()));
+    let alpha = vault
+        .create_project("Alpha Graph", "First scope", "#8B5CF6", "user")
+        .unwrap();
+    let beta = vault
+        .create_project("Beta Graph", "Second scope", "#22D3EE", "user")
+        .unwrap();
+    let empty = vault
+        .create_project("Empty Graph", "No memories yet", "#34D399", "user")
+        .unwrap();
+
+    let a1 = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Alpha shared concept".into(),
+                content: "Alpha uses [[Shared Concept]] for its planning.".into(),
+                project_id: Some(alpha.id.clone()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    let a2 = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Alpha linked".into(),
+                content: "Alpha links to the shared concept in a second note.".into(),
+                project_id: Some(alpha.id.clone()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    let b1 = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Beta shared concept".into(),
+                content: "Beta also mentions [[Shared Concept]] independently.".into(),
+                project_id: Some(beta.id.clone()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    let locked = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Alpha locked secret".into(),
+                content: "Locked content for Alpha only.".into(),
+                project_id: Some(alpha.id.clone()),
+                locked: true,
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    let sensitive = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Alpha sensitive".into(),
+                content: "Sensitive content for Alpha only.".into(),
+                project_id: Some(alpha.id.clone()),
+                sensitivity: Some("sensitive".into()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    vault
+        .add_relationship(&a1.summary.id, &a2.summary.id, "supports", "", true, "user")
+        .unwrap();
+    // Cross-project relationships are not allowed to leak another project's
+    // memory into a scoped graph.
+    vault
+        .add_relationship(&a1.summary.id, &b1.summary.id, "relates", "", true, "user")
+        .unwrap();
+
+    let alpha_res = dispatch(
+        &vault,
+        "graph",
+        &json!({"scope": "project", "project_id": alpha.id, "max_nodes": 50, "include_locked": false, "include_sensitive": false}),
+    );
+    assert_eq!(alpha_res["ok"], true);
+    let alpha_g = &alpha_res["data"];
+    assert_eq!(alpha_g["scope"], "project");
+    assert_eq!(alpha_g["project_id"], alpha.id);
+    assert_eq!(alpha_g["project_name"], "Alpha Graph");
+    let node_ids: std::collections::HashSet<&str> = alpha_g["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert!(node_ids.contains(a1.summary.id.as_str()));
+    assert!(node_ids.contains(a2.summary.id.as_str()));
+    assert!(node_ids.contains(alpha.id.as_str()));
+    assert!(!node_ids.contains(b1.summary.id.as_str()));
+    assert!(!node_ids.contains(beta.id.as_str()));
+    assert!(!node_ids.contains(locked.summary.id.as_str()));
+    assert!(!node_ids.contains(sensitive.summary.id.as_str()));
+    let edge_pairs: Vec<(&str, &str)> = alpha_g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["from"].as_str().unwrap(), e["to"].as_str().unwrap()))
+        .collect();
+    assert!(edge_pairs.contains(&(a1.summary.id.as_str(), a2.summary.id.as_str())));
+    assert!(!edge_pairs
+        .iter()
+        .any(|(f, t)| *f == a1.summary.id && *t == b1.summary.id));
+    assert!(edge_pairs
+        .iter()
+        .all(|(f, t)| node_ids.contains(f) && node_ids.contains(t)));
+
+    let beta_g = vault
+        .get_knowledge_graph(Some(&beta.id), None, Some(50), false, false)
+        .unwrap();
+    assert_eq!(beta_g.scope, "project");
+    assert_eq!(beta_g.project_name.as_deref(), Some("Beta Graph"));
+    assert!(beta_g.nodes.iter().any(|n| n.id == b1.summary.id));
+    assert!(!beta_g.nodes.iter().any(|n| n.id == a1.summary.id));
+    assert!(!beta_g
+        .edges
+        .iter()
+        .any(|e| e.from == a1.summary.id || e.to == a1.summary.id));
+
+    // Empty projects still return scoped metadata and a project node instead of
+    // silently falling back to a global graph.
+    let empty_g = vault
+        .get_knowledge_graph(Some(&empty.id), None, None, false, false)
+        .unwrap();
+    assert_eq!(empty_g.scope, "project");
+    assert_eq!(empty_g.total_nodes, 1);
+    assert_eq!(empty_g.nodes[0].node_type, "project");
+    assert_eq!(empty_g.edges.len(), 0);
+
+    // Global graph is opt-in and includes all projects together; locked/sensitive
+    // still obey permissions.
+    let global = dispatch(
+        &vault,
+        "graph",
+        &json!({"scope": "global", "include_locked": false, "include_sensitive": false}),
+    );
+    assert_eq!(global["ok"], true);
+    assert_eq!(global["data"]["scope"], "global");
+    assert!(global["data"]["project_id"].is_null());
+    let global_ids: std::collections::HashSet<&str> = global["data"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert!(global_ids.contains(a1.summary.id.as_str()));
+    assert!(global_ids.contains(b1.summary.id.as_str()));
+    assert!(!global_ids.contains(locked.summary.id.as_str()));
+    assert!(!global_ids.contains(sensitive.summary.id.as_str()));
+    let all_ids = global["data"]["nodes"].as_array().unwrap();
+    let concept_nodes: Vec<&Value> = all_ids.iter().filter(|n| n["type"] == "concept").collect();
+    assert_eq!(
+        concept_nodes.len(),
+        1,
+        "shared entity node is deduplicated globally"
+    );
+    let global_edges = global["data"]["edges"].as_array().unwrap();
+    let concept_id = concept_nodes[0]["id"].as_str().unwrap();
+    assert!(global_edges
+        .iter()
+        .any(|e| e["from"] == a1.summary.id && e["to"] == concept_id));
+    assert!(global_edges
+        .iter()
+        .any(|e| e["from"] == b1.summary.id && e["to"] == concept_id));
+
+    // Missing projects fail loudly; scope=project without a target is invalid.
+    assert!(vault
+        .get_knowledge_graph(Some("missing-project"), None, None, true, true)
+        .is_err());
+    let missing = dispatch(
+        &vault,
+        "graph",
+        &json!({"scope": "project", "project_id": "missing"}),
+    );
+    assert_eq!(missing["ok"], false);
+    let no_target = dispatch(&vault, "graph", &json!({"scope": "project"}));
+    assert_eq!(no_target["ok"], false);
+    let bad_scope = dispatch(&vault, "graph", &json!({"scope": "everything"}));
+    assert_eq!(bad_scope["ok"], false);
+
+    // Project context and scoped graph agree after project deletion: the graph
+    // no longer exists, while global still surfaces the unfiled memory safely.
+    dispatch(&vault, "projects.delete", &json!({"id": beta.id}));
+    let deleted_graph = dispatch(
+        &vault,
+        "graph",
+        &json!({"scope": "project", "project_id": beta.id}),
+    );
+    assert_eq!(deleted_graph["ok"], false);
+    let after_delete = vault
+        .get_knowledge_graph(None, None, None, false, false)
+        .unwrap();
+    assert_eq!(after_delete.scope, "global");
+    assert!(after_delete.nodes.iter().any(|n| n.id == b1.summary.id));
+    let b_node = after_delete
+        .nodes
+        .iter()
+        .find(|n| n.id == b1.summary.id)
+        .unwrap();
+    assert!(b_node.project_id.is_none());
+}
+
+#[test]
 fn backup_export_import_encrypted_and_conflict_handling() {
     let dir = TempDir::new().unwrap();
     let vault = open_vault(dir.path());
@@ -1594,233 +1806,6 @@ fn search_scans_beyond_recent_window_and_cache_invalidates_on_update() {
     );
 }
 
-// ---------- Starter vault ZIP validation / import ----------
-
-fn starter_zip_path() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../dist/SecretVault-Starter-Vault-v1.0.0.zip")
-}
-
-fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
-    use zip::write::SimpleFileOptions;
-    let mut cursor = std::io::Cursor::new(Vec::new());
-    {
-        let mut writer = zip::ZipWriter::new(&mut cursor);
-        let opts = SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .last_modified_time(zip::DateTime::from_date_and_time(2026, 1, 1, 0, 0, 0).unwrap());
-        for (name, bytes) in entries {
-            writer.start_file(*name, opts).unwrap();
-            writer.write_all(bytes).unwrap();
-        }
-        writer.finish().unwrap();
-    }
-    cursor.into_inner()
-}
-
-fn minimal_starter_zip(
-    note_name: &str,
-    note_body: &str,
-    bad_checksum: bool,
-    extra: Option<(&str, &[u8])>,
-) -> Vec<u8> {
-    let note = format!("# Sample Note\n\n{note_body}\n").into_bytes();
-    let note_hash = secretvault_core::crypto::sha256_hex(&note);
-    let manifest = json!({
-        "format": "secretvault-starter",
-        "version": "1.0.0",
-        "vault_id": "test-starter",
-        "title": "Test Starter",
-        "description": "test",
-        "categories": ["Inbox"],
-        "files": [{
-            "path": note_name,
-            "folder": "Inbox",
-            "title": "Sample Note",
-            "category": "Inbox",
-            "kind": "note",
-            "bytes": note.len(),
-            "sha256": note_hash,
-            "template": false,
-            "summary": "Sample summary"
-        }]
-    })
-    .to_string();
-    let manifest_hash = secretvault_core::crypto::sha256_hex(manifest.as_bytes());
-    let shown_note_hash = if bad_checksum {
-        "0".repeat(64)
-    } else {
-        note_hash.clone()
-    };
-    let checksums = format!("{manifest_hash}  manifest.json\n{shown_note_hash}  {note_name}\n");
-    let mut entries: Vec<(&str, &[u8])> = vec![
-        ("manifest.json", manifest.as_bytes()),
-        ("SHA256SUMS.txt", checksums.as_bytes()),
-        (note_name, &note),
-    ];
-    if let Some((name, bytes)) = extra {
-        entries.push((name, bytes));
-    }
-    make_zip(&entries)
-}
-
-#[test]
-fn starter_zip_imports_into_clean_vault_and_skips_duplicates() {
-    let path = starter_zip_path();
-    assert!(path.is_file(), "starter ZIP must exist at {path:?}");
-    let preview = secretvault_core::starter::inspect_starter_file(&path).expect("inspect starter");
-    assert_eq!(preview.format, "secretvault-starter");
-    assert_eq!(preview.version, "1.0.0");
-    assert_eq!(preview.file_count, 33);
-    assert_eq!(preview.files.len(), 33);
-    assert_eq!(preview.categories.len(), 11);
-    assert_eq!(preview.templates.len(), 12);
-    assert!(preview.manifest_verified && preview.checksum_verified);
-    assert_eq!(preview.templates.len(), 12);
-
-    let dir = TempDir::new().unwrap();
-    let vault = open_vault(dir.path());
-    assert!(vault
-        .list_memories(&ListFilter::default())
-        .unwrap()
-        .is_empty());
-
-    let summary = vault
-        .import_starter_file(&path, Some("secretvault-starter-v1"), "user")
-        .expect("import starter");
-    assert_eq!(summary.imported, 33);
-    assert_eq!(summary.skipped_duplicates, 0);
-    assert_eq!(summary.total_files, 33);
-    assert_eq!(summary.categories.len(), 11);
-
-    let all = vault.list_memories(&ListFilter::default()).unwrap();
-    assert_eq!(all.len(), 33);
-    // Every starter file is preserved under its exact folder, including templates.
-    let projects = vault
-        .list_memories(&ListFilter {
-            folder: Some("Projects".into()),
-            ..Default::default()
-        })
-        .unwrap();
-    assert!(
-        !projects.is_empty(),
-        "Projects folder must have sample notes"
-    );
-    assert!(projects.iter().all(|m| m.folder == "Projects"));
-    let templates = vault
-        .list_memories(&ListFilter {
-            folder: Some("_Templates".into()),
-            ..Default::default()
-        })
-        .unwrap();
-    assert_eq!(templates.len(), 12);
-
-    // Notes are immediately searchable and editable.
-    let hits = vault
-        .search_memory(&SearchQuery {
-            query: "template".into(),
-            mode: "keyword".into(),
-            limit: Some(10),
-            ..Default::default()
-        })
-        .unwrap();
-    assert!(!hits.hits.is_empty(), "imported notes must be searchable");
-
-    let target = projects[0].clone();
-    let patched = vault
-        .update_memory(
-            &target.id,
-            &MemoryPatch {
-                folder: Some("Projects/Updated".into()),
-                ..Default::default()
-            },
-            "user",
-        )
-        .unwrap();
-    assert_eq!(patched.summary.folder, "Projects/Updated");
-
-    // Re-importing the same ZIP never overwrites or duplicates existing notes.
-    let again = vault
-        .import_starter_file(&path, Some("secretvault-starter-v1"), "user")
-        .expect("duplicate import");
-    assert_eq!(again.imported, 0);
-    assert_eq!(again.skipped_duplicates, 33);
-
-    // Wrong preview id is rejected before any write.
-    let mismatch = vault.import_starter_file(&path, Some("different-vault"), "user");
-    assert!(mismatch.is_err());
-
-    // Persist across reopen with folders intact.
-    let reopened = open_vault(dir.path());
-    assert_eq!(
-        reopened
-            .list_memories(&ListFilter::default())
-            .unwrap()
-            .len(),
-        33
-    );
-    let updated = reopened
-        .list_memories(&ListFilter {
-            folder: Some("Projects/Updated".into()),
-            ..Default::default()
-        })
-        .unwrap();
-    assert_eq!(updated.len(), 1);
-}
-
-#[test]
-fn starter_zip_rejects_malicious_and_malformed_archives() {
-    // Path traversal entry.
-    let evil = minimal_starter_zip(
-        "Inbox/note.md",
-        "hello",
-        false,
-        Some(("../evil.md", b"evil")),
-    );
-    assert!(secretvault_core::starter::inspect_starter_bytes(&evil).is_err());
-    // Absolute path.
-    let absolute = minimal_starter_zip(
-        "Inbox/note.md",
-        "hello",
-        false,
-        Some(("/etc/passwd.md", b"evil")),
-    );
-    assert!(secretvault_core::starter::inspect_starter_bytes(&absolute).is_err());
-    // Undeclared extra file.
-    let extra = minimal_starter_zip(
-        "Inbox/note.md",
-        "hello",
-        false,
-        Some(("Inbox/extra.md", b"extra")),
-    );
-    assert!(secretvault_core::starter::inspect_starter_bytes(&extra).is_err());
-    // Checksum mismatch.
-    let bad_sum = minimal_starter_zip("Inbox/note.md", "hello", true, None);
-    assert!(secretvault_core::starter::inspect_starter_bytes(&bad_sum).is_err());
-    // Not a ZIP / empty.
-    assert!(secretvault_core::starter::inspect_starter_bytes(b"not a zip").is_err());
-    assert!(secretvault_core::starter::inspect_starter_bytes(b"").is_err());
-
-    // Failed validation must leave the vault completely untouched.
-    let dir = TempDir::new().unwrap();
-    let vault = open_vault(dir.path());
-    let _ = vault.import_starter_bytes(&evil, None, "user");
-    assert!(vault
-        .list_memories(&ListFilter::default())
-        .unwrap()
-        .is_empty());
-
-    // A valid synthetic starter imports atomically.
-    let good = minimal_starter_zip("Inbox/note.md", "hello starter", false, None);
-    let preview = secretvault_core::starter::inspect_starter_bytes(&good).unwrap();
-    assert_eq!(preview.file_count, 1);
-    let res = vault.import_starter_bytes(&good, None, "user").unwrap();
-    assert_eq!(res.imported, 1);
-    let all = vault.list_memories(&ListFilter::default()).unwrap();
-    assert_eq!(all.len(), 1);
-    assert_eq!(all[0].folder, "Inbox");
-}
-
 #[test]
 fn folder_update_is_validated_and_filtered() {
     let dir = TempDir::new().unwrap();
@@ -1863,12 +1848,12 @@ fn folder_update_is_validated_and_filtered() {
 }
 
 #[test]
-fn schema_is_v2_and_legacy_sync_surface_is_removed() {
+fn schema_is_current_and_legacy_sync_surface_is_removed() {
     let dir = TempDir::new().unwrap();
     let vault = open_vault(dir.path());
     let info = dispatch(&Arc::new(vault), "vault.info", &json!({}));
     assert_eq!(info["ok"], true);
-    assert_eq!(info["data"]["schema_version"], 2);
+    assert_eq!(info["data"]["schema_version"], 3);
     let dir2 = TempDir::new().unwrap();
     let vault = open_vault(dir2.path());
     let arc = Arc::new(vault);
@@ -2177,11 +2162,11 @@ fn folder_overview_and_document_list_use_real_rust_counts() {
         };
 
     capture_in(
-        "Starter note",
+        "Imported Markdown",
         "note",
         Some("Projects"),
-        "starter",
-        "starter://Projects/one.md",
+        "import",
+        "import://Projects/one.md",
     );
     capture_in(
         "Second project note",
@@ -2202,8 +2187,8 @@ fn folder_overview_and_document_list_use_real_rust_counts() {
         "Deleted doc",
         "document",
         Some("Projects"),
-        "starter",
-        "starter://Projects/deleted.md",
+        "import",
+        "import://Projects/deleted.md",
     );
     vault.delete_memory(&removed.summary.id, "user").unwrap();
 
@@ -2211,7 +2196,6 @@ fn folder_overview_and_document_list_use_real_rust_counts() {
     assert_eq!(folder_res["ok"], true);
     let overview = &folder_res["data"];
     assert_eq!(overview["total_memories"], 4);
-    assert_eq!(overview["starter_count"], 1);
     let folders = overview["folders"].as_array().unwrap();
     let find = |name: &str| {
         folders
@@ -2227,7 +2211,7 @@ fn folder_overview_and_document_list_use_real_rust_counts() {
     let doc_res = dispatch(&vault, "documents.list", &json!({"limit": 50}));
     assert_eq!(doc_res["ok"], true);
     let docs = doc_res["data"].as_array().unwrap();
-    // The imported PDF plus starter notes have document source types; plain manual notes do not.
+    // Imported documents are listed; plain manual notes are not.
     let ids: Vec<&str> = docs.iter().map(|d| d["id"].as_str().unwrap()).collect();
     assert!(ids.contains(&doc.summary.id.as_str()));
     assert!(!ids.contains(&removed.summary.id.as_str()));
