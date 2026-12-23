@@ -10,8 +10,6 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-authors = ["SecretVault Contributors"]
-repository = "https://github.com/beyondreasonn/SecretVault"
 description = "Local-first, Rust-first personal knowledge infrastructure for persistent AI memory via MCP"
 
 [workspace.dependencies]
@@ -28,8 +26,6 @@ base64 = "0.22"
 zeroize = "1.8"
 argon2 = "0.5"
 uuid = { version = "1", features = ["v4"] }
-chrono = { version = "0.4", features = ["serde"] }
-thiserror = "2"
 jni = "0.21"
 
 [profile.release]

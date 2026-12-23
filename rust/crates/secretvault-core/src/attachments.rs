@@ -8,9 +8,9 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 
-use crate::crypto::{encrypt_backup_with_passphrase, decrypt_backup_with_passphrase, sha256_hex};
+use crate::crypto::{decrypt_backup_with_passphrase, encrypt_backup_with_passphrase, sha256_hex};
 use crate::error::{Result, SvError};
 use crate::models::*;
 use crate::now_ms;
@@ -23,56 +23,115 @@ use crate::vault::{
 
 #[derive(Serialize, Deserialize)]
 struct ExportProject {
-    id: String, name: String, description: String, color: String,
-    created_at: i64, updated_at: i64, archived: bool,
+    id: String,
+    name: String,
+    description: String,
+    color: String,
+    created_at: i64,
+    updated_at: i64,
+    archived: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 struct ExportAttachment {
-    id: String, filename: String, mime: String, size: i64, sha256: String, created_at: i64,
+    id: String,
+    filename: String,
+    mime: String,
+    size: i64,
+    sha256: String,
+    created_at: i64,
     #[serde(default)]
     data_base64: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct ExportMemory {
-    id: String, kind: String, layer: String, title: String, content: String, summary: String,
-    source_type: String, source_ref: String, project_id: Option<String>, status: String,
-    sensitivity: String, locked: bool, pinned: bool, importance: f64, confidence: f64,
-    created_at: i64, updated_at: i64, revision: i64,
-    #[serde(default)] tags: Vec<String>,
-    #[serde(default)] entities: Vec<String>,
-    #[serde(default)] attachments: Vec<ExportAttachment>,
+    id: String,
+    kind: String,
+    layer: String,
+    title: String,
+    content: String,
+    summary: String,
+    source_type: String,
+    source_ref: String,
+    project_id: Option<String>,
+    status: String,
+    sensitivity: String,
+    locked: bool,
+    pinned: bool,
+    importance: f64,
+    confidence: f64,
+    created_at: i64,
+    updated_at: i64,
+    revision: i64,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    entities: Vec<String>,
+    #[serde(default)]
+    attachments: Vec<ExportAttachment>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct ExportRelationship {
-    from_id: String, to_id: String, relation: String, confidence: f64, confirmed: bool,
-    origin: String, #[serde(default)] evidence: String, created_at: i64,
+    from_id: String,
+    to_id: String,
+    relation: String,
+    confidence: f64,
+    confirmed: bool,
+    origin: String,
+    #[serde(default)]
+    evidence: String,
+    created_at: i64,
 }
 
 #[derive(Serialize, Deserialize)]
 struct ExportBundle {
     format: String,
     exported_at: i64,
-    #[serde(default)] includes_attachments: bool,
-    #[serde(default)] projects: Vec<ExportProject>,
-    #[serde(default)] memories: Vec<ExportMemory>,
-    #[serde(default)] relationships: Vec<ExportRelationship>,
+    #[serde(default)]
+    includes_attachments: bool,
+    #[serde(default)]
+    projects: Vec<ExportProject>,
+    #[serde(default)]
+    memories: Vec<ExportMemory>,
+    #[serde(default)]
+    relationships: Vec<ExportRelationship>,
 }
 
 impl Vault {
-    pub(crate) fn attachments_for_memory_conn(&self, conn: &Connection, memory_id: &str) -> Result<Vec<Attachment>> {
+    pub(crate) fn attachments_for_memory_conn(
+        &self,
+        conn: &Connection,
+        memory_id: &str,
+    ) -> Result<Vec<Attachment>> {
         let mut stmt = conn.prepare(
             "SELECT id,memory_id,filename_enc,mime,size,sha256,created_at FROM attachments WHERE memory_id=?1 ORDER BY created_at",
         )?;
         let rows = stmt.query_map([memory_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, i64>(4)?, r.get::<_, String>(5)?, r.get::<_, i64>(6)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, i64>(6)?,
+            ))
         })?;
         let mut out = Vec::new();
         for r in rows {
             let (id, mid, filename_enc, mime, size, sha256, created_at) = r?;
-            out.push(Attachment { id, memory_id: mid, filename: self.dec(&filename_enc)?, mime, size, sha256, created_at, local_path: None });
+            out.push(Attachment {
+                id,
+                memory_id: mid,
+                filename: self.dec(&filename_enc)?,
+                mime,
+                size,
+                sha256,
+                created_at,
+                local_path: None,
+            });
         }
         Ok(out)
     }
@@ -80,7 +139,13 @@ impl Vault {
     fn clean_mime(mime: &str) -> String {
         // Drop parameters such as "; charset=utf-8" and keep only a strict type/subtype token.
         let m = mime.split(';').next().unwrap_or("").trim().to_lowercase();
-        if m.len() > 100 || m.is_empty() || !m.contains('/') || !m.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '.' | '+')) {
+        if m.len() > 100
+            || m.is_empty()
+            || !m.contains('/')
+            || !m
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '.' | '+'))
+        {
             "application/octet-stream".into()
         } else {
             m
@@ -91,9 +156,14 @@ impl Vault {
         let base = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
         let clean = tokenize::sanitize_text(base.trim(), 200);
         let clean: String = clean.chars().filter(|c| *c != '/' && *c != '\\').collect();
-        if clean.is_empty() { "attachment".into() } else { clean }
+        if clean.is_empty() {
+            "attachment".into()
+        } else {
+            clean
+        }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn add_attachment_bytes_conn(
         &self,
         conn: &Connection,
@@ -121,20 +191,47 @@ impl Vault {
             params![id, memory_id, self.enc(&filename)?, mime, bytes.len() as i64, sha256, storage_name, now],
         )?;
         self.outbox_conn(conn, "memory", memory_id, "upsert")?;
-        self.audit_conn(conn, actor, "attachment.add", "memory", memory_id, &format!("bytes={}", bytes.len()))?;
-        Ok(Attachment { id, memory_id: memory_id.to_string(), filename, mime, size: bytes.len() as i64, sha256, created_at: now, local_path: None })
+        self.audit_conn(
+            conn,
+            actor,
+            "attachment.add",
+            "memory",
+            memory_id,
+            &format!("bytes={}", bytes.len()),
+        )?;
+        Ok(Attachment {
+            id,
+            memory_id: memory_id.to_string(),
+            filename,
+            mime,
+            size: bytes.len() as i64,
+            sha256,
+            created_at: now,
+            local_path: None,
+        })
     }
 
-    pub fn add_attachment(&self, memory_id: &str, source_path: &Path, filename: &str, mime: &str, actor: &str) -> Result<Attachment> {
+    pub fn add_attachment(
+        &self,
+        memory_id: &str,
+        source_path: &Path,
+        filename: &str,
+        mime: &str,
+        actor: &str,
+    ) -> Result<Attachment> {
         let meta = fs::metadata(source_path)?;
         if meta.len() as usize > MAX_ATTACHMENT_BYTES {
             return Err(SvError::invalid("attachment exceeds the 25 MB local limit"));
         }
         let bytes = fs::read(source_path)?;
-        let conn = self.conn.lock().map_err(|_| SvError::storage("database lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
         self.add_attachment_bytes_conn(&conn, memory_id, filename, mime, &bytes, actor)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn capture_file(
         &self,
         source_path: &Path,
@@ -156,25 +253,62 @@ impl Vault {
         let mime = Self::clean_mime(mime);
         let ext = filename.rsplit('.').next().unwrap_or("").to_lowercase();
         let kind = match kind {
-            Some(k) => { validate_enum("kind", k, MEMORY_KINDS)?; k.to_string() }
+            Some(k) => {
+                validate_enum("kind", k, MEMORY_KINDS)?;
+                k.to_string()
+            }
             None => {
-                if mime.starts_with("image/") { "image" }
-                else if mime.starts_with("audio/") { "audio" }
-                else if mime == "application/pdf" || ext == "pdf" { "pdf" }
-                else { "document" }
-            }.to_string()
+                if mime.starts_with("image/") {
+                    "image"
+                } else if mime.starts_with("audio/") {
+                    "audio"
+                } else if mime == "application/pdf" || ext == "pdf" {
+                    "pdf"
+                } else {
+                    "document"
+                }
+            }
+            .to_string(),
         };
         let extractable = mime.starts_with("text/")
-            || matches!(ext.as_str(), "txt" | "md" | "markdown" | "csv" | "json" | "xml" | "html" | "htm" | "log" | "rs" | "kt" | "py" | "js" | "ts");
-        let extracted = if extractable { tokenize::extract_text_from_plain_file(&bytes) } else { None };
+            || matches!(
+                ext.as_str(),
+                "txt"
+                    | "md"
+                    | "markdown"
+                    | "csv"
+                    | "json"
+                    | "xml"
+                    | "html"
+                    | "htm"
+                    | "log"
+                    | "rs"
+                    | "kt"
+                    | "py"
+                    | "js"
+                    | "ts"
+            );
+        let extracted = if extractable {
+            tokenize::extract_text_from_plain_file(&bytes)
+        } else {
+            None
+        };
         let desc = tokenize::sanitize_text(description.trim(), MAX_CONTENT_CHARS);
         let content = match extracted {
             Some(text) if !text.trim().is_empty() => {
-                if desc.is_empty() { text } else { format!("{desc}\n\n{text}") }
+                if desc.is_empty() {
+                    text
+                } else {
+                    format!("{desc}\n\n{text}")
+                }
             }
-            _ => if desc.is_empty() {
-                format!("Imported file: {filename} ({mime}, {} bytes). No extracted text was available locally.", bytes.len())
-            } else { desc },
+            _ => {
+                if desc.is_empty() {
+                    format!("Imported file: {filename} ({mime}, {} bytes). No extracted text was available locally.", bytes.len())
+                } else {
+                    desc
+                }
+            }
         };
         let input = CaptureInput {
             title: title.unwrap_or(&filename).to_string(),
@@ -187,7 +321,10 @@ impl Vault {
             tags: tags.to_vec(),
             ..Default::default()
         };
-        let conn = self.conn.lock().map_err(|_| SvError::storage("database lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
         let id = self.capture_memory_conn(&conn, &input, actor)?;
         self.add_attachment_bytes_conn(&conn, &id, &filename, &mime, &bytes, actor)?;
         let raw = self.fetch_raw_memory(&conn, &id, false)?;
@@ -195,7 +332,10 @@ impl Vault {
     }
 
     pub fn export_attachment(&self, attachment_id: &str, dest_path: &Path) -> Result<Attachment> {
-        let conn = self.conn.lock().map_err(|_| SvError::storage("database lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
         let row = conn
             .query_row(
                 "SELECT id,memory_id,filename_enc,mime,size,sha256,storage_name,created_at FROM attachments WHERE id=?1",
@@ -210,31 +350,61 @@ impl Vault {
         let encrypted = fs::read(self.attachments_dir.join(&row.6))
             .map_err(|_| SvError::storage("attachment data is missing"))?;
         let plaintext = self.crypto.decrypt_bytes(&encrypted)?;
-        if let Some(parent) = dest_path.parent() { fs::create_dir_all(parent)?; }
+        if let Some(parent) = dest_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
         write_private_file(dest_path, &plaintext)?;
         Ok(Attachment {
-            id: row.0, memory_id: row.1, filename: self.dec(&row.2)?, mime: row.3, size: row.4,
-            sha256: row.5, created_at: row.7, local_path: Some(dest_path.display().to_string()),
+            id: row.0,
+            memory_id: row.1,
+            filename: self.dec(&row.2)?,
+            mime: row.3,
+            size: row.4,
+            sha256: row.5,
+            created_at: row.7,
+            local_path: Some(dest_path.display().to_string()),
         })
     }
 
     pub fn storage_stats(&self) -> Result<StorageStats> {
         let (by_kind, by_layer, attachment_count, memory_count, db_bytes) = {
-            let conn = self.conn.lock().map_err(|_| SvError::storage("database lock poisoned"))?;
+            let conn = self
+                .conn
+                .lock()
+                .map_err(|_| SvError::storage("database lock poisoned"))?;
             let mut by_kind = Vec::new();
             {
                 let mut stmt = conn.prepare("SELECT kind,COUNT(*) FROM memories WHERE deleted_at IS NULL GROUP BY kind ORDER BY COUNT(*) DESC")?;
-                let rows = stmt.query_map([], |r| Ok(CountItem { name: r.get(0)?, count: r.get(1)? }))?;
-                for r in rows { by_kind.push(r?); }
+                let rows = stmt.query_map([], |r| {
+                    Ok(CountItem {
+                        name: r.get(0)?,
+                        count: r.get(1)?,
+                    })
+                })?;
+                for r in rows {
+                    by_kind.push(r?);
+                }
             }
             let mut by_layer = Vec::new();
             {
                 let mut stmt = conn.prepare("SELECT layer,COUNT(*) FROM memories WHERE deleted_at IS NULL GROUP BY layer ORDER BY COUNT(*) DESC")?;
-                let rows = stmt.query_map([], |r| Ok(CountItem { name: r.get(0)?, count: r.get(1)? }))?;
-                for r in rows { by_layer.push(r?); }
+                let rows = stmt.query_map([], |r| {
+                    Ok(CountItem {
+                        name: r.get(0)?,
+                        count: r.get(1)?,
+                    })
+                })?;
+                for r in rows {
+                    by_layer.push(r?);
+                }
             }
-            let attachment_count: i64 = conn.query_row("SELECT COUNT(*) FROM attachments", [], |r| r.get(0))?;
-            let memory_count: i64 = conn.query_row("SELECT COUNT(*) FROM memories WHERE deleted_at IS NULL", [], |r| r.get(0))?;
+            let attachment_count: i64 =
+                conn.query_row("SELECT COUNT(*) FROM attachments", [], |r| r.get(0))?;
+            let memory_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM memories WHERE deleted_at IS NULL",
+                [],
+                |r| r.get(0),
+            )?;
             let mut db_bytes = file_size(&self.db_path);
             for suffix in ["-wal", "-shm"] {
                 let mut p = self.db_path.clone().into_os_string();
@@ -247,26 +417,58 @@ impl Vault {
         if let Ok(entries) = fs::read_dir(&self.attachments_dir) {
             for entry in entries.flatten() {
                 if let Ok(meta) = entry.metadata() {
-                    if meta.is_file() { attachments_bytes += meta.len() as i64; }
+                    if meta.is_file() {
+                        attachments_bytes += meta.len() as i64;
+                    }
                 }
             }
         }
         Ok(StorageStats {
-            db_bytes, attachments_bytes, total_bytes: db_bytes + attachments_bytes,
-            attachment_count, memory_count, by_kind, by_layer,
+            db_bytes,
+            attachments_bytes,
+            total_bytes: db_bytes + attachments_bytes,
+            attachment_count,
+            memory_count,
+            by_kind,
+            by_layer,
         })
     }
 
-    pub fn export_backup(&self, passphrase: Option<&str>, include_attachments: bool) -> Result<String> {
+    pub fn export_backup(
+        &self,
+        passphrase: Option<&str>,
+        include_attachments: bool,
+    ) -> Result<String> {
         let bundle = {
-            let conn = self.conn.lock().map_err(|_| SvError::storage("database lock poisoned"))?;
+            let conn = self
+                .conn
+                .lock()
+                .map_err(|_| SvError::storage("database lock poisoned"))?;
             let mut projects = Vec::new();
             {
                 let mut stmt = conn.prepare("SELECT id,name_enc,description_enc,color,created_at,updated_at,archived FROM projects ORDER BY created_at")?;
-                let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, i64>(4)?, r.get::<_, i64>(5)?, r.get::<_, i64>(6)?)))?;
+                let rows = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
+                        r.get::<_, i64>(6)?,
+                    ))
+                })?;
                 for r in rows {
                     let (id, n, d, color, ca, ua, ar) = r?;
-                    projects.push(ExportProject { id, name: self.dec(&n)?, description: self.dec(&d)?, color, created_at: ca, updated_at: ua, archived: ar != 0 });
+                    projects.push(ExportProject {
+                        id,
+                        name: self.dec(&n)?,
+                        description: self.dec(&d)?,
+                        color,
+                        created_at: ca,
+                        updated_at: ua,
+                        archived: ar != 0,
+                    });
                 }
             }
             let mut memories = Vec::new();
@@ -275,26 +477,87 @@ impl Vault {
                     "SELECT id,kind,layer,title_enc,content_enc,summary_enc,source_type,source_ref_enc,project_id,status,sensitivity,locked,pinned,importance,confidence,created_at,updated_at,revision FROM memories WHERE deleted_at IS NULL ORDER BY created_at",
                 )?;
                 let rows = stmt.query_map([], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, String>(7)?, r.get::<_, Option<String>>(8)?, r.get::<_, String>(9)?, r.get::<_, String>(10)?, r.get::<_, i64>(11)?, r.get::<_, i64>(12)?, r.get::<_, f64>(13)?, r.get::<_, f64>(14)?, r.get::<_, i64>(15)?, r.get::<_, i64>(16)?, r.get::<_, i64>(17)?))
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, Option<String>>(8)?,
+                        r.get::<_, String>(9)?,
+                        r.get::<_, String>(10)?,
+                        r.get::<_, i64>(11)?,
+                        r.get::<_, i64>(12)?,
+                        r.get::<_, f64>(13)?,
+                        r.get::<_, f64>(14)?,
+                        r.get::<_, i64>(15)?,
+                        r.get::<_, i64>(16)?,
+                        r.get::<_, i64>(17)?,
+                    ))
                 })?;
                 let raw_rows: Vec<_> = rows.collect::<std::result::Result<Vec<_>, _>>()?;
                 for r in raw_rows {
-                    let (id, kind, layer, t, c, s, st, sr, pid, status, sens, locked, pinned, imp, conf, ca, ua, rev) = r;
+                    let (
+                        id,
+                        kind,
+                        layer,
+                        t,
+                        c,
+                        s,
+                        st,
+                        sr,
+                        pid,
+                        status,
+                        sens,
+                        locked,
+                        pinned,
+                        imp,
+                        conf,
+                        ca,
+                        ua,
+                        rev,
+                    ) = r;
                     let tags = self.load_tags(&conn, &id)?;
                     let entities = self.load_entities(&conn, &id)?;
                     let mut attachments = Vec::new();
                     {
                         let mut astmt = conn.prepare("SELECT id,filename_enc,mime,size,sha256,created_at FROM attachments WHERE memory_id=?1")?;
-                        let arows = astmt.query_map([&id], |ar| Ok((ar.get::<_, String>(0)?, ar.get::<_, String>(1)?, ar.get::<_, String>(2)?, ar.get::<_, i64>(3)?, ar.get::<_, String>(4)?, ar.get::<_, i64>(5)?)))?;
+                        let arows = astmt.query_map([&id], |ar| {
+                            Ok((
+                                ar.get::<_, String>(0)?,
+                                ar.get::<_, String>(1)?,
+                                ar.get::<_, String>(2)?,
+                                ar.get::<_, i64>(3)?,
+                                ar.get::<_, String>(4)?,
+                                ar.get::<_, i64>(5)?,
+                            ))
+                        })?;
                         for ar in arows {
                             let (aid, fn_enc, mime, size, sha, ca2) = ar?;
-                            attachments.push(ExportAttachment { id: aid, filename: self.dec(&fn_enc)?, mime, size, sha256: sha, created_at: ca2, data_base64: None });
+                            attachments.push(ExportAttachment {
+                                id: aid,
+                                filename: self.dec(&fn_enc)?,
+                                mime,
+                                size,
+                                sha256: sha,
+                                created_at: ca2,
+                                data_base64: None,
+                            });
                         }
                     }
                     if include_attachments {
                         for att in &mut attachments {
                             // Export directly from encrypted storage without leaving plaintext temp files.
-                            let storage: Option<String> = conn.query_row("SELECT storage_name FROM attachments WHERE id=?1", [&att.id], |r| r.get(0)).ok();
+                            let storage: Option<String> = conn
+                                .query_row(
+                                    "SELECT storage_name FROM attachments WHERE id=?1",
+                                    [&att.id],
+                                    |r| r.get(0),
+                                )
+                                .ok();
                             if let Some(name) = storage {
                                 if let Ok(enc) = fs::read(self.attachments_dir.join(name)) {
                                     if let Ok(bytes) = self.crypto.decrypt_bytes(&enc) {
@@ -305,26 +568,66 @@ impl Vault {
                         }
                     }
                     memories.push(ExportMemory {
-                        id, kind, layer, title: self.dec(&t)?, content: self.dec(&c)?, summary: self.dec(&s)?,
-                        source_type: st, source_ref: self.dec(&sr)?, project_id: pid, status, sensitivity: sens,
-                        locked: locked != 0, pinned: pinned != 0, importance: imp, confidence: conf,
-                        created_at: ca, updated_at: ua, revision: rev,
-                        tags, entities, attachments,
+                        id,
+                        kind,
+                        layer,
+                        title: self.dec(&t)?,
+                        content: self.dec(&c)?,
+                        summary: self.dec(&s)?,
+                        source_type: st,
+                        source_ref: self.dec(&sr)?,
+                        project_id: pid,
+                        status,
+                        sensitivity: sens,
+                        locked: locked != 0,
+                        pinned: pinned != 0,
+                        importance: imp,
+                        confidence: conf,
+                        created_at: ca,
+                        updated_at: ua,
+                        revision: rev,
+                        tags,
+                        entities,
+                        attachments,
                     });
                 }
             }
             let mut relationships = Vec::new();
             {
                 let mut stmt = conn.prepare("SELECT from_id,to_id,relation,confidence,confirmed,origin,evidence_enc,created_at FROM relationships ORDER BY created_at")?;
-                let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, f64>(3)?, r.get::<_, i64>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, i64>(7)?)))?;
+                let rows = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, f64>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, i64>(7)?,
+                    ))
+                })?;
                 for r in rows {
                     let (from_id, to_id, relation, confidence, confirmed, origin, ev, ca) = r?;
-                    relationships.push(ExportRelationship { from_id, to_id, relation, confidence, confirmed: confirmed != 0, origin, evidence: self.dec(&ev)?, created_at: ca });
+                    relationships.push(ExportRelationship {
+                        from_id,
+                        to_id,
+                        relation,
+                        confidence,
+                        confirmed: confirmed != 0,
+                        origin,
+                        evidence: self.dec(&ev)?,
+                        created_at: ca,
+                    });
                 }
             }
             ExportBundle {
-                format: "secretvault-export-v1".into(), exported_at: now_ms(), includes_attachments: include_attachments,
-                projects, memories, relationships,
+                format: "secretvault-export-v1".into(),
+                exported_at: now_ms(),
+                includes_attachments: include_attachments,
+                projects,
+                memories,
+                relationships,
             }
         };
         let json = serde_json::to_string(&bundle)?;
@@ -341,9 +644,12 @@ impl Vault {
         let probe: Value = serde_json::from_str(data)?;
         let format = probe.get("format").and_then(|v| v.as_str()).unwrap_or("");
         let plain = if format == "secretvault-backup-v1" {
-            let p = passphrase.filter(|p| !p.is_empty()).ok_or_else(|| SvError::invalid("this backup is encrypted; a passphrase is required"))?;
+            let p = passphrase.filter(|p| !p.is_empty()).ok_or_else(|| {
+                SvError::invalid("this backup is encrypted; a passphrase is required")
+            })?;
             let bytes = decrypt_backup_with_passphrase(data, p)?;
-            String::from_utf8(bytes).map_err(|_| SvError::invalid("decrypted backup is not valid UTF-8"))?
+            String::from_utf8(bytes)
+                .map_err(|_| SvError::invalid("decrypted backup is not valid UTF-8"))?
         } else if format == "secretvault-export-v1" {
             data.to_string()
         } else {
@@ -353,7 +659,10 @@ impl Vault {
         if bundle.format != "secretvault-export-v1" {
             return Err(SvError::invalid("unrecognized backup format"));
         }
-        let conn = self.conn.lock().map_err(|_| SvError::storage("database lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
         let mut imported = 0usize;
         let mut skipped = 0usize;
         let mut conflicts = 0usize;
@@ -361,9 +670,18 @@ impl Vault {
         // Projects: preserve IDs, skip existing IDs.
         for p in &bundle.projects {
             let name = tokenize::sanitize_text(p.name.trim(), 120);
-            if name.is_empty() { skipped += 1; continue; }
-            let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)", [&p.id], |r| r.get(0))?;
-            if exists { continue; }
+            if name.is_empty() {
+                skipped += 1;
+                continue;
+            }
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
+                [&p.id],
+                |r| r.get(0),
+            )?;
+            if exists {
+                continue;
+            }
             let color = validate_color(&p.color).unwrap_or_else(|_| "#8B5CF6".into());
             let desc = tokenize::sanitize_text(&p.description, 2000);
             conn.execute(
@@ -376,31 +694,72 @@ impl Vault {
             let mut stmt = conn.prepare("SELECT id FROM memories")?;
             let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
             let mut set = std::collections::HashSet::new();
-            for r in rows { set.insert(r?); }
+            for r in rows {
+                set.insert(r?);
+            }
             set
         };
         let valid_projects: std::collections::HashSet<String> = {
             let mut stmt = conn.prepare("SELECT id FROM projects")?;
             let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
             let mut set = std::collections::HashSet::new();
-            for r in rows { set.insert(r?); }
+            for r in rows {
+                set.insert(r?);
+            }
             set
         };
         for m in &bundle.memories {
-            if m.id.trim().is_empty() { skipped += 1; continue; }
-            let kind = if MEMORY_KINDS.contains(&m.kind.as_str()) { m.kind.clone() } else { "note".into() };
-            let layer = if MEMORY_LAYERS.contains(&m.layer.as_str()) { m.layer.clone() } else { "raw".into() };
-            let sensitivity = if SENSITIVITIES.contains(&m.sensitivity.as_str()) { m.sensitivity.clone() } else { "normal".into() };
-            let status = if MEMORY_STATUSES.contains(&m.status.as_str()) { m.status.clone() } else { "active".into() };
+            if m.id.trim().is_empty() {
+                skipped += 1;
+                continue;
+            }
+            let kind = if MEMORY_KINDS.contains(&m.kind.as_str()) {
+                m.kind.clone()
+            } else {
+                "note".into()
+            };
+            let layer = if MEMORY_LAYERS.contains(&m.layer.as_str()) {
+                m.layer.clone()
+            } else {
+                "raw".into()
+            };
+            let sensitivity = if SENSITIVITIES.contains(&m.sensitivity.as_str()) {
+                m.sensitivity.clone()
+            } else {
+                "normal".into()
+            };
+            let status = if MEMORY_STATUSES.contains(&m.status.as_str()) {
+                m.status.clone()
+            } else {
+                "active".into()
+            };
             let title = tokenize::sanitize_text(m.title.trim(), MAX_TITLE_CHARS);
-            if title.is_empty() { skipped += 1; continue; }
+            if title.is_empty() {
+                skipped += 1;
+                continue;
+            }
             let content = tokenize::sanitize_text(&m.content, MAX_CONTENT_CHARS);
-            let summary_source = if m.summary.trim().is_empty() { processing::extract_summary(&content, 260) } else { m.summary.clone() };
+            let summary_source = if m.summary.trim().is_empty() {
+                processing::extract_summary(&content, 260)
+            } else {
+                m.summary.clone()
+            };
             let summary = tokenize::sanitize_text(&summary_source, MAX_SUMMARY_CHARS);
             let source_ref = tokenize::sanitize_text(&m.source_ref, MAX_SOURCE_REF_CHARS);
-            let project_id = m.project_id.clone().filter(|pid| valid_projects.contains(pid));
-            let importance = if m.importance.is_finite() { m.importance.clamp(0.0, 1.0) } else { 0.5 };
-            let confidence = if m.confidence.is_finite() { m.confidence.clamp(0.0, 1.0) } else { 1.0 };
+            let project_id = m
+                .project_id
+                .clone()
+                .filter(|pid| valid_projects.contains(pid));
+            let importance = if m.importance.is_finite() {
+                m.importance.clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let confidence = if m.confidence.is_finite() {
+                m.confidence.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
             let tags = processing::extract_tags(&content, &m.tags);
             let entities = processing::extract_entities(&content);
             let existing: Option<(i64, i64, bool, String, String, String)> = conn
@@ -413,7 +772,17 @@ impl Vault {
             if let Some((local_updated, local_rev, local_locked, old_t, old_c, old_s)) = existing {
                 if m.updated_at > local_updated && !local_locked {
                     let reason = "backup_import";
-                    self.insert_version_conn(&conn, &m.id, local_rev, &old_t, &old_c, &old_s, "import", reason, now_ms())?;
+                    self.insert_version_conn(
+                        &conn,
+                        &m.id,
+                        local_rev,
+                        &old_t,
+                        &old_c,
+                        &old_s,
+                        "import",
+                        reason,
+                        now_ms(),
+                    )?;
                     let new_rev = local_rev.max(m.revision) + 1;
                     let hash = self.crypto.content_hash(&title, &content);
                     conn.execute(
@@ -422,21 +791,52 @@ impl Vault {
                     )?;
                     let normalized = self.set_memory_tags(&conn, &m.id, &tags)?;
                     self.set_memory_entities(&conn, &m.id, &entities)?;
-                    self.rebuild_tokens(&conn, &m.id, &title, &content, &summary, &source_ref, &normalized)?;
+                    self.rebuild_tokens(
+                        &conn,
+                        &m.id,
+                        &title,
+                        &content,
+                        &summary,
+                        &source_ref,
+                        &normalized,
+                    )?;
                     self.outbox_conn(&conn, "memory", &m.id, "upsert")?;
                     imported += 1;
                 } else {
                     skipped += 1;
-                    if local_locked && m.updated_at > local_updated { conflicts += 1; }
+                    if local_locked && m.updated_at > local_updated {
+                        conflicts += 1;
+                    }
                 }
             } else {
                 let rev = m.revision.max(1);
-                let st = if m.source_type.trim().is_empty() { "import".to_string() } else { tokenize::sanitize_text(&m.source_type, 40) };
+                let st = if m.source_type.trim().is_empty() {
+                    "import".to_string()
+                } else {
+                    tokenize::sanitize_text(&m.source_type, 40)
+                };
                 self.insert_memory_record_conn(
-                    &conn, &m.id, &kind, &layer, &title, &content, &summary,
-                    &st, &source_ref,
-                    project_id.as_deref(), &status, &sensitivity, m.locked, m.pinned, importance,
-                    confidence, &tags, &entities, m.created_at, m.updated_at, rev,
+                    &conn,
+                    &m.id,
+                    &kind,
+                    &layer,
+                    &title,
+                    &content,
+                    &summary,
+                    &st,
+                    &source_ref,
+                    project_id.as_deref(),
+                    &status,
+                    &sensitivity,
+                    m.locked,
+                    m.pinned,
+                    importance,
+                    confidence,
+                    &tags,
+                    &entities,
+                    m.created_at,
+                    m.updated_at,
+                    rev,
                 )?;
                 valid_memories.insert(m.id.clone());
                 imported += 1;
@@ -450,10 +850,19 @@ impl Vault {
                                 "SELECT EXISTS(SELECT 1 FROM attachments WHERE memory_id=?1 AND sha256=?2)",
                                 params![m.id, sha], |r| r.get(0),
                             )?;
-                            if !dup {
-                                if self.add_attachment_bytes_conn(&conn, &m.id, &att.filename, &att.mime, &bytes, "import").is_err() {
-                                    skipped += 1;
-                                }
+                            if !dup
+                                && self
+                                    .add_attachment_bytes_conn(
+                                        &conn,
+                                        &m.id,
+                                        &att.filename,
+                                        &att.mime,
+                                        &bytes,
+                                        "import",
+                                    )
+                                    .is_err()
+                            {
+                                skipped += 1;
                             }
                         }
                     }
@@ -461,26 +870,49 @@ impl Vault {
             }
         }
         for r in &bundle.relationships {
-            if !valid_memories.contains(&r.from_id) || !valid_memories.contains(&r.to_id) { continue; }
-            if r.from_id == r.to_id { continue; }
+            if !valid_memories.contains(&r.from_id) || !valid_memories.contains(&r.to_id) {
+                continue;
+            }
+            if r.from_id == r.to_id {
+                continue;
+            }
             let id = crate::crypto::new_id();
             conn.execute(
                 "INSERT OR IGNORE INTO relationships(id,from_id,to_id,relation,confidence,confirmed,origin,evidence_enc,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![id, r.from_id, r.to_id, r.relation, r.confidence.clamp(0.0, 1.0), r.confirmed as i64, r.origin, self.enc(&tokenize::sanitize_text(&r.evidence, 500))?, r.created_at],
             )?;
         }
-        self.audit_conn(&conn, "import", "backup.import", "vault", "", &format!("imported={imported};skipped={skipped};conflicts={conflicts}"))?;
+        self.audit_conn(
+            &conn,
+            "import",
+            "backup.import",
+            "vault",
+            "",
+            &format!("imported={imported};skipped={skipped};conflicts={conflicts}"),
+        )?;
         Ok(BackupSummary {
-            memories: bundle.memories.len(), projects: bundle.projects.len(), relationships: bundle.relationships.len(),
-            imported, skipped, conflicts,
+            memories: bundle.memories.len(),
+            projects: bundle.projects.len(),
+            relationships: bundle.relationships.len(),
+            imported,
+            skipped,
+            conflicts,
         })
     }
 
     pub fn delete_all_data(&self) -> Result<DeleteSummary> {
-        let conn = self.conn.lock().map_err(|_| SvError::storage("database lock poisoned"))?;
-        let deleted_memories: usize = conn.query_row("SELECT COUNT(*) FROM memories", [], |r| r.get::<_, i64>(0))? as usize;
-        let deleted_projects: usize = conn.query_row("SELECT COUNT(*) FROM projects", [], |r| r.get::<_, i64>(0))? as usize;
-        let deleted_attachments: usize = conn.query_row("SELECT COUNT(*) FROM attachments", [], |r| r.get::<_, i64>(0))? as usize;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
+        let deleted_memories: usize =
+            conn.query_row("SELECT COUNT(*) FROM memories", [], |r| r.get::<_, i64>(0))? as usize;
+        let deleted_projects: usize =
+            conn.query_row("SELECT COUNT(*) FROM projects", [], |r| r.get::<_, i64>(0))? as usize;
+        let deleted_attachments: usize =
+            conn.query_row("SELECT COUNT(*) FROM attachments", [], |r| {
+                r.get::<_, i64>(0)
+            })? as usize;
         conn.execute_batch(
             "PRAGMA secure_delete=ON;
              DELETE FROM memory_tags; DELETE FROM memory_entities; DELETE FROM memory_tokens;
@@ -489,17 +921,34 @@ impl Vault {
              DELETE FROM mcp_clients; DELETE FROM audit_log; DELETE FROM sync_outbox; DELETE FROM rate_limits;",
         )?;
         // Clear operational meta except schema identity.
-        conn.execute("DELETE FROM meta WHERE key NOT IN ('schema_version','created_at')", [])?;
+        conn.execute(
+            "DELETE FROM meta WHERE key NOT IN ('schema_version','created_at')",
+            [],
+        )?;
         let _ = conn.execute_batch("VACUUM;");
-        let _ = self.audit_conn(&conn, "user", "account.wipe", "vault", "", "all_local_data_deleted");
+        let _ = self.audit_conn(
+            &conn,
+            "user",
+            "account.wipe",
+            "vault",
+            "",
+            "all_local_data_deleted",
+        );
         drop(conn);
         if let Ok(entries) = fs::read_dir(&self.attachments_dir) {
             for entry in entries.flatten() {
-                if entry.path().is_file() { let _ = fs::remove_file(entry.path()); }
+                if entry.path().is_file() {
+                    let _ = fs::remove_file(entry.path());
+                }
             }
         }
-        let _ = restrict_dir(&self.attachments_dir);
-        Ok(DeleteSummary { deleted_memories, deleted_projects, deleted_attachments, wiped: true })
+        restrict_dir(&self.attachments_dir);
+        Ok(DeleteSummary {
+            deleted_memories,
+            deleted_projects,
+            deleted_attachments,
+            wiped: true,
+        })
     }
 }
 
@@ -508,7 +957,9 @@ fn file_size(path: &Path) -> i64 {
 }
 
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
     let mut opts = fs::OpenOptions::new();
     opts.create(true).truncate(true).write(true);
     #[cfg(unix)]
@@ -524,4 +975,6 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 #[allow(dead_code)]
-fn _unused(p: PathBuf) -> PathBuf { p }
+fn _unused(p: PathBuf) -> PathBuf {
+    p
+}

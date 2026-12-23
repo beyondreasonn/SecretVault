@@ -169,10 +169,16 @@ CREATE TABLE IF NOT EXISTS rate_limits (
 "#;
 
 pub fn migrate(conn: &mut Connection) -> Result<()> {
-    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
+    )?;
     conn.execute_batch(MIGRATION_V1)?;
     let current: Option<String> = conn
-        .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
+        .query_row(
+            "SELECT value FROM meta WHERE key='schema_version'",
+            [],
+            |r| r.get(0),
+        )
         .ok();
     if current.is_none() {
         conn.execute(

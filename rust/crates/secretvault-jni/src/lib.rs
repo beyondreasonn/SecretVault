@@ -45,7 +45,9 @@ pub extern "system" fn Java_com_secretvault_app_core_NativeBridge_nativeOpen(
                         "db_path": vault.db_path.display().to_string()
                     }
                 });
-                *guard = Some(Handle { vault: Arc::new(vault) });
+                *guard = Some(Handle {
+                    vault: Arc::new(vault),
+                });
                 Ok(info.to_string())
             }
             Err(e) => Ok(serde_json::json!({"ok": false, "error": e.body()}).to_string()),
@@ -67,7 +69,8 @@ pub extern "system" fn Java_com_secretvault_app_core_NativeBridge_nativeCall(
     let result = (|| -> Result<String, jni::errors::Error> {
         let op: String = env.get_string(&op)?.into();
         let args_json: String = env.get_string(&args_json)?.into();
-        let args: serde_json::Value = serde_json::from_str(&args_json).unwrap_or(serde_json::json!({}));
+        let args: serde_json::Value =
+            serde_json::from_str(&args_json).unwrap_or(serde_json::json!({}));
         let guard = HANDLE.lock().unwrap_or_else(|e| e.into_inner());
         let Some(handle) = guard.as_ref() else {
             return Ok(serde_json::json!({"ok": false, "error": {"code": "vault_locked", "message": "vault is not open"}}).to_string());

@@ -51,12 +51,16 @@ impl AuthContext {
 
 pub fn validate_scopes(scopes: &[String]) -> Result<Vec<String>, crate::error::SvError> {
     if scopes.is_empty() {
-        return Err(crate::error::SvError::invalid("at least one scope is required"));
+        return Err(crate::error::SvError::invalid(
+            "at least one scope is required",
+        ));
     }
     let mut set = BTreeSet::new();
     for scope in scopes {
         if !SCOPES.contains(&scope.as_str()) {
-            return Err(crate::error::SvError::invalid(format!("unknown scope: {scope}")));
+            return Err(crate::error::SvError::invalid(format!(
+                "unknown scope: {scope}"
+            )));
         }
         set.insert(scope.clone());
     }

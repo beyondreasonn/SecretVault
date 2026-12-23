@@ -1,0 +1,83 @@
+{
+  "attachments_bytes": 0,
+  "bytes_per_memory": 14875.0336,
+  "capture": {
+    "max_ms": 1511.703125,
+    "mean_ms": 47.1036684179,
+    "p50_ms": 42.803672,
+    "p95_ms": 85.447305
+  },
+  "capture_avg_ms": 47.1036684179,
+  "db_bytes": 148750336,
+  "environment": {
+    "note": "Release/benchmark timing on host; Android device timings not measured (no device available).",
+    "os": "linux",
+    "target_arch": "aarch64",
+    "version": "0.1.0",
+    "workload": "synthetic deterministic notes with tags, projects and decision lines; search cache warm after first (cold) query"
+  },
+  "global_search": {
+    "hybrid": {
+      "candidates": 10000,
+      "cold_ms": 113.70601599999999,
+      "max_ms": 131.189843,
+      "mean_ms": 117.39984695833333,
+      "p50_ms": 116.53714799999999,
+      "p95_ms": 126.267227,
+      "samples": 25
+    },
+    "keyword": {
+      "candidates": 10000,
+      "cold_ms": 199.048321,
+      "max_ms": 734.8789449999999,
+      "mean_ms": 235.0737402083333,
+      "p50_ms": 199.552695,
+      "p95_ms": 391.635977,
+      "samples": 25
+    },
+    "semantic": {
+      "candidates": 10000,
+      "cold_ms": 115.49132800000001,
+      "max_ms": 159.896329,
+      "mean_ms": 121.44471516666665,
+      "p50_ms": 120.264882,
+      "p95_ms": 132.998593,
+      "samples": 25
+    }
+  },
+  "indexing_total_ms": 471036.68417900003,
+  "memories": 10000,
+  "peak_rss_kb": 69112,
+  "queries_per_mode": 100,
+  "search": {
+    "hybrid": {
+      "avg_hits": 10.0,
+      "cold_ms": 43.104062,
+      "max_ms": 98.571484,
+      "mean_ms": 39.30062104040403,
+      "p50_ms": 38.471602,
+      "p95_ms": 42.488281,
+      "samples": 100
+    },
+    "keyword": {
+      "avg_hits": 10.0,
+      "cold_ms": 672.413516,
+      "max_ms": 672.413516,
+      "mean_ms": 78.70980897979798,
+      "p50_ms": 58.943476000000004,
+      "p95_ms": 72.169961,
+      "samples": 100
+    },
+    "semantic": {
+      "avg_hits": 10.0,
+      "cold_ms": 36.406718,
+      "max_ms": 57.497969000000005,
+      "mean_ms": 40.762011131313116,
+      "p50_ms": 39.304336,
+      "p95_ms": 49.20125,
+      "samples": 100
+    }
+  },
+  "timestamp_ms": 1798011687167,
+  "total_storage_bytes": 148750336
+}

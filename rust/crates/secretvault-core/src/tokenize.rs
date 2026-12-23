@@ -14,18 +14,21 @@ pub const VECTOR_DIM: usize = 128;
 pub fn tokens(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
+    let mut current_len = 0usize;
     for ch in text.chars().flat_map(|c| c.to_lowercase()) {
         if ch.is_alphanumeric() {
             current.push(ch);
-        } else if !current.is_empty() {
-            if current.chars().count() >= 2 {
+            current_len += 1;
+        } else if current_len > 0 {
+            if current_len >= 2 {
                 out.push(std::mem::take(&mut current));
             } else {
                 current.clear();
             }
+            current_len = 0;
         }
     }
-    if current.chars().count() >= 2 {
+    if current_len >= 2 {
         out.push(current);
     }
     out
@@ -47,7 +50,8 @@ pub fn hashtags(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for raw in text.split_whitespace() {
-        let cleaned = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '#' && c != '_' && c != '-');
+        let cleaned =
+            raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '#' && c != '_' && c != '-');
         if let Some(tag) = cleaned.strip_prefix('#') {
             let norm = normalize_tag(tag);
             if norm.len() >= 2 && norm.len() <= 40 && seen.insert(norm.clone()) {
@@ -71,30 +75,51 @@ pub fn normalize_tag(tag: &str) -> String {
     out.trim_matches('-').chars().take(40).collect()
 }
 
-fn hash32(bytes: &[u8]) -> usize {
-    // FNV-1a 32-bit is sufficient for deterministic feature hashing.
-    let mut h: u32 = 0x811c9dc5;
+const FNV_OFFSET: u32 = 0x811c9dc5;
+const FNV_PRIME: u32 = 0x01000193;
+
+#[inline]
+fn fnv_step(h: u32, byte: u8) -> u32 {
+    (h ^ byte as u32).wrapping_mul(FNV_PRIME)
+}
+
+#[inline]
+fn fnv_bytes(mut h: u32, bytes: &[u8]) -> u32 {
     for b in bytes {
-        h ^= *b as u32;
-        h = h.wrapping_mul(0x01000193);
+        h = fnv_step(h, *b);
+    }
+    h
+}
+
+#[inline]
+fn hash_word(token: &str) -> usize {
+    let h = fnv_bytes(fnv_bytes(FNV_OFFSET, b"w:"), token.as_bytes());
+    h as usize
+}
+
+#[inline]
+fn hash_trigram(w: &[char]) -> usize {
+    let mut h = fnv_bytes(FNV_OFFSET, b"g:");
+    let mut buf = [0u8; 4];
+    for ch in w {
+        let s = ch.encode_utf8(&mut buf);
+        h = fnv_bytes(h, s.as_bytes());
     }
     h as usize
 }
 
 /// Hashed feature vector over word tokens and character trigrams.
-pub fn vectorize(text: &str) -> Vec<f32> {
+/// Accepts already-tokenized lowercase text via `vectorize_tokens`.
+pub fn vectorize_tokens(toks: &[String]) -> Vec<f32> {
     let mut vec = vec![0.0f32; VECTOR_DIM];
-    let lower: String = text.chars().flat_map(|c| c.to_lowercase()).collect();
-    let toks = tokens(&lower);
-    for tok in &toks {
-        let idx = hash32(format!("w:{tok}").as_bytes()) % VECTOR_DIM;
-        vec[idx] += 1.0;
-        let chars: Vec<char> = tok.chars().collect();
+    let mut chars: Vec<char> = Vec::new();
+    for tok in toks {
+        vec[hash_word(tok) % VECTOR_DIM] += 1.0;
+        chars.clear();
+        chars.extend(tok.chars());
         if chars.len() >= 3 {
             for w in chars.windows(3) {
-                let s: String = w.iter().collect();
-                let idx = hash32(format!("g:{s}").as_bytes()) % VECTOR_DIM;
-                vec[idx] += 0.35;
+                vec[hash_trigram(w) % VECTOR_DIM] += 0.35;
             }
         }
     }
@@ -105,6 +130,11 @@ pub fn vectorize(text: &str) -> Vec<f32> {
         }
     }
     vec
+}
+
+/// Hashed feature vector over word tokens and character trigrams.
+pub fn vectorize(text: &str) -> Vec<f32> {
+    vectorize_tokens(&tokens(text))
 }
 
 pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
@@ -132,7 +162,7 @@ pub fn snippet(content: &str, query_terms: &[String], max_chars: usize) -> Strin
             let end = (start + max_chars).min(chars.len());
             let mut s: String = chars[start..end].iter().collect();
             if start > 0 {
-                s.insert_str(0, "…");
+                s.insert(0, '…');
             }
             if end < chars.len() {
                 s.push('…');
@@ -171,7 +201,10 @@ pub fn extract_text_from_plain_file(bytes: &[u8]) -> Option<String> {
     }
     let text = std::str::from_utf8(bytes).ok()?;
     // Reject files with a high ratio of control bytes (binary disguised as text).
-    let control = text.chars().filter(|c| c.is_control() && *c != '\n' && *c != '\r' && *c != '\t').count();
+    let control = text
+        .chars()
+        .filter(|c| c.is_control() && *c != '\n' && *c != '\r' && *c != '\t')
+        .count();
     if control > text.len() / 50 {
         return None;
     }
@@ -186,7 +219,7 @@ mod tests {
     fn tokenizer_is_unicode_aware_and_drops_single_chars() {
         let t = tokens("Hello, Wizard-Academy! a #Damage2 日本語");
         assert!(t.contains(&"hello".to_string()));
-        assert!(t.contains(&"wizardacademy".to_string()) == false);
+        assert!(!t.contains(&"wizardacademy".to_string()));
         assert!(t.contains(&"wizard".to_string()));
         assert!(t.contains(&"academy".to_string()));
         assert!(!t.contains(&"a".to_string()));

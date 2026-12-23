@@ -1,0 +1,83 @@
+{
+  "attachments_bytes": 0,
+  "bytes_per_memory": 14856.192,
+  "capture": {
+    "max_ms": 55.966875,
+    "mean_ms": 13.709158086,
+    "p50_ms": 12.655352,
+    "p95_ms": 25.1675
+  },
+  "capture_avg_ms": 13.709158086,
+  "db_bytes": 14856192,
+  "environment": {
+    "note": "Release/benchmark timing on host; Android device timings not measured (no device available).",
+    "os": "linux",
+    "target_arch": "aarch64",
+    "version": "0.1.0",
+    "workload": "synthetic deterministic notes with tags, projects and decision lines; search cache warm after first (cold) query"
+  },
+  "global_search": {
+    "hybrid": {
+      "candidates": 1000,
+      "cold_ms": 7.093516,
+      "max_ms": 7.343789,
+      "mean_ms": 7.008493041666665,
+      "p50_ms": 7.019766000000001,
+      "p95_ms": 7.333008,
+      "samples": 25
+    },
+    "keyword": {
+      "candidates": 1000,
+      "cold_ms": 14.69289,
+      "max_ms": 14.69289,
+      "mean_ms": 12.707675666666669,
+      "p50_ms": 12.374219,
+      "p95_ms": 14.183594000000001,
+      "samples": 25
+    },
+    "semantic": {
+      "candidates": 1000,
+      "cold_ms": 8.032188,
+      "max_ms": 8.032188,
+      "mean_ms": 7.057322583333334,
+      "p50_ms": 7.047813,
+      "p95_ms": 7.200781,
+      "samples": 25
+    }
+  },
+  "indexing_total_ms": 13709.158086000001,
+  "memories": 1000,
+  "peak_rss_kb": 13632,
+  "queries_per_mode": 100,
+  "search": {
+    "hybrid": {
+      "avg_hits": 10.0,
+      "cold_ms": 2.5589850000000003,
+      "max_ms": 2.7578899999999997,
+      "mean_ms": 2.5349447474747477,
+      "p50_ms": 2.538125,
+      "p95_ms": 2.6467970000000003,
+      "samples": 100
+    },
+    "keyword": {
+      "avg_hits": 10.0,
+      "cold_ms": 11.116445,
+      "max_ms": 11.116445,
+      "mean_ms": 4.803767343434342,
+      "p50_ms": 4.521836,
+      "p95_ms": 5.745,
+      "samples": 100
+    },
+    "semantic": {
+      "avg_hits": 10.0,
+      "cold_ms": 3.0832810000000004,
+      "max_ms": 3.52543,
+      "mean_ms": 2.695870787878789,
+      "p50_ms": 2.674141,
+      "p95_ms": 2.8876169999999997,
+      "samples": 100
+    }
+  },
+  "timestamp_ms": 1798010955690,
+  "total_storage_bytes": 14856192
+}

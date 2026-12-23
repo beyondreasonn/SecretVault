@@ -28,10 +28,6 @@ fn opt_i64(args: &Value, key: &str) -> Option<i64> {
     args.get(key).and_then(|v| v.as_i64())
 }
 
-fn opt_f64(args: &Value, key: &str) -> Option<f64> {
-    args.get(key).and_then(|v| v.as_f64())
-}
-
 fn opt_bool(args: &Value, key: &str) -> Option<bool> {
     args.get(key).and_then(|v| v.as_bool())
 }
@@ -39,12 +35,17 @@ fn opt_bool(args: &Value, key: &str) -> Option<bool> {
 fn opt_str_vec(args: &Value, key: &str) -> Vec<String> {
     args.get(key)
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 fn from_args<T: serde::de::DeserializeOwned>(args: &Value) -> Result<T> {
-    serde_json::from_value(args.clone()).map_err(|e| SvError::invalid(format!("invalid arguments: {e}")))
+    serde_json::from_value(args.clone())
+        .map_err(|e| SvError::invalid(format!("invalid arguments: {e}")))
 }
 
 /// Dispatch an operation and always return a JSON envelope.
@@ -111,7 +112,9 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
         "memories.get" => {
             let id = arg_str(args, "id")?;
             let include_deleted = opt_bool(args, "include_deleted").unwrap_or(false);
-            Ok(serde_json::to_value(vault.get_memory(&id, include_deleted)?)?)
+            Ok(serde_json::to_value(
+                vault.get_memory(&id, include_deleted)?,
+            )?)
         }
         "memories.capture" => {
             let input: CaptureInput = from_args(args)?;
@@ -125,7 +128,9 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
                 .map(|v: Value| from_args::<MemoryPatch>(&v))
                 .transpose()?
                 .unwrap_or_else(|| from_args(args).unwrap_or_default());
-            Ok(serde_json::to_value(vault.update_memory(&id, &patch, actor)?)?)
+            Ok(serde_json::to_value(
+                vault.update_memory(&id, &patch, actor)?,
+            )?)
         }
         "memories.delete" => {
             let id = arg_str(args, "id")?;
@@ -134,13 +139,17 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
         }
         "memories.restore" => {
             let id = arg_str(args, "id")?;
-            Ok(serde_json::to_value(vault.restore_deleted_memory(&id, actor)?)?)
+            Ok(serde_json::to_value(
+                vault.restore_deleted_memory(&id, actor)?,
+            )?)
         }
         "memories.restore_version" => {
             let id = arg_str(args, "memory_id").or_else(|_| arg_str(args, "id"))?;
             let version_id = opt_i64(args, "version_id")
                 .ok_or_else(|| SvError::invalid("version_id is required"))?;
-            Ok(serde_json::to_value(vault.restore_version(&id, version_id, actor)?)?)
+            Ok(serde_json::to_value(
+                vault.restore_version(&id, version_id, actor)?,
+            )?)
         }
         "memories.lock" => {
             let id = arg_str(args, "id")?;
@@ -154,7 +163,9 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
         "memories.merge" => {
             let primary = arg_str(args, "primary_id")?;
             let duplicate = arg_str(args, "duplicate_id")?;
-            Ok(serde_json::to_value(vault.merge_memories(&primary, &duplicate, actor)?)?)
+            Ok(serde_json::to_value(
+                vault.merge_memories(&primary, &duplicate, actor)?,
+            )?)
         }
         "memories.create_manual" | "memories.create" => {
             // Convenience alias used by import flows: delegates to capture.
@@ -259,7 +270,8 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
                     .to_string()
             });
             let mime = opt_str(args, "mime").unwrap_or_else(|| "application/octet-stream".into());
-            let att = vault.add_attachment(&memory_id, Path::new(&path), &filename, &mime, actor)?;
+            let att =
+                vault.add_attachment(&memory_id, Path::new(&path), &filename, &mime, actor)?;
             Ok(serde_json::to_value(att)?)
         }
         "attachments.export" => {
@@ -274,12 +286,16 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
             let passphrase = opt_str(args, "passphrase");
             let include_attachments = opt_bool(args, "include_attachments").unwrap_or(false);
             let data = vault.export_backup(passphrase.as_deref(), include_attachments)?;
-            Ok(json!({"data": data, "encrypted": passphrase.as_deref().map(|p| !p.is_empty()).unwrap_or(false)}))
+            Ok(
+                json!({"data": data, "encrypted": passphrase.as_deref().map(|p| !p.is_empty()).unwrap_or(false)}),
+            )
         }
         "backup.import" => {
             let data = arg_str(args, "data")?;
             let passphrase = opt_str(args, "passphrase");
-            Ok(serde_json::to_value(vault.import_backup(&data, passphrase.as_deref())?)?)
+            Ok(serde_json::to_value(
+                vault.import_backup(&data, passphrase.as_deref())?,
+            )?)
         }
         "account.wipe" => Ok(serde_json::to_value(vault.delete_all_data()?)?),
 
@@ -288,9 +304,15 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
         "clients.create" => {
             let name = opt_str(args, "name").unwrap_or_else(|| "MCP client".into());
             let scopes = opt_str_vec(args, "scopes");
-            let scopes = if scopes.is_empty() { vec!["memory:read".to_string()] } else { scopes };
+            let scopes = if scopes.is_empty() {
+                vec!["memory:read".to_string()]
+            } else {
+                scopes
+            };
             let expires_at = opt_i64(args, "expires_at");
-            Ok(serde_json::to_value(vault.create_client(&name, scopes, expires_at, actor)?)?)
+            Ok(serde_json::to_value(
+                vault.create_client(&name, scopes, expires_at, actor)?,
+            )?)
         }
         "clients.revoke" => {
             let id = arg_str(args, "id")?;
@@ -300,7 +322,9 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
         "clients.update_scopes" => {
             let id = arg_str(args, "id")?;
             let scopes = opt_str_vec(args, "scopes");
-            Ok(serde_json::to_value(vault.update_client_scopes(&id, scopes, actor)?)?)
+            Ok(serde_json::to_value(
+                vault.update_client_scopes(&id, scopes, actor)?,
+            )?)
         }
 
         // ---------- local MCP server ----------
@@ -335,9 +359,14 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
         "sync.ack" => {
             let outbox_seq = opt_i64(args, "outbox_seq").unwrap_or(0);
             let server_seq = opt_i64(args, "server_seq");
-            Ok(serde_json::to_value(vault.ack_sync(outbox_seq, server_seq)?)?)
+            Ok(serde_json::to_value(
+                vault.ack_sync(outbox_seq, server_seq)?,
+            )?)
         }
 
-        _ => Err(SvError::new("unknown_operation", format!("unknown operation: {op}"))),
+        _ => Err(SvError::new(
+            "unknown_operation",
+            format!("unknown operation: {op}"),
+        )),
     }
 }

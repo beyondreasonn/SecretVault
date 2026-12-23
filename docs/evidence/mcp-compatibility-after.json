@@ -1,0 +1,170 @@
+{
+  "started_at_utc": "2026-12-23T07:35:16Z",
+  "endpoint": "http://127.0.0.1:8766/mcp",
+  "client": "secretvault-readonly-connect-test/0.1",
+  "checks": [
+    {
+      "check": "GET /health",
+      "ok": true,
+      "detail": "http=200 body={'status': 'ok', 'service': 'secretvault-mcp', 'transport': 'streamable-http'}"
+    },
+    {
+      "check": "unauthenticated POST /mcp rejected",
+      "ok": true,
+      "detail": "http=401 challenge=Bearer realm=\"secretvault\""
+    },
+    {
+      "check": "initialize",
+      "ok": true,
+      "detail": "http=200 protocol=2025-06-18 server={'name': 'secretvault', 'version': '0.1.0'} capabilities=['prompts', 'resources', 'tools']"
+    },
+    {
+      "check": "notifications/initialized",
+      "ok": true,
+      "detail": "http=202 body_bytes=0"
+    },
+    {
+      "check": "tools/list",
+      "ok": true,
+      "detail": "count=11 missing=[]"
+    },
+    {
+      "check": "resources/list",
+      "ok": true,
+      "detail": "count=5 uris=['secretvault://projects', 'secretvault://collections/decision', 'secretvault://collections/long_term', 'secretvault://graph', 'secretvault://projects/49335d13-2c7f-4db7-9e84-fc7826591ac5']"
+    },
+    {
+      "check": "all advertised resources/read succeed",
+      "ok": true,
+      "detail": "[('secretvault://projects', True), ('secretvault://collections/decision', True), ('secretvault://collections/long_term', True), ('secretvault://graph', True), ('secretvault://projects/49335d13-2c7f-4db7-9e84-fc7826591ac5', True)]"
+    },
+    {
+      "check": "resources/templates/list",
+      "ok": true,
+      "detail": "count=3 templates=['secretvault://memories/{id}', 'secretvault://projects/{id}', 'secretvault://collections/{layer}']"
+    },
+    {
+      "check": "prompts/list",
+      "ok": true,
+      "detail": "count=5 names=['retrieve_project_context', 'understand_existing_decisions', 'research_stored_knowledge', 'update_project_documentation', 'summarize_related_memories']"
+    },
+    {
+      "check": "tools/call list_projects",
+      "ok": true,
+      "detail": "http=200 isError=False projects=1"
+    },
+    {
+      "check": "tools/call search_memory",
+      "ok": true,
+      "detail": "http=200 isError=False hits=3 keys=['count', 'hits', 'mode', 'query', 'took_ms', 'total_candidates']"
+    },
+    {
+      "check": "tools/call search_documents",
+      "ok": true,
+      "detail": "http=200 isError=False results=0 keys=['count', 'hits', 'query']"
+    },
+    {
+      "check": "tools/call get_project_context",
+      "ok": true,
+      "detail": "http=200 isError=False project=Alpha keys=['context_text', 'decisions', 'long_term', 'memories', 'project', 'tags'] context_chars=1069"
+    },
+    {
+      "check": "tools/call get_knowledge_graph",
+      "ok": true,
+      "detail": "http=200 isError=False nodes=4 edges=5 keys=['edges', 'nodes', 'total_edges', 'total_nodes', 'truncated']"
+    },
+    {
+      "check": "prompts/get retrieve_project_context",
+      "ok": true,
+      "detail": "http=200 messages=1"
+    },
+    {
+      "check": "tools/call get_memory",
+      "ok": true,
+      "detail": "http=200 isError=False keys=['attachment_count', 'attachments', 'confidence', 'content', 'created_at', 'duplicate_ids', 'entities', 'id', 'importance', 'kind', 'layer', 'locked', 'pinned', 'project_id', 'project_name', 'relationships', 'revision', 'sensitivity', 'source_ref', 'source_type']"
+    },
+    {
+      "check": "tools/call get_memory_sources",
+      "ok": true,
+      "detail": "http=200 isError=False keys=['attachments', 'entities', 'locked', 'memory_id', 'project_id', 'project_name', 'relationships', 'sensitivity', 'source_memory', 'source_ref', 'source_type', 'title', 'versions']"
+    },
+    {
+      "check": "tools/call find_relationships",
+      "ok": true,
+      "detail": "http=200 isError=False relationships=0 keys=['memory', 'related_memories', 'relationships']"
+    },
+    {
+      "check": "resources/read memory",
+      "ok": true,
+      "detail": "http=200 uri=secretvault://memories/51e19daf-c3b2-4bb3-8d53-6c4c473aecef contents=1 mime=application/json"
+    },
+    {
+      "check": "resources/read projects",
+      "ok": true,
+      "detail": "http=200 contents=1"
+    },
+    {
+      "check": "resources/read collections/decision",
+      "ok": true,
+      "detail": "http=200 contents=1"
+    },
+    {
+      "check": "resources/read collections/decisions",
+      "ok": true,
+      "detail": "http=200 contents=1"
+    },
+    {
+      "check": "resources/read collections/long_term",
+      "ok": true,
+      "detail": "http=200 contents=1"
+    },
+    {
+      "check": "resources/read graph",
+      "ok": true,
+      "detail": "http=200 contents=1"
+    },
+    {
+      "check": "resources/read project template",
+      "ok": true,
+      "detail": "http=200 uri=secretvault://projects/49335d13-2c7f-4db7-9e84-fc7826591ac5 has_result=True"
+    },
+    {
+      "check": "argument validation (missing required query rejected)",
+      "ok": true,
+      "detail": "http=200 isError=True"
+    },
+    {
+      "check": "search_memory limit clamp (>50 accepted, clamped)",
+      "ok": true,
+      "detail": "http=200 isError=False hits=3"
+    },
+    {
+      "check": "argument validation (missing query rejected)",
+      "ok": true,
+      "detail": "http=200 isError=True"
+    },
+    {
+      "check": "prompts/get understand_existing_decisions",
+      "ok": true,
+      "detail": "http=200 messages=1"
+    },
+    {
+      "check": "unknown tool rejected",
+      "ok": true,
+      "detail": "http=200 error_present=True"
+    },
+    {
+      "check": "GET /mcp rejected (no SSE stream)",
+      "ok": true,
+      "detail": "http=405 allow=POST"
+    }
+  ],
+  "finished_at_utc": "2026-12-23T07:35:17Z",
+  "summary": {
+    "checks": 31,
+    "passed": 31,
+    "failed": 0
+  },
+  "all_passed": true,
+  "note": "Run against release secretvault-cli mcp-http on 127.0.0.1:8766 with a fresh temporary vault and token; credential not stored."
+}

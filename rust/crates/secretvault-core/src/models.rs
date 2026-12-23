@@ -3,18 +3,42 @@
 use serde::{Deserialize, Serialize};
 
 pub const MEMORY_KINDS: &[&str] = &[
-    "note", "text", "url", "document", "pdf", "image", "screenshot", "audio", "voice",
-    "conversation", "project", "decision", "concept", "person", "entity", "topic", "other",
+    "note",
+    "text",
+    "url",
+    "document",
+    "pdf",
+    "image",
+    "screenshot",
+    "audio",
+    "voice",
+    "conversation",
+    "project",
+    "decision",
+    "concept",
+    "person",
+    "entity",
+    "topic",
+    "other",
 ];
 
 pub const MEMORY_LAYERS: &[&str] = &[
-    "raw", "processed", "long_term", "project_context", "decision", "historical_decision",
+    "raw",
+    "processed",
+    "long_term",
+    "project_context",
+    "decision",
+    "historical_decision",
 ];
 
 pub const SENSITIVITIES: &[&str] = &["normal", "sensitive", "restricted"];
 
 pub const SCOPES: &[&str] = &[
-    "memory:read", "memory:write", "memory:delete", "memory:read:sensitive", "sync",
+    "memory:read",
+    "memory:write",
+    "memory:delete",
+    "memory:read:sensitive",
+    "sync",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -154,16 +178,32 @@ pub struct CaptureInput {
     pub run_processing: Option<bool>,
 }
 
-fn default_kind() -> String { "note".into() }
-fn default_layer() -> String { "raw".into() }
+fn default_kind() -> String {
+    "note".into()
+}
+fn default_layer() -> String {
+    "raw".into()
+}
 
 impl Default for CaptureInput {
     fn default() -> Self {
         Self {
-            title: String::new(), content: String::new(), kind: default_kind(), layer: default_layer(),
-            source_type: String::new(), source_ref: String::new(), project: None, project_id: None,
-            tags: vec![], sensitivity: None, locked: false, pinned: false, importance: None,
-            confidence: None, status: None, run_processing: None,
+            title: String::new(),
+            content: String::new(),
+            kind: default_kind(),
+            layer: default_layer(),
+            source_type: String::new(),
+            source_ref: String::new(),
+            project: None,
+            project_id: None,
+            tags: vec![],
+            sensitivity: None,
+            locked: false,
+            pinned: false,
+            importance: None,
+            confidence: None,
+            status: None,
+            run_processing: None,
         }
     }
 }
@@ -257,13 +297,22 @@ pub struct SearchQuery {
     pub include_locked: bool,
 }
 
-fn default_search_mode() -> String { "hybrid".into() }
+fn default_search_mode() -> String {
+    "hybrid".into()
+}
 
 impl Default for SearchQuery {
     fn default() -> Self {
         Self {
-            query: String::new(), mode: default_search_mode(), project_id: None, project: None,
-            kind: None, layer: None, tag: None, limit: None, include_sensitive: false,
+            query: String::new(),
+            mode: default_search_mode(),
+            project_id: None,
+            project: None,
+            kind: None,
+            layer: None,
+            tag: None,
+            limit: None,
+            include_sensitive: false,
             include_locked: false,
         }
     }

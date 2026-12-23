@@ -2,13 +2,12 @@
 //! Feature areas are split across `vault.rs`, `graph.rs`, `attachments.rs`, and
 //! `vault_sync.rs` using `impl Vault` blocks over the same connection mutex.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
-use serde_json::Value;
 
 use crate::crypto::{normalize_content, VaultCrypto};
 use crate::db;
@@ -24,7 +23,38 @@ pub const MAX_SUMMARY_CHARS: usize = 1200;
 pub const MAX_SOURCE_REF_CHARS: usize = 4096;
 pub const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
 
-pub const MEMORY_STATUSES: &[&str] = &["active", "needs_review", "confirmed", "archived", "superseded"];
+pub const MEMORY_STATUSES: &[&str] = &[
+    "active",
+    "needs_review",
+    "confirmed",
+    "archived",
+    "superseded",
+];
+
+pub(crate) const SEARCH_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// Pre-decrypted, per-document retrieval features. Keeping these in memory
+/// avoids re-decrypting and re-tokenizing the whole vault for every search;
+/// the cache is dropped with the Vault when the app locks (`nativeClose`).
+pub(crate) struct CachedDoc {
+    pub(crate) fingerprint: u64,
+    pub(crate) title: String,
+    pub(crate) summary: String,
+    pub(crate) content: String,
+    pub(crate) title_l: String,
+    pub(crate) summary_l: String,
+    pub(crate) content_l: String,
+    pub(crate) tags: Vec<String>,
+    pub(crate) tokens: Vec<String>,
+    pub(crate) vector: Vec<f32>,
+    pub(crate) bytes: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct SearchCache {
+    pub(crate) entries: HashMap<String, Arc<CachedDoc>>,
+    pub(crate) bytes: usize,
+}
 
 pub struct Vault {
     pub db_path: PathBuf,
@@ -32,6 +62,7 @@ pub struct Vault {
     pub(crate) crypto: VaultCrypto,
     pub(crate) conn: Mutex<Connection>,
     pub(crate) http_server: Mutex<Option<crate::http::HttpServerHandle>>,
+    pub(crate) search_cache: Mutex<SearchCache>,
 }
 
 #[derive(Debug, Clone)]
@@ -97,7 +128,10 @@ pub(crate) fn validate_enum(field: &str, value: &str, allowed: &[&str]) -> Resul
     if allowed.contains(&value) {
         Ok(())
     } else {
-        Err(SvError::invalid(format!("invalid {field}: must be one of {}", allowed.join(", "))))
+        Err(SvError::invalid(format!(
+            "invalid {field}: must be one of {}",
+            allowed.join(", ")
+        )))
     }
 }
 
@@ -105,15 +139,16 @@ pub(crate) fn validate_unit(field: &str, value: f64) -> Result<f64> {
     if value.is_finite() && (0.0..=1.0).contains(&value) {
         Ok(value)
     } else {
-        Err(SvError::invalid(format!("{field} must be a number between 0 and 1")))
+        Err(SvError::invalid(format!(
+            "{field} must be a number between 0 and 1"
+        )))
     }
 }
 
 pub(crate) fn validate_color(color: &str) -> Result<String> {
     let c = color.trim();
-    let ok = c.len() == 7
-        && c.starts_with('#')
-        && c.chars().skip(1).all(|ch| ch.is_ascii_hexdigit());
+    let ok =
+        c.len() == 7 && c.starts_with('#') && c.chars().skip(1).all(|ch| ch.is_ascii_hexdigit());
     if ok {
         Ok(c.to_uppercase())
     } else {
@@ -126,15 +161,27 @@ pub(crate) fn clean_title(title: &str, content: &str) -> String {
     if !t.is_empty() {
         return t;
     }
-    let first_line = content.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let first_line = content
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
     let fallback: String = first_line.chars().take(80).collect();
-    if fallback.is_empty() { "Untitled".to_string() } else { fallback }
+    if fallback.is_empty() {
+        "Untitled".to_string()
+    } else {
+        fallback
+    }
 }
 
 // ---------- open / setup ----------
 
 impl Vault {
-    pub fn open(db_path: impl AsRef<Path>, attachments_dir: impl AsRef<Path>, master: [u8; 32]) -> Result<Self> {
+    pub fn open(
+        db_path: impl AsRef<Path>,
+        attachments_dir: impl AsRef<Path>,
+        master: [u8; 32],
+    ) -> Result<Self> {
         let db_path = db_path.as_ref().to_path_buf();
         let attachments_dir = attachments_dir.as_ref().to_path_buf();
         if let Some(parent) = db_path.parent() {
@@ -146,9 +193,19 @@ impl Vault {
         let crypto = VaultCrypto::new(master)?;
         let mut conn = Connection::open(&db_path)?;
         db::migrate(&mut conn)?;
-        let vault = Self { db_path, attachments_dir, crypto, conn: Mutex::new(conn), http_server: Mutex::new(None) };
+        let vault = Self {
+            db_path,
+            attachments_dir,
+            crypto,
+            conn: Mutex::new(conn),
+            http_server: Mutex::new(None),
+            search_cache: Mutex::new(SearchCache::default()),
+        };
         {
-            let conn = vault.conn.lock().map_err(|_| SvError::storage("database lock poisoned"))?;
+            let conn = vault
+                .conn
+                .lock()
+                .map_err(|_| SvError::storage("database lock poisoned"))?;
             if vault.meta_get(&conn, "device_id")?.is_none() {
                 let device_id = crate::crypto::new_id();
                 vault.meta_set(&conn, "device_id", &device_id)?;
@@ -157,19 +214,34 @@ impl Vault {
         Ok(vault)
     }
 
-    pub fn open_hex(db_path: impl AsRef<Path>, attachments_dir: impl AsRef<Path>, key_hex: &str) -> Result<Self> {
+    pub fn open_hex(
+        db_path: impl AsRef<Path>,
+        attachments_dir: impl AsRef<Path>,
+        key_hex: &str,
+    ) -> Result<Self> {
         let crypto = VaultCrypto::from_hex(key_hex)?;
         // Reuse open() after validating the key length by decoding again.
-        let bytes = hex::decode(key_hex.trim()).map_err(|_| SvError::invalid("master key must be hex"))?;
+        let bytes =
+            hex::decode(key_hex.trim()).map_err(|_| SvError::invalid("master key must be hex"))?;
         let mut master = [0u8; 32];
         master.copy_from_slice(&bytes);
         let _ = crypto;
         Self::open(db_path, attachments_dir, master)
     }
 
+    pub(crate) fn invalidate_search_doc(&self, memory_id: &str) {
+        if let Ok(mut cache) = self.search_cache.lock() {
+            if let Some(old) = cache.entries.remove(memory_id) {
+                cache.bytes = cache.bytes.saturating_sub(old.bytes);
+            }
+        }
+    }
+
     pub(crate) fn meta_get(&self, conn: &Connection, key: &str) -> Result<Option<String>> {
         Ok(conn
-            .query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get::<_, String>(0))
+            .query_row("SELECT value FROM meta WHERE key=?1", [key], |r| {
+                r.get::<_, String>(0)
+            })
             .optional()?)
     }
 
@@ -208,7 +280,13 @@ impl Vault {
         Ok(())
     }
 
-    pub(crate) fn outbox_conn(&self, conn: &Connection, entity_type: &str, entity_id: &str, op: &str) -> Result<()> {
+    pub(crate) fn outbox_conn(
+        &self,
+        conn: &Connection,
+        entity_type: &str,
+        entity_id: &str,
+        op: &str,
+    ) -> Result<()> {
         conn.execute(
             "INSERT INTO sync_outbox(entity_type,entity_id,op,updated_at) VALUES(?1,?2,?3,?4)",
             params![entity_type, entity_id, op, now_ms()],
@@ -217,19 +295,34 @@ impl Vault {
     }
 
     pub fn list_audit(&self, limit: i64) -> Result<Vec<AuditEntry>> {
-        let conn = self.conn.lock().map_err(|_| SvError::storage("database lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
         let limit = limit.clamp(1, 500);
         let mut stmt = conn.prepare(
             "SELECT id,actor,action,resource_type,resource_id,detail_enc,created_at FROM audit_log ORDER BY id DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map([limit], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, i64>(6)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, i64>(6)?,
+            ))
         })?;
         let mut out = Vec::new();
         for row in rows {
             let (id, actor, action, resource_type, resource_id, detail_enc, created_at) = row?;
             out.push(AuditEntry {
-                id, actor, action, resource_type, resource_id,
+                id,
+                actor,
+                action,
+                resource_type,
+                resource_id,
                 detail: self.dec(&detail_enc).unwrap_or_default(),
                 created_at,
             });
@@ -246,7 +339,9 @@ impl Vault {
         }
         let hash = self.crypto.tag_hash(&norm);
         if let Some(id) = conn
-            .query_row("SELECT id FROM tags WHERE name_hash=?1", [&hash], |r| r.get::<_, i64>(0))
+            .query_row("SELECT id FROM tags WHERE name_hash=?1", [&hash], |r| {
+                r.get::<_, i64>(0)
+            })
             .optional()?
         {
             return Ok(id);
@@ -259,7 +354,12 @@ impl Vault {
         Ok(conn.last_insert_rowid())
     }
 
-    pub(crate) fn set_memory_tags(&self, conn: &Connection, memory_id: &str, tags: &[String]) -> Result<Vec<String>> {
+    pub(crate) fn set_memory_tags(
+        &self,
+        conn: &Connection,
+        memory_id: &str,
+        tags: &[String],
+    ) -> Result<Vec<String>> {
         conn.execute("DELETE FROM memory_tags WHERE memory_id=?1", [memory_id])?;
         let mut normalized = Vec::new();
         let mut seen = HashSet::new();
@@ -269,7 +369,10 @@ impl Vault {
                 continue;
             }
             let tag_id = self.ensure_tag(conn, &norm)?;
-            conn.execute("INSERT OR IGNORE INTO memory_tags(memory_id,tag_id) VALUES(?1,?2)", params![memory_id, tag_id])?;
+            conn.execute(
+                "INSERT OR IGNORE INTO memory_tags(memory_id,tag_id) VALUES(?1,?2)",
+                params![memory_id, tag_id],
+            )?;
             normalized.push(norm);
         }
         Ok(normalized)
@@ -299,8 +402,16 @@ impl Vault {
         Ok(out)
     }
 
-    pub(crate) fn set_memory_entities(&self, conn: &Connection, memory_id: &str, entities: &[String]) -> Result<Vec<String>> {
-        conn.execute("DELETE FROM memory_entities WHERE memory_id=?1", [memory_id])?;
+    pub(crate) fn set_memory_entities(
+        &self,
+        conn: &Connection,
+        memory_id: &str,
+        entities: &[String],
+    ) -> Result<Vec<String>> {
+        conn.execute(
+            "DELETE FROM memory_entities WHERE memory_id=?1",
+            [memory_id],
+        )?;
         let mut kept = Vec::new();
         let mut seen = HashSet::new();
         for entity in entities {
@@ -314,7 +425,9 @@ impl Vault {
             }
             let hash = self.crypto.entity_hash(&name);
             let entity_id: i64 = if let Some(id) = conn
-                .query_row("SELECT id FROM entities WHERE name_hash=?1", [&hash], |r| r.get::<_, i64>(0))
+                .query_row("SELECT id FROM entities WHERE name_hash=?1", [&hash], |r| {
+                    r.get::<_, i64>(0)
+                })
                 .optional()?
             {
                 id
@@ -326,7 +439,10 @@ impl Vault {
                 )?;
                 conn.last_insert_rowid()
             };
-            conn.execute("INSERT OR IGNORE INTO memory_entities(memory_id,entity_id) VALUES(?1,?2)", params![memory_id, entity_id])?;
+            conn.execute(
+                "INSERT OR IGNORE INTO memory_entities(memory_id,entity_id) VALUES(?1,?2)",
+                params![memory_id, entity_id],
+            )?;
             kept.push(name);
             if kept.len() >= 24 {
                 break;
@@ -335,6 +451,7 @@ impl Vault {
         Ok(kept)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn rebuild_tokens(
         &self,
         conn: &Connection,
@@ -358,7 +475,8 @@ impl Vault {
         // Index a bounded prefix for very large documents; the body remains searchable
         // via local similarity scan for smaller vaults.
         combined.push_str(&content.chars().take(500_000).collect::<String>());
-        let mut stmt = conn.prepare("INSERT OR IGNORE INTO memory_tokens(memory_id,token_hash) VALUES(?1,?2)")?;
+        let mut stmt = conn
+            .prepare("INSERT OR IGNORE INTO memory_tokens(memory_id,token_hash) VALUES(?1,?2)")?;
         for (idx, token) in tokenize::unique_tokens(&combined).into_iter().enumerate() {
             if idx >= 12_000 {
                 break;
@@ -388,7 +506,10 @@ impl Vault {
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>> {
-        let conn = self.conn.lock().map_err(|_| SvError::storage("database lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
         let mut stmt = conn.prepare(
             "SELECT p.id,p.name_enc,p.description_enc,p.color,p.created_at,p.updated_at,p.archived,
              (SELECT COUNT(*) FROM memories m WHERE m.project_id=p.id AND m.deleted_at IS NULL),
@@ -397,11 +518,17 @@ impl Vault {
         )?;
         let rows = stmt.query_map([], |r| self.project_from_row(r))?;
         let mut out = Vec::new();
-        for r in rows { out.push(r?); }
+        for r in rows {
+            out.push(r?);
+        }
         Ok(out)
     }
 
-    pub(crate) fn find_project_id_by_name_conn(&self, conn: &Connection, name: &str) -> Result<Option<String>> {
+    pub(crate) fn find_project_id_by_name_conn(
+        &self,
+        conn: &Connection,
+        name: &str,
+    ) -> Result<Option<String>> {
         let target = name.trim().to_lowercase();
         let mut stmt = conn.prepare("SELECT id,name_enc FROM projects")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
@@ -415,7 +542,13 @@ impl Vault {
         Ok(None)
     }
 
-    pub(crate) fn insert_project_conn(&self, conn: &Connection, name: &str, description: &str, color: &str) -> Result<Project> {
+    pub(crate) fn insert_project_conn(
+        &self,
+        conn: &Connection,
+        name: &str,
+        description: &str,
+        color: &str,
+    ) -> Result<Project> {
         let name = tokenize::sanitize_text(name.trim(), 120);
         if name.is_empty() {
             return Err(SvError::invalid("project name is required"));
@@ -429,11 +562,30 @@ impl Vault {
             params![id, self.enc(&name)?, self.enc(&desc)?, color, now],
         )?;
         self.outbox_conn(conn, "project", &id, "upsert")?;
-        Ok(Project { id, name, description: desc, color, created_at: now, updated_at: now, archived: false, memory_count: 0, decision_count: 0 })
+        Ok(Project {
+            id,
+            name,
+            description: desc,
+            color,
+            created_at: now,
+            updated_at: now,
+            archived: false,
+            memory_count: 0,
+            decision_count: 0,
+        })
     }
 
-    pub fn create_project(&self, name: &str, description: &str, color: &str, actor: &str) -> Result<Project> {
-        let conn = self.conn.lock().map_err(|_| SvError::storage("database lock poisoned"))?;
+    pub fn create_project(
+        &self,
+        name: &str,
+        description: &str,
+        color: &str,
+        actor: &str,
+    ) -> Result<Project> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
         if self.find_project_id_by_name_conn(&conn, name)?.is_some() {
             return Err(SvError::conflict("a project with that name already exists"));
         }
@@ -451,7 +603,10 @@ impl Vault {
         archived: Option<bool>,
         actor: &str,
     ) -> Result<Project> {
-        let conn = self.conn.lock().map_err(|_| SvError::storage("database lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
         let row = conn
             .query_row(
                 "SELECT name_enc,description_enc,color,archived,created_at,updated_at FROM projects WHERE id=?1",
@@ -466,9 +621,13 @@ impl Vault {
         let mut new_archived = row.3;
         if let Some(n) = name {
             let clean = tokenize::sanitize_text(n.trim(), 120);
-            if clean.is_empty() { return Err(SvError::invalid("project name is required")); }
+            if clean.is_empty() {
+                return Err(SvError::invalid("project name is required"));
+            }
             if let Some(existing) = self.find_project_id_by_name_conn(&conn, &clean)? {
-                if existing != id { return Err(SvError::conflict("a project with that name already exists")); }
+                if existing != id {
+                    return Err(SvError::conflict("a project with that name already exists"));
+                }
             }
             new_name = clean;
         }
@@ -478,7 +637,9 @@ impl Vault {
         if let Some(c) = color {
             new_color = validate_color(c)?;
         }
-        if let Some(a) = archived { new_archived = a; }
+        if let Some(a) = archived {
+            new_archived = a;
+        }
         let now = now_ms();
         conn.execute(
             "UPDATE projects SET name_enc=?1,description_enc=?2,color=?3,archived=?4,updated_at=?5,revision=revision+1 WHERE id=?6",
@@ -487,15 +648,31 @@ impl Vault {
         self.outbox_conn(&conn, "project", id, "upsert")?;
         self.audit_conn(&conn, actor, "project.update", "project", id, "")?;
         Ok(Project {
-            id: id.to_string(), name: new_name, description: new_desc, color: new_color,
-            created_at: row.4, updated_at: now, archived: new_archived, memory_count: 0, decision_count: 0,
+            id: id.to_string(),
+            name: new_name,
+            description: new_desc,
+            color: new_color,
+            created_at: row.4,
+            updated_at: now,
+            archived: new_archived,
+            memory_count: 0,
+            decision_count: 0,
         })
     }
 
     pub fn delete_project(&self, id: &str, actor: &str) -> Result<()> {
-        let conn = self.conn.lock().map_err(|_| SvError::storage("database lock poisoned"))?;
-        let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)", [id], |r| r.get(0))?;
-        if !exists { return Err(SvError::not_found("project")); }
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Err(SvError::not_found("project"));
+        }
         conn.execute("DELETE FROM projects WHERE id=?1", [id])?;
         self.outbox_conn(&conn, "project", id, "delete")?;
         self.audit_conn(&conn, actor, "project.delete", "project", id, "")?;
@@ -511,14 +688,24 @@ impl Vault {
     ) -> Result<Option<String>> {
         if let Some(pid) = project_id {
             let pid = pid.trim();
-            if pid.is_empty() { return Ok(None); }
-            let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)", [pid], |r| r.get(0))?;
-            if !exists { return Err(SvError::not_found("project")); }
+            if pid.is_empty() {
+                return Ok(None);
+            }
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
+                [pid],
+                |r| r.get(0),
+            )?;
+            if !exists {
+                return Err(SvError::not_found("project"));
+            }
             return Ok(Some(pid.to_string()));
         }
         if let Some(name) = project_name {
             let name = name.trim();
-            if name.is_empty() { return Ok(None); }
+            if name.is_empty() {
+                return Ok(None);
+            }
             if let Some(id) = self.find_project_id_by_name_conn(conn, name)? {
                 return Ok(Some(id));
             }
@@ -533,7 +720,12 @@ impl Vault {
 
     // ---------- memory row helpers ----------
 
-    pub(crate) fn fetch_raw_memory(&self, conn: &Connection, id: &str, include_deleted: bool) -> Result<RawMemory> {
+    pub(crate) fn fetch_raw_memory(
+        &self,
+        conn: &Connection,
+        id: &str,
+        include_deleted: bool,
+    ) -> Result<RawMemory> {
         let sql = format!("{MEMORY_SELECT} WHERE m.id=?1");
         let raw = conn.query_row(&sql, [id], RawMemory::from_row).optional()?;
         match raw {
@@ -542,7 +734,11 @@ impl Vault {
         }
     }
 
-    pub(crate) fn summary_from_raw(&self, conn: &Connection, raw: &RawMemory) -> Result<MemorySummary> {
+    pub(crate) fn summary_from_raw(
+        &self,
+        conn: &Connection,
+        raw: &RawMemory,
+    ) -> Result<MemorySummary> {
         Ok(MemorySummary {
             id: raw.id.clone(),
             kind: raw.kind.clone(),
@@ -552,7 +748,10 @@ impl Vault {
             source_type: raw.source_type.clone(),
             source_ref: self.dec(&raw.source_ref_enc)?,
             project_id: raw.project_id.clone(),
-            project_name: match &raw.project_name_enc { Some(e) => Some(self.dec(e)?), None => None },
+            project_name: match &raw.project_name_enc {
+                Some(e) => Some(self.dec(e)?),
+                None => None,
+            },
             status: raw.status.clone(),
             sensitivity: raw.sensitivity.clone(),
             locked: raw.locked,
@@ -567,18 +766,28 @@ impl Vault {
         })
     }
 
-    pub(crate) fn labels_for_ids(&self, conn: &Connection, ids: &[String]) -> Result<std::collections::HashMap<String, String>> {
+    pub(crate) fn labels_for_ids(
+        &self,
+        conn: &Connection,
+        ids: &[String],
+    ) -> Result<std::collections::HashMap<String, String>> {
         let mut map = std::collections::HashMap::new();
         for id in ids {
-            if map.contains_key(id) { continue; }
+            if map.contains_key(id) {
+                continue;
+            }
             let enc: Option<String> = conn
-                .query_row("SELECT title_enc FROM memories WHERE id=?1", [id], |r| r.get(0))
+                .query_row("SELECT title_enc FROM memories WHERE id=?1", [id], |r| {
+                    r.get(0)
+                })
                 .optional()?;
             let label = match enc {
                 Some(e) => self.dec(&e).unwrap_or_else(|_| "(unreadable)".into()),
                 None => {
                     let pname: Option<String> = conn
-                        .query_row("SELECT name_enc FROM projects WHERE id=?1", [id], |r| r.get(0))
+                        .query_row("SELECT name_enc FROM projects WHERE id=?1", [id], |r| {
+                            r.get(0)
+                        })
                         .optional()?;
                     match pname {
                         Some(e) => self.dec(&e).unwrap_or_else(|_| "(unreadable)".into()),
@@ -591,27 +800,59 @@ impl Vault {
         Ok(map)
     }
 
-    pub(crate) fn relationships_for(&self, conn: &Connection, memory_id: &str) -> Result<Vec<Relationship>> {
+    pub(crate) fn relationships_for(
+        &self,
+        conn: &Connection,
+        memory_id: &str,
+    ) -> Result<Vec<Relationship>> {
         let mut stmt = conn.prepare(
             "SELECT id,from_id,to_id,relation,confidence,confirmed,origin,evidence_enc,created_at
              FROM relationships WHERE from_id=?1 OR to_id=?1 ORDER BY created_at DESC LIMIT 100",
         )?;
         let rows = stmt.query_map([memory_id], |r| {
             Ok((
-                r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?, r.get::<_, f64>(4)?, r.get::<_, i64>(5)? != 0,
-                r.get::<_, String>(6)?, r.get::<_, String>(7)?, r.get::<_, i64>(8)?,
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, f64>(4)?,
+                r.get::<_, i64>(5)? != 0,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, i64>(8)?,
             ))
         })?;
         let mut raws = Vec::new();
-        for r in rows { raws.push(r?); }
+        for r in rows {
+            raws.push(r?);
+        }
         let mut ids = Vec::new();
-        for r in &raws { ids.push(r.1.clone()); ids.push(r.2.clone()); }
+        for r in &raws {
+            ids.push(r.1.clone());
+            ids.push(r.2.clone());
+        }
         let labels = self.labels_for_ids(conn, &ids)?;
         let mut out = Vec::new();
-        for (id, from_id, to_id, relation, confidence, confirmed, origin, evidence_enc, created_at) in raws {
+        for (
+            id,
+            from_id,
+            to_id,
+            relation,
+            confidence,
+            confirmed,
+            origin,
+            evidence_enc,
+            created_at,
+        ) in raws
+        {
             out.push(Relationship {
-                id, from_id: from_id.clone(), to_id: to_id.clone(), relation, confidence, confirmed, origin,
+                id,
+                from_id: from_id.clone(),
+                to_id: to_id.clone(),
+                relation,
+                confidence,
+                confirmed,
+                origin,
                 evidence: self.dec(&evidence_enc)?,
                 created_at,
                 from_label: labels.get(&from_id).cloned().unwrap_or_default(),
@@ -621,6 +862,7 @@ impl Vault {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn ensure_relationship_conn(
         &self,
         conn: &Connection,
@@ -632,7 +874,9 @@ impl Vault {
         origin: &str,
         evidence: &str,
     ) -> Result<Option<String>> {
-        if from_id == to_id { return Ok(None); }
+        if from_id == to_id {
+            return Ok(None);
+        }
         let existing: Option<String> = conn
             .query_row(
                 "SELECT id FROM relationships WHERE from_id=?1 AND to_id=?2 AND relation=?3",
@@ -640,7 +884,9 @@ impl Vault {
                 |r| r.get(0),
             )
             .optional()?;
-        if existing.is_some() { return Ok(None); }
+        if existing.is_some() {
+            return Ok(None);
+        }
         let id = crate::crypto::new_id();
         conn.execute(
             "INSERT INTO relationships(id,from_id,to_id,relation,confidence,confirmed,origin,evidence_enc,created_at)
@@ -650,6 +896,7 @@ impl Vault {
         Ok(Some(id))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn insert_version_conn(
         &self,
         conn: &Connection,
@@ -695,10 +942,6 @@ pub(crate) fn restrict_file(path: &Path) {
 /// Build a normalized lowercase substring for simple in-memory filtering.
 pub(crate) fn contains_ci(haystack: &str, needle: &str) -> bool {
     normalize_content(haystack).contains(&normalize_content(needle))
-}
-
-pub(crate) fn json_value_or_null(v: Option<&Value>) -> Value {
-    v.cloned().unwrap_or(Value::Null)
 }
 
 // Keep unused import warning-free for functions used by sibling modules.

@@ -32,7 +32,8 @@ const NONCE_LEN: usize = 24;
 
 pub fn random_bytes(len: usize) -> Result<Vec<u8>> {
     let mut buf = vec![0u8; len];
-    getrandom::getrandom(&mut buf).map_err(|e| SvError::crypto(format!("random source failed: {e}")))?;
+    getrandom::getrandom(&mut buf)
+        .map_err(|e| SvError::crypto(format!("random source failed: {e}")))?;
     Ok(buf)
 }
 
@@ -98,13 +99,21 @@ impl VaultCrypto {
             .map_err(|_| SvError::crypto("HKDF expansion failed"))?;
         hk.expand(b"content-hash", &mut content_key)
             .map_err(|_| SvError::crypto("HKDF expansion failed"))?;
-        Ok(Self { master, enc_key, index_key, content_key })
+        Ok(Self {
+            master,
+            enc_key,
+            index_key,
+            content_key,
+        })
     }
 
     pub fn from_hex(hex_key: &str) -> Result<Self> {
-        let bytes = hex::decode(hex_key.trim()).map_err(|_| SvError::invalid("master key must be hex"))?;
+        let bytes =
+            hex::decode(hex_key.trim()).map_err(|_| SvError::invalid("master key must be hex"))?;
         if bytes.len() != MASTER_KEY_LEN {
-            return Err(SvError::invalid("master key must be 32 bytes (64 hex characters)"));
+            return Err(SvError::invalid(
+                "master key must be 32 bytes (64 hex characters)",
+            ));
         }
         let mut key = [0u8; MASTER_KEY_LEN];
         key.copy_from_slice(&bytes);
@@ -125,7 +134,9 @@ impl VaultCrypto {
         let encoded = stored
             .strip_prefix("v1:")
             .ok_or_else(|| SvError::crypto("unsupported ciphertext version"))?;
-        let raw = B64.decode(encoded).map_err(|_| SvError::crypto("invalid ciphertext encoding"))?;
+        let raw = B64
+            .decode(encoded)
+            .map_err(|_| SvError::crypto("invalid ciphertext encoding"))?;
         let pt = self.decrypt_bytes(&raw)?;
         String::from_utf8(pt).map_err(|_| SvError::crypto("plaintext is not valid UTF-8"))
     }
@@ -135,7 +146,13 @@ impl VaultCrypto {
         let nonce = XNonce::from_slice(&nonce_bytes);
         let ciphertext = self
             .cipher()
-            .encrypt(nonce, Payload { msg: plaintext, aad: b"secretvault-v1" })
+            .encrypt(
+                nonce,
+                Payload {
+                    msg: plaintext,
+                    aad: b"secretvault-v1",
+                },
+            )
             .map_err(|_| SvError::crypto("encryption failed"))?;
         let mut out = Vec::with_capacity(NONCE_LEN + ciphertext.len());
         out.extend_from_slice(&nonce_bytes);
@@ -150,13 +167,20 @@ impl VaultCrypto {
         let (nonce_bytes, ciphertext) = raw.split_at(NONCE_LEN);
         let nonce = XNonce::from_slice(nonce_bytes);
         self.cipher()
-            .decrypt(nonce, Payload { msg: ciphertext, aad: b"secretvault-v1" })
+            .decrypt(
+                nonce,
+                Payload {
+                    msg: ciphertext,
+                    aad: b"secretvault-v1",
+                },
+            )
             .map_err(|_| SvError::crypto("decryption failed (wrong key or corrupted data)"))
     }
 
     /// Deterministic blind index for a normalized token.
     pub fn blind_token(&self, token: &str) -> String {
-        let mut mac = <HmacSha256 as Mac>::new_from_slice(&self.index_key).expect("HMAC accepts any key length");
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(&self.index_key)
+            .expect("HMAC accepts any key length");
         mac.update(b"tok:v1:");
         mac.update(token.as_bytes());
         hex::encode(mac.finalize().into_bytes())
@@ -164,7 +188,8 @@ impl VaultCrypto {
 
     /// Non-reversible content fingerprint for duplicate detection.
     pub fn content_hash(&self, title: &str, content: &str) -> String {
-        let mut mac = <HmacSha256 as Mac>::new_from_slice(&self.content_key).expect("HMAC accepts any key length");
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(&self.content_key)
+            .expect("HMAC accepts any key length");
         mac.update(b"content:v1:");
         mac.update(normalize_content(title).as_bytes());
         mac.update(b"\x1f");
@@ -173,14 +198,16 @@ impl VaultCrypto {
     }
 
     pub fn tag_hash(&self, tag: &str) -> String {
-        let mut mac = <HmacSha256 as Mac>::new_from_slice(&self.index_key).expect("HMAC accepts any key length");
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(&self.index_key)
+            .expect("HMAC accepts any key length");
         mac.update(b"tag:v1:");
         mac.update(normalize_content(tag).as_bytes());
         hex::encode(mac.finalize().into_bytes())
     }
 
     pub fn entity_hash(&self, name: &str) -> String {
-        let mut mac = <HmacSha256 as Mac>::new_from_slice(&self.index_key).expect("HMAC accepts any key length");
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(&self.index_key)
+            .expect("HMAC accepts any key length");
         mac.update(b"entity:v1:");
         mac.update(normalize_content(name).as_bytes());
         hex::encode(mac.finalize().into_bytes())
@@ -217,10 +244,13 @@ pub struct EncryptedBackupEnvelope {
 
 pub fn encrypt_backup_with_passphrase(plaintext: &[u8], passphrase: &str) -> Result<String> {
     if passphrase.len() < 8 {
-        return Err(SvError::invalid("backup passphrase must be at least 8 characters"));
+        return Err(SvError::invalid(
+            "backup passphrase must be at least 8 characters",
+        ));
     }
     let salt = random_bytes(16)?;
-    let params = Params::new(19 * 1024, 2, 1, None).map_err(|_| SvError::crypto("invalid Argon2 params"))?;
+    let params =
+        Params::new(19 * 1024, 2, 1, None).map_err(|_| SvError::crypto("invalid Argon2 params"))?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut key = [0u8; 32];
     argon
@@ -231,7 +261,13 @@ pub fn encrypt_backup_with_passphrase(plaintext: &[u8], passphrase: &str) -> Res
     let nonce_bytes = random_bytes(NONCE_LEN)?;
     let nonce = XNonce::from_slice(&nonce_bytes);
     let ciphertext = cipher
-        .encrypt(nonce, Payload { msg: plaintext, aad: b"secretvault-backup-v1" })
+        .encrypt(
+            nonce,
+            Payload {
+                msg: plaintext,
+                aad: b"secretvault-backup-v1",
+            },
+        )
         .map_err(|_| SvError::crypto("backup encryption failed"))?;
     let mut combined = Vec::with_capacity(NONCE_LEN + ciphertext.len());
     combined.extend_from_slice(&nonce_bytes);
@@ -252,11 +288,14 @@ pub fn decrypt_backup_with_passphrase(envelope_json: &str, passphrase: &str) -> 
         return Err(SvError::invalid("unsupported backup format"));
     }
     let salt = hex::decode(&env.salt).map_err(|_| SvError::invalid("invalid backup salt"))?;
-    let combined = B64.decode(&env.nonce_ciphertext).map_err(|_| SvError::invalid("invalid backup payload"))?;
+    let combined = B64
+        .decode(&env.nonce_ciphertext)
+        .map_err(|_| SvError::invalid("invalid backup payload"))?;
     if combined.len() <= NONCE_LEN {
         return Err(SvError::invalid("backup payload too short"));
     }
-    let params = Params::new(19 * 1024, 2, 1, None).map_err(|_| SvError::crypto("invalid Argon2 params"))?;
+    let params =
+        Params::new(19 * 1024, 2, 1, None).map_err(|_| SvError::crypto("invalid Argon2 params"))?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut key = [0u8; 32];
     argon
@@ -267,7 +306,13 @@ pub fn decrypt_backup_with_passphrase(envelope_json: &str, passphrase: &str) -> 
     let (nonce_bytes, ciphertext) = combined.split_at(NONCE_LEN);
     let nonce = XNonce::from_slice(nonce_bytes);
     cipher
-        .decrypt(nonce, Payload { msg: ciphertext, aad: b"secretvault-backup-v1" })
+        .decrypt(
+            nonce,
+            Payload {
+                msg: ciphertext,
+                aad: b"secretvault-backup-v1",
+            },
+        )
         .map_err(|_| SvError::invalid("backup passphrase is incorrect or data is corrupted"))
 }
 
@@ -315,7 +360,10 @@ mod tests {
     fn backup_envelope_roundtrip_and_wrong_passphrase() {
         let env = encrypt_backup_with_passphrase(b"{\"data\":1}", "correct horse").unwrap();
         assert!(!env.contains("data"));
-        assert_eq!(decrypt_backup_with_passphrase(&env, "correct horse").unwrap(), b"{\"data\":1}");
+        assert_eq!(
+            decrypt_backup_with_passphrase(&env, "correct horse").unwrap(),
+            b"{\"data\":1}"
+        );
         assert!(decrypt_backup_with_passphrase(&env, "wrong passphrase").is_err());
         assert!(encrypt_backup_with_passphrase(b"x", "short").is_err());
     }

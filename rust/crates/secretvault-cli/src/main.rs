@@ -74,11 +74,34 @@ fn has_flag(args: &[String], name: &str) -> bool {
 
 fn positionals(args: &[String]) -> Vec<String> {
     let flags_with_value = [
-        "--title", "--content", "--kind", "--layer", "--project", "--project-id", "--tags",
-        "--source-type", "--source-ref", "--sensitivity", "--importance", "--status",
-        "--mode", "--limit", "--tag", "--query", "--description", "--color", "--name",
-        "--scopes", "--expires-days", "--port", "--passphrase", "--since", "--count",
-        "--queries", "--summary", "--id",
+        "--title",
+        "--content",
+        "--kind",
+        "--layer",
+        "--project",
+        "--project-id",
+        "--tags",
+        "--source-type",
+        "--source-ref",
+        "--sensitivity",
+        "--importance",
+        "--status",
+        "--mode",
+        "--limit",
+        "--tag",
+        "--query",
+        "--description",
+        "--color",
+        "--name",
+        "--scopes",
+        "--expires-days",
+        "--port",
+        "--passphrase",
+        "--since",
+        "--count",
+        "--queries",
+        "--summary",
+        "--id",
     ];
     let mut out = Vec::new();
     let mut i = 0;
@@ -108,19 +131,33 @@ fn load(args: &[String]) -> Result<Cli, String> {
         });
     let attachments = take_flag(args, "--attachments")
         .map(PathBuf::from)
-        .or_else(|| std::env::var("SECRETVAULT_ATTACHMENTS").ok().map(PathBuf::from))
-        .unwrap_or_else(|| db.parent().unwrap_or(std::path::Path::new(".")).join("attachments"));
+        .or_else(|| {
+            std::env::var("SECRETVAULT_ATTACHMENTS")
+                .ok()
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| {
+            db.parent()
+                .unwrap_or(std::path::Path::new("."))
+                .join("attachments")
+        });
     let key = if let Some(k) = take_flag(args, "--key") {
         k
     } else if let Ok(k) = std::env::var("SECRETVAULT_KEY") {
         k
     } else if let Some(path) = take_flag(args, "--key-file") {
-        fs::read_to_string(&path).map_err(|e| format!("cannot read key file {path}: {e}"))?.trim().to_string()
+        fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read key file {path}: {e}"))?
+            .trim()
+            .to_string()
     } else {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
         let default_key = db.parent().unwrap_or(std::path::Path::new(".")).join("key");
         if default_key.exists() {
-            fs::read_to_string(&default_key).map_err(|e| e.to_string())?.trim().to_string()
+            fs::read_to_string(&default_key)
+                .map_err(|e| e.to_string())?
+                .trim()
+                .to_string()
         } else {
             let _ = home;
             String::new()
@@ -135,20 +172,32 @@ fn load(args: &[String]) -> Result<Cli, String> {
             i += 2;
             continue;
         }
-        if a.starts_with("--db=") || a.starts_with("--attachments=") || a.starts_with("--key=") || a.starts_with("--key-file=") {
+        if a.starts_with("--db=")
+            || a.starts_with("--attachments=")
+            || a.starts_with("--key=")
+            || a.starts_with("--key-file=")
+        {
             i += 1;
             continue;
         }
         rest.push(a.clone());
         i += 1;
     }
-    Ok(Cli { db, attachments, key, args: rest })
+    Ok(Cli {
+        db,
+        attachments,
+        key,
+        args: rest,
+    })
 }
 
 impl Cli {
     fn open(&self) -> Result<Arc<Vault>, String> {
         if self.key.is_empty() {
-            return Err("no key supplied. Run `secretvault init` or pass --key/--key-file/SECRETVAULT_KEY".into());
+            return Err(
+                "no key supplied. Run `secretvault init` or pass --key/--key-file/SECRETVAULT_KEY"
+                    .into(),
+            );
         }
         Vault::open_hex(&self.db, &self.attachments, &self.key)
             .map(Arc::new)
@@ -160,14 +209,20 @@ impl Cli {
         if res.get("ok").and_then(|v| v.as_bool()) == Some(true) {
             Ok(res.get("data").cloned().unwrap_or(Value::Null))
         } else {
-            let msg = res.pointer("/error/message").and_then(|v| v.as_str()).unwrap_or("operation failed");
+            let msg = res
+                .pointer("/error/message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("operation failed");
             Err(msg.to_string())
         }
     }
 }
 
 fn print_pretty(v: &Value) {
-    println!("{}", serde_json::to_string_pretty(v).unwrap_or_else(|_| "{}".into()));
+    println!(
+        "{}",
+        serde_json::to_string_pretty(v).unwrap_or_else(|_| "{}".into())
+    );
 }
 
 fn main() {
@@ -202,8 +257,13 @@ fn run(cli: &Cli) -> Result<(), String> {
                 let mut key = [0u8; 32];
                 getrandom::getrandom(&mut key).map_err(|e| e.to_string())?;
                 let key_hex = hex::encode(key);
-                let vault = Vault::open_hex(&cli.db, &cli.attachments, &key_hex).map_err(|e| e.to_string())?;
-                let key_path = cli.db.parent().unwrap_or(std::path::Path::new(".")).join("key");
+                let vault = Vault::open_hex(&cli.db, &cli.attachments, &key_hex)
+                    .map_err(|e| e.to_string())?;
+                let key_path = cli
+                    .db
+                    .parent()
+                    .unwrap_or(std::path::Path::new("."))
+                    .join("key");
                 fs::write(&key_path, format!("{key_hex}\n")).map_err(|e| e.to_string())?;
                 #[cfg(unix)]
                 {
@@ -224,7 +284,9 @@ fn run(cli: &Cli) -> Result<(), String> {
             let content = if has_flag(rest, "--stdin") {
                 use std::io::Read;
                 let mut s = String::new();
-                std::io::stdin().read_to_string(&mut s).map_err(|e| e.to_string())?;
+                std::io::stdin()
+                    .read_to_string(&mut s)
+                    .map_err(|e| e.to_string())?;
                 s
             } else {
                 take_flag(rest, "--content").unwrap_or_default()
@@ -246,22 +308,41 @@ fn run(cli: &Cli) -> Result<(), String> {
             if let Some(i) = take_flag(rest, "--importance").and_then(|v| v.parse::<f64>().ok()) {
                 args["importance"] = json!(i);
             }
-            if let Some(s) = take_flag(rest, "--status") { args["status"] = json!(s); }
+            if let Some(s) = take_flag(rest, "--status") {
+                args["status"] = json!(s);
+            }
             let data = cli.api(&vault, "memories.capture", args)?;
-            println!("Captured memory {}", data.pointer("/id").and_then(|v| v.as_str()).unwrap_or(""));
+            println!(
+                "Captured memory {}",
+                data.pointer("/id").and_then(|v| v.as_str()).unwrap_or("")
+            );
             print_pretty(&data);
             Ok(())
         }
         "list" => {
             let vault = cli.open()?;
             let mut args = json!({});
-            if let Some(v) = take_flag(rest, "--layer") { args["layer"] = json!(v); }
-            if let Some(v) = take_flag(rest, "--kind") { args["kind"] = json!(v); }
-            if let Some(v) = take_flag(rest, "--project") { args["project_id"] = json!(v); }
-            if let Some(v) = take_flag(rest, "--tag") { args["tag"] = json!(v); }
-            if let Some(v) = take_flag(rest, "--query") { args["query"] = json!(v); }
-            if let Some(v) = take_flag(rest, "--status") { args["status"] = json!(v); }
-            if let Some(v) = take_flag(rest, "--limit").and_then(|v| v.parse::<i64>().ok()) { args["limit"] = json!(v); }
+            if let Some(v) = take_flag(rest, "--layer") {
+                args["layer"] = json!(v);
+            }
+            if let Some(v) = take_flag(rest, "--kind") {
+                args["kind"] = json!(v);
+            }
+            if let Some(v) = take_flag(rest, "--project") {
+                args["project_id"] = json!(v);
+            }
+            if let Some(v) = take_flag(rest, "--tag") {
+                args["tag"] = json!(v);
+            }
+            if let Some(v) = take_flag(rest, "--query") {
+                args["query"] = json!(v);
+            }
+            if let Some(v) = take_flag(rest, "--status") {
+                args["status"] = json!(v);
+            }
+            if let Some(v) = take_flag(rest, "--limit").and_then(|v| v.parse::<i64>().ok()) {
+                args["limit"] = json!(v);
+            }
             let data = cli.api(&vault, "memories.list", args)?;
             let items = data.as_array().cloned().unwrap_or_default();
             if has_flag(rest, "--json") {
@@ -276,7 +357,12 @@ fn run(cli: &Cli) -> Result<(), String> {
                         m["layer"].as_str().unwrap_or(""),
                         m["kind"].as_str().unwrap_or(""),
                         m["title"].as_str().unwrap_or(""),
-                        m["summary"].as_str().unwrap_or("").chars().take(100).collect::<String>()
+                        m["summary"]
+                            .as_str()
+                            .unwrap_or("")
+                            .chars()
+                            .take(100)
+                            .collect::<String>()
                     );
                 }
             }
@@ -285,40 +371,65 @@ fn run(cli: &Cli) -> Result<(), String> {
         "search" => {
             let vault = cli.open()?;
             let pos = positionals(rest);
-            let query = take_flag(rest, "--query").or_else(|| pos.first().cloned()).ok_or("query is required")?;
+            let query = take_flag(rest, "--query")
+                .or_else(|| pos.first().cloned())
+                .ok_or("query is required")?;
             let mut args = json!({
                 "query": query,
                 "mode": take_flag(rest, "--mode").unwrap_or_else(|| "hybrid".into()),
                 "include_sensitive": has_flag(rest, "--sensitive"),
             });
-            if let Some(v) = take_flag(rest, "--project") { args["project"] = json!(v); }
-            if let Some(v) = take_flag(rest, "--limit") { args["limit"] = json!(v.parse::<i64>().unwrap_or(10)); }
-            if let Some(v) = take_flag(rest, "--kind") { args["kind"] = json!(v); }
-            if let Some(v) = take_flag(rest, "--layer") { args["layer"] = json!(v); }
+            if let Some(v) = take_flag(rest, "--project") {
+                args["project"] = json!(v);
+            }
+            if let Some(v) = take_flag(rest, "--limit") {
+                args["limit"] = json!(v.parse::<i64>().unwrap_or(10));
+            }
+            if let Some(v) = take_flag(rest, "--kind") {
+                args["kind"] = json!(v);
+            }
+            if let Some(v) = take_flag(rest, "--layer") {
+                args["layer"] = json!(v);
+            }
             let data = cli.api(&vault, "search", args)?;
             if has_flag(rest, "--json") {
                 print_pretty(&data);
             } else {
-                println!("{} hit(s) in {} ms (mode {})", data["hits"].as_array().map(|a| a.len()).unwrap_or(0), data["took_ms"], data["mode"].as_str().unwrap_or(""));
+                println!(
+                    "{} hit(s) in {} ms (mode {})",
+                    data["hits"].as_array().map(|a| a.len()).unwrap_or(0),
+                    data["took_ms"],
+                    data["mode"].as_str().unwrap_or("")
+                );
                 for h in data["hits"].as_array().cloned().unwrap_or_default() {
-                    println!("\n[{}] {}  (score {:.3}, lexical {:.2}, vector {:.2})",
+                    println!(
+                        "\n[{}] {}  (score {:.3}, lexical {:.2}, vector {:.2})",
                         h["memory"]["id"].as_str().unwrap_or(""),
                         h["memory"]["title"].as_str().unwrap_or(""),
                         h["score"].as_f64().unwrap_or(0.0),
                         h["lexical_score"].as_f64().unwrap_or(0.0),
-                        h["vector_score"].as_f64().unwrap_or(0.0));
+                        h["vector_score"].as_f64().unwrap_or(0.0)
+                    );
                     println!("  {}", h["snippet"].as_str().unwrap_or(""));
-                    println!("  source: {} {}", h["source"]["source_type"].as_str().unwrap_or(""), h["source"]["source_ref"].as_str().unwrap_or(""));
+                    println!(
+                        "  source: {} {}",
+                        h["source"]["source_type"].as_str().unwrap_or(""),
+                        h["source"]["source_ref"].as_str().unwrap_or("")
+                    );
                 }
             }
             Ok(())
         }
         "get" => {
             let vault = cli.open()?;
-            let id = positionals(rest).first().cloned().ok_or("memory id is required")?;
+            let id = positionals(rest)
+                .first()
+                .cloned()
+                .ok_or("memory id is required")?;
             let data = cli.api(&vault, "memories.get", json!({"id": id}))?;
-            if has_flag(rest, "--json") { print_pretty(&data); }
-            else {
+            if has_flag(rest, "--json") {
+                print_pretty(&data);
+            } else {
                 println!("Title: {}\nID: {}\nKind/Layer: {}/{}\nStatus: {}\nSensitivity: {}\nLocked: {}\nProject: {}\nTags: {}\nSource: {} {}\n",
                     data["title"].as_str().unwrap_or(""), data["id"].as_str().unwrap_or(""),
                     data["kind"].as_str().unwrap_or(""), data["layer"].as_str().unwrap_or(""),
@@ -327,36 +438,81 @@ fn run(cli: &Cli) -> Result<(), String> {
                     data["tags"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default(),
                     data["source_type"].as_str().unwrap_or(""), data["source_ref"].as_str().unwrap_or(""));
                 println!("{}\n", data["content"].as_str().unwrap_or(""));
-                println!("Attachments: {}  Versions: {}  Relationships: {}  Entities: {}",
+                println!(
+                    "Attachments: {}  Versions: {}  Relationships: {}  Entities: {}",
                     data["attachments"].as_array().map(|a| a.len()).unwrap_or(0),
                     data["versions"].as_array().map(|a| a.len()).unwrap_or(0),
-                    data["relationships"].as_array().map(|a| a.len()).unwrap_or(0),
-                    data["entities"].as_array().map(|a| a.len()).unwrap_or(0));
+                    data["relationships"]
+                        .as_array()
+                        .map(|a| a.len())
+                        .unwrap_or(0),
+                    data["entities"].as_array().map(|a| a.len()).unwrap_or(0)
+                );
             }
             Ok(())
         }
         "update" => {
             let vault = cli.open()?;
-            let id = positionals(rest).first().cloned().ok_or("memory id is required")?;
+            let id = positionals(rest)
+                .first()
+                .cloned()
+                .ok_or("memory id is required")?;
             let mut patch = serde_json::Map::new();
-            if let Some(v) = take_flag(rest, "--title") { patch.insert("title".into(), json!(v)); }
-            if let Some(v) = take_flag(rest, "--content") { patch.insert("content".into(), json!(v)); }
-            if let Some(v) = take_flag(rest, "--summary") { patch.insert("summary".into(), json!(v)); }
-            if let Some(v) = take_flag(rest, "--layer") { patch.insert("layer".into(), json!(v)); }
-            if let Some(v) = take_flag(rest, "--kind") { patch.insert("kind".into(), json!(v)); }
-            if let Some(v) = take_flag(rest, "--status") { patch.insert("status".into(), json!(v)); }
-            if let Some(v) = take_flag(rest, "--sensitivity") { patch.insert("sensitivity".into(), json!(v)); }
-            if let Some(v) = take_flag(rest, "--tags") {
-                patch.insert("tags".into(), json!(v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>()));
+            if let Some(v) = take_flag(rest, "--title") {
+                patch.insert("title".into(), json!(v));
             }
-            if has_flag(rest, "--lock") { patch.insert("locked".into(), json!(true)); }
-            if has_flag(rest, "--unlock") { patch.insert("locked".into(), json!(false)); }
-            if has_flag(rest, "--clear-project") { patch.insert("clear_project".into(), json!(true)); }
+            if let Some(v) = take_flag(rest, "--content") {
+                patch.insert("content".into(), json!(v));
+            }
+            if let Some(v) = take_flag(rest, "--summary") {
+                patch.insert("summary".into(), json!(v));
+            }
+            if let Some(v) = take_flag(rest, "--layer") {
+                patch.insert("layer".into(), json!(v));
+            }
+            if let Some(v) = take_flag(rest, "--kind") {
+                patch.insert("kind".into(), json!(v));
+            }
+            if let Some(v) = take_flag(rest, "--status") {
+                patch.insert("status".into(), json!(v));
+            }
+            if let Some(v) = take_flag(rest, "--sensitivity") {
+                patch.insert("sensitivity".into(), json!(v));
+            }
+            if let Some(v) = take_flag(rest, "--tags") {
+                patch.insert(
+                    "tags".into(),
+                    json!(v
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()),
+                );
+            }
+            if has_flag(rest, "--lock") {
+                patch.insert("locked".into(), json!(true));
+            }
+            if has_flag(rest, "--unlock") {
+                patch.insert("locked".into(), json!(false));
+            }
+            if has_flag(rest, "--clear-project") {
+                patch.insert("clear_project".into(), json!(true));
+            }
             if let Some(v) = take_flag(rest, "--project") {
                 let projects = cli.api(&vault, "projects.list", json!({}))?;
-                let found = projects.as_array().and_then(|a| a.iter().find(|p| p["name"].as_str().map(|n| n.eq_ignore_ascii_case(&v)).unwrap_or(false) || p["id"].as_str() == Some(v.as_str())));
+                let found = projects.as_array().and_then(|a| {
+                    a.iter().find(|p| {
+                        p["name"]
+                            .as_str()
+                            .map(|n| n.eq_ignore_ascii_case(&v))
+                            .unwrap_or(false)
+                            || p["id"].as_str() == Some(v.as_str())
+                    })
+                });
                 match found {
-                    Some(p) => { patch.insert("project_id".into(), p["id"].clone()); }
+                    Some(p) => {
+                        patch.insert("project_id".into(), p["id"].clone());
+                    }
                     None => {
                         let p = cli.api(&vault, "projects.create", json!({"name": v}))?;
                         patch.insert("project_id".into(), p["id"].clone());
@@ -365,44 +521,77 @@ fn run(cli: &Cli) -> Result<(), String> {
             }
             let patch = Value::Object(patch);
             let data = cli.api(&vault, "memories.update", json!({"id": id, "patch": patch}))?;
-            println!("Updated memory {} (revision {})", data["id"].as_str().unwrap_or(""), data["revision"]);
+            println!(
+                "Updated memory {} (revision {})",
+                data["id"].as_str().unwrap_or(""),
+                data["revision"]
+            );
             Ok(())
         }
         "delete" => {
             let vault = cli.open()?;
-            let id = positionals(rest).first().cloned().ok_or("memory id is required")?;
+            let id = positionals(rest)
+                .first()
+                .cloned()
+                .ok_or("memory id is required")?;
             cli.api(&vault, "memories.delete", json!({"id": id}))?;
             println!("Soft-deleted memory {id}");
             Ok(())
         }
         "process" => {
             let vault = cli.open()?;
-            let id = positionals(rest).first().cloned().ok_or("memory id is required")?;
+            let id = positionals(rest)
+                .first()
+                .cloned()
+                .ok_or("memory id is required")?;
             let data = cli.api(&vault, "memories.process", json!({"id": id}))?;
             print_pretty(&data);
             Ok(())
         }
         "project" | "projects" => {
             let vault = cli.open()?;
-            let sub = positionals(rest).first().cloned().unwrap_or_else(|| "list".into());
+            let sub = positionals(rest)
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "list".into());
             if sub == "create" {
-                let name = take_flag(rest, "--name").or_else(|| positionals(rest).get(1).cloned()).ok_or("project name is required")?;
-                let data = cli.api(&vault, "projects.create", json!({
-                    "name": name,
-                    "description": take_flag(rest, "--description").unwrap_or_default(),
-                    "color": take_flag(rest, "--color").unwrap_or_else(|| "#8B5CF6".into()),
-                }))?;
-                println!("Created project {} ({})", data["id"].as_str().unwrap_or(""), data["name"].as_str().unwrap_or(""));
+                let name = take_flag(rest, "--name")
+                    .or_else(|| positionals(rest).get(1).cloned())
+                    .ok_or("project name is required")?;
+                let data = cli.api(
+                    &vault,
+                    "projects.create",
+                    json!({
+                        "name": name,
+                        "description": take_flag(rest, "--description").unwrap_or_default(),
+                        "color": take_flag(rest, "--color").unwrap_or_else(|| "#8B5CF6".into()),
+                    }),
+                )?;
+                println!(
+                    "Created project {} ({})",
+                    data["id"].as_str().unwrap_or(""),
+                    data["name"].as_str().unwrap_or("")
+                );
             } else if sub == "delete" {
-                let id = positionals(rest).get(1).cloned().ok_or("project id is required")?;
+                let id = positionals(rest)
+                    .get(1)
+                    .cloned()
+                    .ok_or("project id is required")?;
                 cli.api(&vault, "projects.delete", json!({"id": id}))?;
                 println!("Deleted project {id}");
             } else {
                 let data = cli.api(&vault, "projects.list", json!({}))?;
-                if has_flag(rest, "--json") { print_pretty(&data); }
-                else {
+                if has_flag(rest, "--json") {
+                    print_pretty(&data);
+                } else {
                     for p in data.as_array().cloned().unwrap_or_default() {
-                        println!("{}  {}  ({} memories, {} decisions)", p["id"].as_str().unwrap_or(""), p["name"].as_str().unwrap_or(""), p["memory_count"], p["decision_count"]);
+                        println!(
+                            "{}  {}  ({} memories, {} decisions)",
+                            p["id"].as_str().unwrap_or(""),
+                            p["name"].as_str().unwrap_or(""),
+                            p["memory_count"],
+                            p["decision_count"]
+                        );
                     }
                 }
             }
@@ -411,31 +600,47 @@ fn run(cli: &Cli) -> Result<(), String> {
         "graph" => {
             let vault = cli.open()?;
             let mut args = json!({});
-            if let Some(v) = take_flag(rest, "--project") { args["project"] = json!(v); }
+            if let Some(v) = take_flag(rest, "--project") {
+                args["project"] = json!(v);
+            }
             let data = cli.api(&vault, "graph", args)?;
             print_pretty(&data);
             Ok(())
         }
         "token" => {
             let vault = cli.open()?;
-            let sub = positionals(rest).first().cloned().unwrap_or_else(|| "list".into());
+            let sub = positionals(rest)
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "list".into());
             match sub.as_str() {
                 "create" => {
                     let name = take_flag(rest, "--name").unwrap_or_else(|| "MCP client".into());
                     let scopes: Vec<String> = take_flag(rest, "--scopes")
                         .unwrap_or_else(|| "memory:read".into())
-                        .split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
                     let mut args = json!({"name": name, "scopes": scopes});
-                    if let Some(days) = take_flag(rest, "--expires-days").and_then(|v| v.parse::<i64>().ok()) {
+                    if let Some(days) =
+                        take_flag(rest, "--expires-days").and_then(|v| v.parse::<i64>().ok())
+                    {
                         args["expires_at"] = json!(secretvault_core::now_ms() + days * 86_400_000);
                     }
                     let data = cli.api(&vault, "clients.create", args)?;
                     println!("Client id: {}", data["client"]["id"].as_str().unwrap_or(""));
                     println!("Scopes: {}", data["client"]["scopes"]);
-                    println!("Token (shown once, store securely): {}", data["token"].as_str().unwrap_or(""));
+                    println!(
+                        "Token (shown once, store securely): {}",
+                        data["token"].as_str().unwrap_or("")
+                    );
                 }
                 "revoke" => {
-                    let id = positionals(rest).get(1).cloned().ok_or("client id is required")?;
+                    let id = positionals(rest)
+                        .get(1)
+                        .cloned()
+                        .ok_or("client id is required")?;
                     cli.api(&vault, "clients.revoke", json!({"id": id}))?;
                     println!("Revoked client {id}");
                 }
@@ -448,8 +653,12 @@ fn run(cli: &Cli) -> Result<(), String> {
         }
         "mcp-stdio" => {
             let vault = cli.open()?;
-            let auth = if let Some(token) = take_flag(rest, "--token").or_else(|| std::env::var("SECRETVAULT_TOKEN").ok()) {
-                vault.authenticate_token(&token).map_err(|e| e.to_string())?
+            let auth = if let Some(token) =
+                take_flag(rest, "--token").or_else(|| std::env::var("SECRETVAULT_TOKEN").ok())
+            {
+                vault
+                    .authenticate_token(&token)
+                    .map_err(|e| e.to_string())?
             } else {
                 AuthContext::full_local_user()
             };
@@ -457,7 +666,9 @@ fn run(cli: &Cli) -> Result<(), String> {
             let mut stdout = std::io::stdout();
             for line in stdin.lock().lines() {
                 let line = line.map_err(|e| e.to_string())?;
-                if line.trim().is_empty() { continue; }
+                if line.trim().is_empty() {
+                    continue;
+                }
                 if let Some(resp) = vault.handle_mcp_message(&auth, &line) {
                     writeln!(stdout, "{resp}").map_err(|e| e.to_string())?;
                     stdout.flush().map_err(|e| e.to_string())?;
@@ -467,9 +678,14 @@ fn run(cli: &Cli) -> Result<(), String> {
         }
         "mcp-http" => {
             let vault = cli.open()?;
-            let port = take_flag(rest, "--port").and_then(|v| v.parse::<u16>().ok()).unwrap_or(8765);
+            let port = take_flag(rest, "--port")
+                .and_then(|v| v.parse::<u16>().ok())
+                .unwrap_or(8765);
             let status = vault.start_http_server(port).map_err(|e| e.to_string())?;
-            eprintln!("SecretVault MCP server listening on {} (loopback only)", status.endpoint);
+            eprintln!(
+                "SecretVault MCP server listening on {} (loopback only)",
+                status.endpoint
+            );
             eprintln!("Press Ctrl-C to stop.");
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(3600));
@@ -477,31 +693,51 @@ fn run(cli: &Cli) -> Result<(), String> {
         }
         "export" => {
             let vault = cli.open()?;
-            let file = positionals(rest).first().cloned().ok_or("export file path is required")?;
-            let data = cli.api(&vault, "backup.export", json!({
-                "passphrase": take_flag(rest, "--passphrase"),
-                "include_attachments": has_flag(rest, "--attachments"),
-            }))?;
+            let file = positionals(rest)
+                .first()
+                .cloned()
+                .ok_or("export file path is required")?;
+            let data = cli.api(
+                &vault,
+                "backup.export",
+                json!({
+                    "passphrase": take_flag(rest, "--passphrase"),
+                    "include_attachments": has_flag(rest, "--attachments"),
+                }),
+            )?;
             let text = data["data"].as_str().unwrap_or("");
             fs::write(&file, text).map_err(|e| e.to_string())?;
-            println!("Exported {} bytes to {file} (encrypted={})", text.len(), data["encrypted"]);
+            println!(
+                "Exported {} bytes to {file} (encrypted={})",
+                text.len(),
+                data["encrypted"]
+            );
             Ok(())
         }
         "import" => {
             let vault = cli.open()?;
-            let file = positionals(rest).first().cloned().ok_or("import file path is required")?;
+            let file = positionals(rest)
+                .first()
+                .cloned()
+                .ok_or("import file path is required")?;
             let text = fs::read_to_string(&file).map_err(|e| e.to_string())?;
-            let data = cli.api(&vault, "backup.import", json!({
-                "data": text,
-                "passphrase": take_flag(rest, "--passphrase"),
-            }))?;
+            let data = cli.api(
+                &vault,
+                "backup.import",
+                json!({
+                    "data": text,
+                    "passphrase": take_flag(rest, "--passphrase"),
+                }),
+            )?;
             print_pretty(&data);
             Ok(())
         }
         "sync-export" => {
             let vault = cli.open()?;
             let mut args = json!({});
-            if let Some(v) = take_flag(rest, "--since").and_then(|v| v.parse::<i64>().ok()) { args["since_seq"] = json!(v); }
+            if let Some(v) = take_flag(rest, "--since").and_then(|v| v.parse::<i64>().ok()) {
+                args["since_seq"] = json!(v);
+            }
             let data = cli.api(&vault, "sync.export", args)?;
             print_pretty(&data);
             Ok(())
@@ -514,19 +750,29 @@ fn run(cli: &Cli) -> Result<(), String> {
         }
         "audit" => {
             let vault = cli.open()?;
-            let limit = take_flag(rest, "--limit").and_then(|v| v.parse::<i64>().ok()).unwrap_or(50);
+            let limit = take_flag(rest, "--limit")
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(50);
             let data = cli.api(&vault, "audit.list", json!({"limit": limit}))?;
             print_pretty(&data);
             Ok(())
         }
-        "benchmark" => run_benchmark(take_flag(rest, "--count").and_then(|v| v.parse::<usize>().ok()).unwrap_or(500),
-            take_flag(rest, "--queries").and_then(|v| v.parse::<usize>().ok()).unwrap_or(200)),
+        "benchmark" => run_benchmark(
+            take_flag(rest, "--count")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(500),
+            take_flag(rest, "--queries")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(200),
+        ),
         _ => Err(format!("unknown command: {cmd}\n\n{}", usage())),
     }
 }
 
 fn percentile(sorted: &[f64], p: f64) -> f64 {
-    if sorted.is_empty() { return 0.0; }
+    if sorted.is_empty() {
+        return 0.0;
+    }
     let idx = ((sorted.len() as f64 - 1.0) * p).round() as usize;
     sorted[idx.min(sorted.len() - 1)]
 }
@@ -537,13 +783,28 @@ fn run_benchmark(count: usize, queries: usize) -> Result<(), String> {
     let mut key = [0u8; 32];
     getrandom::getrandom(&mut key).map_err(|e| e.to_string())?;
     let key_hex = hex::encode(key);
-    let vault = Arc::new(Vault::open_hex(tmp.join("bench.db"), tmp.join("attachments"), &key_hex).map_err(|e| e.to_string())?);
-    let topics = ["architecture", "cryptography", "android", "cloudflare", "retrieval", "privacy", "sync", "testing", "design", "database"];
+    let vault = Arc::new(
+        Vault::open_hex(tmp.join("bench.db"), tmp.join("attachments"), &key_hex)
+            .map_err(|e| e.to_string())?,
+    );
+    let topics = [
+        "architecture",
+        "cryptography",
+        "android",
+        "cloudflare",
+        "retrieval",
+        "privacy",
+        "sync",
+        "testing",
+        "design",
+        "database",
+    ];
     let projects = ["Alpha", "Beta", "Gamma", "Delta"];
     for p in projects {
         dispatch(&vault, "projects.create", &json!({"name": p}));
     }
     let t0 = Instant::now();
+    let mut capture_samples = Vec::with_capacity(count);
     let mut ids = Vec::new();
     for i in 0..count {
         let topic = topics[i % topics.len()];
@@ -553,62 +814,195 @@ fn run_benchmark(count: usize, queries: usize) -> Result<(), String> {
              Decision: use {topic} budget profile {i} for milestone {}. Structured observation with details about {topic2} reliability and {topic} benchmarks.",
             i % 17
         );
-        let detail = cli_capture_direct(&vault, &json!({
-            "title": format!("{topic} note {i}"),
-            "content": content,
-            "project": projects[i % projects.len()],
-            "tags": [topic, topic2],
-            "kind": if i % 5 == 0 { "decision" } else { "note" },
-            "layer": if i % 7 == 0 { "long_term" } else { "raw" },
-        }))?;
+        let cstart = Instant::now();
+        let detail = cli_capture_direct(
+            &vault,
+            &json!({
+                "title": format!("{topic} note {i}"),
+                "content": content,
+                "project": projects[i % projects.len()],
+                "tags": [topic, topic2],
+                "kind": if i % 5 == 0 { "decision" } else { "note" },
+                "layer": if i % 7 == 0 { "long_term" } else { "raw" },
+            }),
+        )?;
+        capture_samples.push(cstart.elapsed().as_secs_f64() * 1000.0);
         ids.push(detail["id"].as_str().unwrap_or("").to_string());
     }
-    let capture_ms = t0.elapsed().as_secs_f64() * 1000.0 / count.max(1) as f64;
+    let indexing_total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let capture_ms = indexing_total_ms / count.max(1) as f64;
+    capture_samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
 
     let mut results = serde_json::Map::new();
     for mode in ["keyword", "semantic", "hybrid"] {
         let mut samples = Vec::with_capacity(queries);
+        let mut cold_ms = 0.0;
         let mut returned = 0usize;
         for q in 0..queries {
-            let query = format!("{} {} budget milestone {}", topics[q % topics.len()], topics[(q * 3 + 1) % topics.len()], q % 17);
+            let query = format!(
+                "{} {} budget milestone {}",
+                topics[q % topics.len()],
+                topics[(q * 3 + 1) % topics.len()],
+                q % 17
+            );
             let start = Instant::now();
-            let res = dispatch(&vault, "search", &json!({"query": query, "mode": mode, "limit": 10, "project": projects[q % projects.len()]}));
-            samples.push(start.elapsed().as_secs_f64() * 1000.0);
-            returned += res.pointer("/data/hits").and_then(|h| h.as_array()).map(|a| a.len()).unwrap_or(0);
+            let res = dispatch(
+                &vault,
+                "search",
+                &json!({"query": query, "mode": mode, "limit": 10, "project": projects[q % projects.len()]}),
+            );
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            if q == 0 {
+                cold_ms = elapsed;
+            }
+            samples.push(elapsed);
+            returned += res
+                .pointer("/data/hits")
+                .and_then(|h| h.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
         }
         samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        results.insert(mode.to_string(), json!({
-            "samples": samples.len(),
-            "p50_ms": percentile(&samples, 0.50),
-            "p95_ms": percentile(&samples, 0.95),
-            "max_ms": samples.last().copied().unwrap_or(0.0),
-            "mean_ms": samples.iter().sum::<f64>() / samples.len().max(1) as f64,
-            "avg_hits": returned as f64 / samples.len().max(1) as f64,
-        }));
+        let warm: Vec<f64> = if samples.len() > 1 {
+            samples[1..].to_vec()
+        } else {
+            samples.clone()
+        };
+        results.insert(
+            mode.to_string(),
+            json!({
+                "samples": samples.len(),
+                "cold_ms": cold_ms,
+                "p50_ms": percentile(&warm, 0.50),
+                "p95_ms": percentile(&warm, 0.95),
+                "max_ms": warm.last().copied().unwrap_or(0.0),
+                "mean_ms": warm.iter().sum::<f64>() / warm.len().max(1) as f64,
+                "avg_hits": returned as f64 / samples.len().max(1) as f64,
+            }),
+        );
     }
-    let db_bytes = fs::metadata(tmp.join("bench.db")).map(|m| m.len()).unwrap_or(0);
+
+    // Unfiltered retrieval exercises every eligible memory (scaling check).
+    let global_queries = (queries / 4).max(5);
+    let mut global_results = serde_json::Map::new();
+    for mode in ["keyword", "semantic", "hybrid"] {
+        let mut samples = Vec::with_capacity(global_queries);
+        let mut cold_ms = 0.0;
+        let mut candidates = 0usize;
+        for q in 0..global_queries {
+            let query = format!(
+                "{} {} budget milestone {}",
+                topics[q % topics.len()],
+                topics[(q * 3 + 1) % topics.len()],
+                q % 17
+            );
+            let start = Instant::now();
+            let res = dispatch(
+                &vault,
+                "search",
+                &json!({"query": query, "mode": mode, "limit": 10}),
+            );
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            if q == 0 {
+                cold_ms = elapsed;
+            }
+            candidates = res
+                .pointer("/data/total_candidates")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+            samples.push(elapsed);
+        }
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let warm: Vec<f64> = if samples.len() > 1 {
+            samples[1..].to_vec()
+        } else {
+            samples.clone()
+        };
+        global_results.insert(
+            mode.to_string(),
+            json!({
+                "samples": samples.len(),
+                "cold_ms": cold_ms,
+                "p50_ms": percentile(&warm, 0.50),
+                "p95_ms": percentile(&warm, 0.95),
+                "max_ms": warm.last().copied().unwrap_or(0.0),
+                "mean_ms": warm.iter().sum::<f64>() / warm.len().max(1) as f64,
+                "candidates": candidates,
+            }),
+        );
+    }
+
+    let db_bytes = fs::metadata(tmp.join("bench.db"))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let attachments_bytes = dir_bytes(&tmp.join("attachments"));
+    let peak_rss_kb = read_peak_rss_kb();
     let report = json!({
         "timestamp_ms": secretvault_core::now_ms(),
         "memories": count,
         "queries_per_mode": queries,
+        "indexing_total_ms": indexing_total_ms,
         "capture_avg_ms": capture_ms,
+        "capture": {
+            "mean_ms": capture_ms,
+            "p50_ms": percentile(&capture_samples, 0.50),
+            "p95_ms": percentile(&capture_samples, 0.95),
+            "max_ms": capture_samples.last().copied().unwrap_or(0.0),
+        },
         "db_bytes": db_bytes,
-        "bytes_per_memory": db_bytes as f64 / count.max(1) as f64,
+        "attachments_bytes": attachments_bytes,
+        "total_storage_bytes": db_bytes + attachments_bytes,
+        "bytes_per_memory": (db_bytes + attachments_bytes) as f64 / count.max(1) as f64,
+        "peak_rss_kb": peak_rss_kb,
         "search": results,
+        "global_search": global_results,
         "environment": {
             "version": env!("CARGO_PKG_VERSION"),
             "target_arch": std::env::consts::ARCH,
             "os": std::env::consts::OS,
-            "note": "Release/benchmark timing on host; Android device timings not measured (no device available)."
+            "note": "Release/benchmark timing on host; Android device timings not measured (no device available).",
+            "workload": "synthetic deterministic notes with tags, projects and decision lines; search cache warm after first (cold) query",
         }
     });
-    println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report).unwrap_or_default()
+    );
     let _ = fs::remove_dir_all(&tmp);
+    let _ = ids;
     Ok(())
+}
+
+fn dir_bytes(path: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(entries) = fs::read_dir(path) {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    total += meta.len();
+                }
+            }
+        }
+    }
+    total
+}
+
+fn read_peak_rss_kb() -> u64 {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmHWM:"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|v| v.parse::<u64>().ok())
+        })
+        .unwrap_or(0)
 }
 
 fn cli_capture_direct(vault: &Arc<Vault>, args: &Value) -> Result<Value, String> {
     let input: CaptureInput = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
-    let detail = vault.capture_memory(&input, "benchmark").map_err(|e| e.to_string())?;
+    let detail = vault
+        .capture_memory(&input, "benchmark")
+        .map_err(|e| e.to_string())?;
     serde_json::to_value(detail).map_err(|e| e.to_string())
 }
