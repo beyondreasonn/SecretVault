@@ -65,7 +65,7 @@ impl Vault {
         let relationships = self.relationships_for(conn, &raw.id)?;
         let versions = self.versions_for_conn(conn, &raw.id)?;
         let mut dup_stmt = conn.prepare(
-            "SELECT id FROM memories WHERE content_hash=?1 AND id<>?2 AND deleted_at IS NULL LIMIT 10",
+            "SELECT id FROM memories WHERE content_hash=?1 AND id<>?2 AND deleted_at IS NULL",
         )?;
         let dup_rows =
             dup_stmt.query_map(params![raw.content_hash, raw.id], |r| r.get::<_, String>(0))?;
@@ -90,7 +90,7 @@ impl Vault {
         memory_id: &str,
     ) -> Result<Vec<MemoryVersion>> {
         let mut stmt = conn.prepare(
-            "SELECT id,revision,title_enc,summary_enc,changed_by,change_reason,created_at FROM memory_versions WHERE memory_id=?1 ORDER BY created_at DESC, id DESC LIMIT 50",
+            "SELECT id,revision,title_enc,summary_enc,changed_by,change_reason,created_at FROM memory_versions WHERE memory_id=?1 ORDER BY created_at DESC, id DESC",
         )?;
         let rows = stmt.query_map([memory_id], |r| {
             Ok((
@@ -184,7 +184,7 @@ impl Vault {
             }
             .to_string()
         } else {
-            tokenize::sanitize_text(input.source_type.trim(), 40)
+            tokenize::sanitize_text(input.source_type.trim(), usize::MAX)
         };
         let project_id = self.resolve_project_conn(
             conn,
@@ -306,7 +306,7 @@ impl Vault {
             layer = l.clone();
         }
         if let Some(s) = &patch.source_type {
-            source_type = tokenize::sanitize_text(s.trim(), 40);
+            source_type = tokenize::sanitize_text(s.trim(), usize::MAX);
             if source_type.is_empty() {
                 source_type = "manual".into();
             }
@@ -707,7 +707,9 @@ impl Vault {
         // Exact duplicate detection via keyed content hash.
         let mut duplicate_ids = Vec::new();
         {
-            let mut stmt = conn.prepare("SELECT id FROM memories WHERE content_hash=?1 AND id<>?2 AND deleted_at IS NULL LIMIT 10")?;
+            let mut stmt = conn.prepare(
+                "SELECT id FROM memories WHERE content_hash=?1 AND id<>?2 AND deleted_at IS NULL",
+            )?;
             let rows = stmt.query_map(params![raw.content_hash, memory_id], |r| {
                 r.get::<_, String>(0)
             })?;
@@ -788,13 +790,13 @@ impl Vault {
         // Lightweight similarity/contradiction suggestions over recent memories.
         let mut inferred_relationship_ids = Vec::new();
         let my_entities: HashSet<String> = entities.iter().map(|e| e.to_lowercase()).collect();
-        let my_vec = tokenize::vectorize(&format!(
-            "{title} {summary} {}",
-            content.chars().take(6000).collect::<String>()
-        ));
+        let my_vec = tokenize::vectorize(&format!("{title} {summary} {content}"));
         let my_neg = processing::has_negation(&content);
         let mut others: Vec<RawMemory> = {
-            let mut stmt = conn.prepare(&format!("{SELECT} WHERE m.deleted_at IS NULL AND m.id<>?1 ORDER BY m.updated_at DESC LIMIT 60", SELECT = crate::vault::MEMORY_SELECT))?;
+            let mut stmt = conn.prepare(&format!(
+                "{SELECT} WHERE m.deleted_at IS NULL AND m.id<>?1 ORDER BY m.updated_at DESC",
+                SELECT = crate::vault::MEMORY_SELECT
+            ))?;
             let rows = stmt.query_map([memory_id], RawMemory::from_row)?;
             let mut v = Vec::new();
             for r in rows {

@@ -1640,10 +1640,6 @@ fn loopback_http_server_auth_and_host_hardening() {
         .iter()
         .any(|m| m.title == "HTTP saved"));
 
-    // Oversized declared body rejected before reading.
-    let (code, _) = http_raw(port, &format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: 2000000\r\nConnection: close\r\n\r\n"));
-    assert_eq!(code, 413);
-
     // Wrong content type and missing content length.
     let (code, _) = http_raw(port, &format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: {auth}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", req_body.len(), req_body));
     assert_eq!(code, 415);
@@ -1873,7 +1869,7 @@ fn schema_is_current_and_legacy_sync_surface_is_removed() {
     let vault = open_vault(dir.path());
     let info = dispatch(&Arc::new(vault), "vault.info", &json!({}));
     assert_eq!(info["ok"], true);
-    assert_eq!(info["data"]["schema_version"], 5);
+    assert_eq!(info["data"]["schema_version"], 6);
     let dir2 = TempDir::new().unwrap();
     let vault = open_vault(dir2.path());
     let arc = Arc::new(vault);
@@ -3573,4 +3569,1155 @@ fn account_wipe_clears_trash_attachments_graph_preferences_and_stats() {
             .count(),
         0
     );
+}
+
+#[test]
+fn streaming_large_attachments_backup_files_and_rollback() {
+    use secretvault_core::crypto::sha256_hex;
+
+    let dir = TempDir::new().unwrap();
+    let vault = Arc::new(open_vault(dir.path()));
+    let m = capture(&vault, "Large attachment memory", "holds a large file");
+    // Deliberately exceeds the old 25 MiB upload/attachment limit.
+    let big_path = dir.path().join("large.bin");
+    let block: Vec<u8> = (0..1024 * 1024).map(|i| (i % 251) as u8).collect();
+    let big: Vec<u8> = block
+        .iter()
+        .copied()
+        .cycle()
+        .take(26 * 1024 * 1024)
+        .collect();
+    fs::write(&big_path, &big).unwrap();
+    let expected_hash = sha256_hex(&big);
+    let added = dispatch(
+        &vault,
+        "attachments.add",
+        &json!({
+            "memory_id": m.summary.id,
+            "path": big_path,
+            "filename": "large.bin",
+            "mime": "application/octet-stream",
+            "operation_id": "big-attach-add"
+        }),
+    );
+    assert_eq!(added["ok"], true, "{added}");
+    let att_id = added["data"]["id"].as_str().unwrap().to_string();
+    let add_status = dispatch(&vault, "operation.status", &json!({"id": "big-attach-add"}));
+    assert_eq!(add_status["data"]["status"], "succeeded");
+    assert_eq!(add_status["data"]["bytes_total"], big.len());
+
+    let exported = dir.path().join("large-export.bin");
+    let export = dispatch(
+        &vault,
+        "attachments.export",
+        &json!({
+            "id": att_id,
+            "dest": exported,
+            "operation_id": "big-attach-export"
+        }),
+    );
+    assert_eq!(export["ok"], true, "{export}");
+    let exported_bytes = fs::read(&exported).unwrap();
+    assert_eq!(exported_bytes.len(), big.len());
+    assert_eq!(sha256_hex(&exported_bytes), expected_hash);
+
+    // Streaming encrypted backup includes the full >25 MiB attachment and
+    // reports measurable progress without materializing the backup as a string.
+    let backup = dir.path().join("large-backup.svbak");
+    let exported_backup = dispatch(
+        &vault,
+        "backup.export_file",
+        &json!({
+            "dest": backup,
+            "passphrase": "correct horse battery staple",
+            "include_attachments": true,
+            "operation_id": "big-backup-export"
+        }),
+    );
+    assert_eq!(exported_backup["ok"], true, "{exported_backup}");
+    assert_eq!(exported_backup["data"]["encrypted"], true);
+    assert_eq!(exported_backup["data"]["attachments"], 1);
+    assert!(
+        exported_backup["data"]["attachment_bytes"]
+            .as_u64()
+            .unwrap()
+            >= 26 * 1024 * 1024
+    );
+    assert!(backup.metadata().unwrap().len() > 26 * 1024 * 1024);
+    let raw_backup = fs::read(&backup).unwrap();
+    assert!(!raw_backup.windows(13).any(|w| w == b"Large attachm"));
+    let backup_status = dispatch(
+        &vault,
+        "operation.status",
+        &json!({"id": "big-backup-export"}),
+    );
+    assert_eq!(backup_status["data"]["status"], "succeeded");
+    assert_eq!(backup_status["data"]["percent"], 100.0);
+
+    // Overwrite guard preserves an existing destination.
+    let overwrite_denied = dispatch(
+        &vault,
+        "backup.export_file",
+        &json!({
+            "dest": backup,
+            "passphrase": "correct horse battery staple",
+            "include_attachments": true,
+            "overwrite": false
+        }),
+    );
+    assert_eq!(overwrite_denied["ok"], false);
+    assert_eq!(overwrite_denied["error"]["code"], "conflict");
+
+    // Import into a fresh vault; verify memory and full attachment bytes.
+    let dir2 = TempDir::new().unwrap();
+    let vault2 = Arc::new(open_vault(dir2.path()));
+    let imported = dispatch(
+        &vault2,
+        "backup.import_file",
+        &json!({
+            "path": backup,
+            "passphrase": "correct horse battery staple",
+            "operation_id": "big-backup-import"
+        }),
+    );
+    assert_eq!(imported["ok"], true, "{imported}");
+    assert_eq!(imported["data"]["imported"], 1);
+    assert_eq!(imported["data"]["memories"], 1);
+    let imported_mem = vault2
+        .list_memories(&ListFilter::default())
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let detail = vault2.get_memory(&imported_mem.id, false).unwrap();
+    assert_eq!(detail.attachments.len(), 1);
+    let restored = dir2.path().join("restored-large.bin");
+    dispatch(
+        &vault2,
+        "attachments.export",
+        &json!({"id": detail.attachments[0].id, "dest": restored}),
+    );
+    let restored_bytes = fs::read(&restored).unwrap();
+    assert_eq!(restored_bytes.len(), big.len());
+    assert_eq!(sha256_hex(&restored_bytes), expected_hash);
+
+    // A cancelled streaming import is atomic: no memory rows or attachment
+    // files are left behind.
+    let dir3 = TempDir::new().unwrap();
+    let vault3 = Arc::new(open_vault(dir3.path()));
+    let marker = dir3.path().join("cancel-import.marker");
+    fs::write(&marker, b"cancel").unwrap();
+    let cancelled = dispatch(
+        &vault3,
+        "backup.import_file",
+        &json!({
+            "path": backup,
+            "passphrase": "correct horse battery staple",
+            "cancel_file": marker,
+            "operation_id": "cancelled-backup-import"
+        }),
+    );
+    assert_eq!(cancelled["ok"], false);
+    assert_eq!(cancelled["error"]["code"], "cancelled");
+    assert!(vault3
+        .list_memories(&ListFilter::default())
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        fs::read_dir(dir3.path().join("attachments"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert!(vault3
+        .list_operations()
+        .iter()
+        .any(|o| o.id == "cancelled-backup-import" && o.status == "cancelled"));
+
+    // A truncated/corrupted backup fails and rolls back all imported data.
+    let corrupt = dir.path().join("corrupt.svbak");
+    let mut truncated = raw_backup.clone();
+    truncated.truncate(truncated.len() / 2);
+    fs::write(&corrupt, &truncated).unwrap();
+    let failed = dispatch(
+        &vault3,
+        "backup.import_file",
+        &json!({
+            "path": corrupt,
+            "passphrase": "correct horse battery staple"
+        }),
+    );
+    assert_eq!(failed["ok"], false);
+    assert!(vault3
+        .list_memories(&ListFilter::default())
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        fs::read_dir(dir3.path().join("attachments"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn graph_scales_to_thousands_with_persisted_layout_and_low_overlap() {
+    let dir = TempDir::new().unwrap();
+    let vault = Arc::new(open_vault(dir.path()));
+    let project = vault
+        .create_project("Scale Project", "thousands of nodes", "#8B5CF6", "user")
+        .unwrap();
+    let mut ids = Vec::with_capacity(1200);
+    for i in 0..1200 {
+        let detail = vault
+            .capture_memory(
+                &CaptureInput {
+                    title: format!("Scale note {i}"),
+                    content: format!("lowercase bounded body {i} for graph scale"),
+                    project_id: Some(project.id.clone()),
+                    run_processing: Some(false),
+                    ..Default::default()
+                },
+                "user",
+            )
+            .unwrap();
+        ids.push(detail.summary.id);
+    }
+    for i in 0..1000 {
+        vault
+            .add_relationship(
+                &ids[i],
+                &ids[(i * 7 + 13) % ids.len()],
+                "relates_to",
+                "scale edge",
+                true,
+                "user",
+            )
+            .unwrap();
+    }
+    let graph = vault
+        .get_knowledge_graph(Some(&project.id), None, None, false, false)
+        .unwrap();
+    assert!(!graph.truncated);
+    assert_eq!(graph.layout, "force");
+    assert!(graph.nodes.len() >= 1201, "nodes={}", graph.nodes.len());
+    assert!(graph.edges.len() >= 2200, "edges={}", graph.edges.len());
+    assert_eq!(graph.total_nodes, graph.nodes.len());
+    assert_eq!(graph.total_edges, graph.edges.len());
+    assert!(graph.positions_persisted);
+    for node in &graph.nodes {
+        assert!(node.x.is_finite() && node.y.is_finite());
+        assert!((-1.0..=1.0).contains(&node.x));
+        assert!((-1.0..=1.0).contains(&node.y));
+        assert!(!node.lod.is_empty());
+        assert!(node.degree > 0);
+    }
+    // Non-grid, organic placement: many distinct positions even in a dense graph.
+    let rounded: std::collections::HashSet<(i64, i64)> = graph
+        .nodes
+        .iter()
+        .map(|n| ((n.x * 50.0).round() as i64, (n.y * 50.0).round() as i64))
+        .collect();
+    assert!(
+        rounded.len() > graph.nodes.len() / 2,
+        "unique cells={}",
+        rounded.len()
+    );
+    let unique_x: std::collections::HashSet<i64> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.x * 1000.0).round() as i64)
+        .collect();
+    assert!(unique_x.len() > 100);
+
+    // Coordinates are persisted and identical across reloads without recomputation.
+    let again = vault
+        .get_knowledge_graph(Some(&project.id), None, None, false, false)
+        .unwrap();
+    assert!(again.positions_persisted);
+    let first_pos: std::collections::HashMap<&str, (f64, f64)> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), (n.x, n.y)))
+        .collect();
+    for node in &again.nodes {
+        assert_eq!(first_pos[node.id.as_str()], (node.x, node.y));
+    }
+
+    // Switching layout produces a separate persisted coordinate set.
+    dispatch(
+        &vault,
+        "graph.preferences.save",
+        &json!({
+            "scope": "project",
+            "project_id": project.id,
+            "preferences": {"layout": "radial"}
+        }),
+    );
+    let radial = vault
+        .get_knowledge_graph(Some(&project.id), None, None, false, false)
+        .unwrap();
+    assert_eq!(radial.layout, "radial");
+    assert_eq!(radial.nodes.len(), graph.nodes.len());
+    let radial_positions: std::collections::HashSet<(i64, i64)> = radial
+        .nodes
+        .iter()
+        .map(|n| ((n.x * 100.0).round() as i64, (n.y * 100.0).round() as i64))
+        .collect();
+    assert!(radial_positions.len() > 50);
+    // Switching back reuses saved force coordinates.
+    dispatch(
+        &vault,
+        "graph.preferences.save",
+        &json!({
+            "scope": "project",
+            "project_id": project.id,
+            "preferences": {"layout": "force"}
+        }),
+    );
+    let force_back = vault
+        .get_knowledge_graph(Some(&project.id), None, None, false, false)
+        .unwrap();
+    for node in &force_back.nodes {
+        let (x, y) = first_pos[node.id.as_str()];
+        assert_eq!((node.x, node.y), (x, y));
+    }
+}
+
+#[test]
+fn operation_registry_tracks_progress_duplicate_ids_and_cancel() {
+    let dir = TempDir::new().unwrap();
+    let vault = Arc::new(open_vault(dir.path()));
+    let guard = vault
+        .begin_operation(Some("op-1"), "test", "Test op", 100, None)
+        .unwrap();
+    guard.set_stage("work", "Working");
+    guard.set_progress(25, 100);
+    let status = guard.info();
+    assert_eq!(status.status, "running");
+    assert_eq!(status.percent, Some(25.0));
+    // Duplicate running IDs are rejected so double taps cannot run twice.
+    let duplicate = vault.begin_operation(Some("op-1"), "test", "Again", 10, None);
+    assert!(duplicate.is_err());
+    assert_eq!(duplicate.err().unwrap().code, "duplicate_operation");
+    // Cancellation is observable from another handle and fails the operation.
+    let cancelled = vault.cancel_operation("op-1").unwrap();
+    assert_eq!(cancelled.status, "running");
+    assert!(guard.check_cancel().is_err());
+    drop(guard);
+    let after = vault.operation_status("op-1").unwrap();
+    assert_eq!(after.status, "cancelled");
+    // Finished IDs can be reused safely.
+    let reuse = vault
+        .begin_operation(Some("op-1"), "test", "Reuse", 1, None)
+        .unwrap();
+    reuse.succeed(None);
+    assert_eq!(vault.operation_status("op-1").unwrap().status, "succeeded");
+    assert_eq!(vault.operation_status("op-1").unwrap().percent, Some(100.0));
+}
+
+#[test]
+fn project_packages_stream_large_attachments_and_rollback_cancel() {
+    use secretvault_core::crypto::sha256_hex;
+
+    let dir = TempDir::new().unwrap();
+    let vault = Arc::new(open_vault(dir.path()));
+    let project = vault
+        .create_project("Large Package", "streamed package test", "#22D3EE", "user")
+        .unwrap();
+    let mem = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Large package memory".into(),
+                content: "holds a package attachment larger than the old per-entry cap".into(),
+                project_id: Some(project.id.clone()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    // Exceeds the old 25 MiB attachment upload and 28 MB package entry caps.
+    let big_path = dir.path().join("package-large.bin");
+    // Incompressible deterministic bytes so the ZIP entry itself exceeds the
+    // old package archive limits rather than compressing away.
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let big: Vec<u8> = (0..30 * 1024 * 1024)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state & 0xff) as u8
+        })
+        .collect();
+    fs::write(&big_path, &big).unwrap();
+    let expected_hash = sha256_hex(&big);
+    vault
+        .add_attachment(
+            &mem.summary.id,
+            &big_path,
+            "package-large.bin",
+            "application/octet-stream",
+            "user",
+        )
+        .unwrap();
+    let package_path = dir.path().join("large-package.zip");
+    let exported = dispatch(
+        &vault,
+        "project.package.export",
+        &json!({
+            "project_id": project.id,
+            "dest": package_path,
+            "operation_id": "large-package-export"
+        }),
+    );
+    assert_eq!(exported["ok"], true, "{exported}");
+    assert_eq!(exported["data"]["memories"], 1);
+    assert_eq!(exported["data"]["attachments"], 1);
+    assert!(package_path.metadata().unwrap().len() > 29 * 1024 * 1024);
+    assert_eq!(
+        dispatch(
+            &vault,
+            "operation.status",
+            &json!({"id":"large-package-export"})
+        )["data"]["status"],
+        "succeeded"
+    );
+
+    // A fresh vault imports the streamed 30 MiB attachment and restores exact bytes.
+    let dir2 = TempDir::new().unwrap();
+    let vault2 = Arc::new(open_vault(dir2.path()));
+    let imported = dispatch(
+        &vault2,
+        "project.package.import",
+        &json!({
+            "path": package_path,
+            "operation_id": "large-package-import"
+        }),
+    );
+    assert_eq!(imported["ok"], true, "{imported}");
+    assert_eq!(imported["data"]["memories_imported"], 1);
+    assert_eq!(imported["data"]["attachments_imported"], 1);
+    let imported_project = vault2.list_projects().unwrap().into_iter().next().unwrap();
+    let imported_mem = vault2
+        .list_memories(&ListFilter {
+            project_id: Some(imported_project.id),
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let detail = vault2.get_memory(&imported_mem.id, false).unwrap();
+    let restored_path = dir2.path().join("restored-package-large.bin");
+    dispatch(
+        &vault2,
+        "attachments.export",
+        &json!({"id": detail.attachments[0].id, "dest": restored_path}),
+    );
+    let restored = fs::read(&restored_path).unwrap();
+    assert_eq!(restored.len(), big.len());
+    assert_eq!(sha256_hex(&restored), expected_hash);
+
+    // Cancelled package import rolls back all rows and staged attachment files.
+    let dir3 = TempDir::new().unwrap();
+    let vault3 = Arc::new(open_vault(dir3.path()));
+    let marker = dir3.path().join("cancel-package.marker");
+    fs::write(&marker, b"cancel").unwrap();
+    let cancelled = dispatch(
+        &vault3,
+        "project.package.import",
+        &json!({
+            "path": package_path,
+            "cancel_file": marker,
+            "operation_id": "cancelled-package-import"
+        }),
+    );
+    assert_eq!(cancelled["ok"], false);
+    assert_eq!(cancelled["error"]["code"], "cancelled");
+    assert!(vault3.list_projects().unwrap().is_empty());
+    assert!(vault3
+        .list_memories(&ListFilter::default())
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        fs::read_dir(dir3.path().join("attachments"))
+            .map(|it| it.count())
+            .unwrap_or(0),
+        0
+    );
+    assert!(vault3
+        .list_operations()
+        .iter()
+        .any(|o| o.id == "cancelled-package-import" && o.status == "cancelled"));
+}
+
+#[test]
+fn mcp_accepts_large_input_and_returns_complete_untruncated_output() {
+    let dir = TempDir::new().unwrap();
+    let vault = Arc::new(open_vault(dir.path()));
+    let (auth, _) = full_client(&vault);
+    // Larger than the removed 1 MiB MCP save cap and 250k output guard.
+    let payload = "largePayloadToken".repeat(80_000); // ~1.44 MiB
+    let (saved, is_error) = call_tool(
+        &vault,
+        &auth,
+        "save_memory",
+        json!({
+            "title": "Large MCP input",
+            "content": payload,
+            "tags": ["large-tag"]
+        }),
+    );
+    assert!(!is_error, "{saved}");
+    let id = saved["id"].as_str().unwrap().to_string();
+    let (fetched, is_error) = call_tool(&vault, &auth, "get_memory", json!({"id": id}));
+    assert!(!is_error, "{fetched}");
+    assert_eq!(fetched["content"].as_str().unwrap().len(), payload.len());
+    // Full tool result text must include the end of the large payload (not truncated).
+    let result = rpc(
+        &vault,
+        &auth,
+        "tools/call",
+        json!({"name":"get_memory","arguments":{"id":id}}),
+    );
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.len() > 1_300_000);
+    assert!(text.contains(&"largePayloadToken".repeat(1000)));
+    assert!(!text.contains("[truncated]"));
+
+    // Loopback HTTP transport also accepts a JSON-RPC body over 1 MiB.
+    let created = vault
+        .create_client("Large HTTP", vec!["memory:write".into()], None, "user")
+        .unwrap();
+    let port = vault.start_http_server(0).unwrap().port;
+    let content_escaped = "x".repeat(1_100_000);
+    let body = json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"save_memory","arguments":{"title":"Large HTTP input","content":content_escaped}}
+    })
+    .to_string();
+    let request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        created.token,
+        body.len(),
+        body
+    );
+    let (code, response) = http_raw(port, &request);
+    assert_eq!(code, 200, "{response}");
+    assert!(response.contains("\"isError\":false") || response.contains("\"isError\": false"));
+    vault.stop_http_server().unwrap();
+}
+
+#[test]
+fn long_fields_offsets_and_full_lists_have_no_arbitrary_truncation() {
+    let dir = TempDir::new().unwrap();
+    let vault = Arc::new(open_vault(dir.path()));
+    let project = dispatch(
+        &vault,
+        "projects.create",
+        &json!({"name": "Unbounded fields project"}),
+    );
+    assert_eq!(project["ok"], true, "{project}");
+    let project_id = project["data"]["id"].as_str().unwrap().to_string();
+
+    // Build >100 audit entries so the old default audit.list cap of 100 is visible.
+    for i in 0..105 {
+        let res = dispatch(
+            &vault,
+            "memories.capture",
+            &json!({
+                "title": format!("Paging note {i}"),
+                "content": format!("paging filler {i}"),
+                "kind": "note",
+                "run_processing": false
+            }),
+        );
+        assert_eq!(res["ok"], true, "{res}");
+    }
+
+    // Document rows for documents.list and search offset paging.
+    let mut doc_ids = Vec::new();
+    for i in 0..12 {
+        let res = dispatch(
+            &vault,
+            "memories.capture",
+            &json!({
+                "title": format!("Document {i}"),
+                "content": format!("paginationtoken unique {i}"),
+                "kind": "document",
+                "project_id": project_id,
+                "run_processing": false
+            }),
+        );
+        assert_eq!(res["ok"], true, "{res}");
+        doc_ids.push(res["data"]["id"].as_str().unwrap().to_string());
+    }
+
+    let long_tag = "t".repeat(80);
+    let long_entity = "E".repeat(100);
+    let long_decision = format!("Decision: {}", "D".repeat(2200));
+    let mut content = format!("#{} [[{}]]\n{}", long_tag, long_entity, long_decision);
+    for i in 0..9 {
+        content.push_str(&format!("\nDecision: item {i} {}", "X".repeat(2100)));
+    }
+    let captured = dispatch(
+        &vault,
+        "memories.capture",
+        &json!({
+            "title": "Long fields",
+            "content": content,
+            "tags": [long_tag],
+            "project_id": project_id,
+            "run_processing": false
+        }),
+    );
+    assert_eq!(captured["ok"], true, "{captured}");
+    let long_id = captured["data"]["id"].as_str().unwrap().to_string();
+
+    let processed = dispatch(&vault, "memories.process", &json!({"id": long_id}));
+    assert_eq!(processed["ok"], true, "{processed}");
+    // Previously capped at 8 decisions.
+    assert_eq!(
+        processed["data"]["created_decision_ids"]
+            .as_array()
+            .unwrap()
+            .len(),
+        10
+    );
+    let processed_entities = processed["data"]["entities"].as_array().unwrap();
+    assert!(processed_entities
+        .iter()
+        .any(|v| v.as_str() == Some(long_entity.as_str())));
+    let processed_tags = processed["data"]["tags"].as_array().unwrap();
+    assert!(processed_tags
+        .iter()
+        .any(|v| v.as_str() == Some(long_tag.as_str())));
+
+    let long_detail = dispatch(&vault, "memories.get", &json!({"id": long_id}));
+    assert_eq!(long_detail["ok"], true, "{long_detail}");
+    assert_eq!(long_detail["data"]["content"].as_str().unwrap(), content);
+    assert!(long_detail["data"]["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v.as_str() == Some(long_tag.as_str())));
+    assert!(long_detail["data"]["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v.as_str() == Some(long_entity.as_str())));
+
+    // Decision title/content were not truncated to 72/2000 characters and all
+    // ten decision rows were created.
+    let decision_ids: Vec<String> = processed["data"]["created_decision_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    let mut found_long_decision = false;
+    for did in &decision_ids {
+        let detail = dispatch(&vault, "memories.get", &json!({"id": did}));
+        assert_eq!(detail["ok"], true, "{detail}");
+        let title = detail["data"]["title"].as_str().unwrap();
+        let decision_content = detail["data"]["content"].as_str().unwrap();
+        if decision_content.contains(&"D".repeat(2200)) {
+            found_long_decision = true;
+            assert!(
+                title.chars().count() > 2200,
+                "title len {}",
+                title.chars().count()
+            );
+            assert!(decision_content.chars().count() > 2200);
+        }
+    }
+    assert!(found_long_decision);
+
+    // Relationship name and audit detail are not capped at 40/400 characters.
+    let long_relation = "r".repeat(80);
+    let rel = dispatch(
+        &vault,
+        "relationships.add",
+        &json!({
+            "from_id": long_id,
+            "to_id": doc_ids[0],
+            "relation": long_relation,
+            "evidence": "e".repeat(600)
+        }),
+    );
+    assert_eq!(rel["ok"], true, "{rel}");
+    assert_eq!(rel["data"]["relation"].as_str().unwrap(), long_relation);
+    let audit_all = dispatch(&vault, "audit.list", &json!({}));
+    assert_eq!(audit_all["ok"], true, "{audit_all}");
+    let all_entries = audit_all["data"].as_array().unwrap();
+    assert!(all_entries.len() > 100, "expected >100 audit entries");
+    let rel_audit = all_entries
+        .iter()
+        .find(|e| e["resource_id"].as_str() == rel["data"]["id"].as_str())
+        .expect("relationship audit entry");
+    assert!(rel_audit["detail"]
+        .as_str()
+        .unwrap()
+        .contains(&long_relation));
+
+    // Offset paging works for audit, memories, documents, search and storage.
+    let audit_page_0 = dispatch(&vault, "audit.list", &json!({"limit": 7, "offset": 0}));
+    let audit_page_1 = dispatch(&vault, "audit.list", &json!({"limit": 7, "offset": 7}));
+    let ids0: Vec<i64> = audit_page_0["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_i64().unwrap())
+        .collect();
+    let ids1: Vec<i64> = audit_page_1["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids0.len(), 7);
+    assert_eq!(ids1.len(), 7);
+    assert!(ids0.iter().all(|id| !ids1.contains(id)));
+
+    let mem_page = dispatch(&vault, "memories.list", &json!({"limit": 5, "offset": 5}));
+    assert_eq!(mem_page["data"].as_array().unwrap().len(), 5);
+    let mem_all = dispatch(&vault, "memories.list", &json!({}));
+    assert!(mem_all["data"].as_array().unwrap().len() >= 118);
+
+    let doc_page_0 = dispatch(&vault, "documents.list", &json!({"limit": 4, "offset": 0}));
+    let doc_page_1 = dispatch(&vault, "documents.list", &json!({"limit": 4, "offset": 4}));
+    let doc0: Vec<&str> = doc_page_0["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    let doc1: Vec<&str> = doc_page_1["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(doc0.len(), 4);
+    assert_eq!(doc1.len(), 4);
+    assert!(doc0.iter().all(|id| !doc1.contains(id)));
+
+    let search_0 = dispatch(
+        &vault,
+        "search",
+        &json!({"query": "paginationtoken", "mode": "keyword", "limit": 5, "offset": 0}),
+    );
+    let search_1 = dispatch(
+        &vault,
+        "search",
+        &json!({"query": "paginationtoken", "mode": "keyword", "limit": 5, "offset": 5}),
+    );
+    assert_eq!(search_0["ok"], true, "{search_0}");
+    assert_eq!(search_1["ok"], true, "{search_1}");
+    let s0: Vec<&str> = search_0["data"]["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["memory"]["id"].as_str().unwrap())
+        .collect();
+    let s1: Vec<&str> = search_1["data"]["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["memory"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(s0.len(), 5);
+    assert_eq!(s1.len(), 5);
+    assert!(s0.iter().all(|id| !s1.contains(id)));
+    assert!(s1.iter().all(|id| doc_ids.iter().any(|d| d == id)));
+
+    let trash_ids: Vec<String> = doc_ids[9..12].to_vec();
+    for id in &trash_ids {
+        assert_eq!(
+            dispatch(&vault, "memories.delete", &json!({"id": id}))["ok"],
+            true
+        );
+    }
+    let trash_page_0 = dispatch(&vault, "storage.deleted", &json!({"limit": 2, "offset": 0}));
+    let trash_page_1 = dispatch(&vault, "storage.deleted", &json!({"limit": 2, "offset": 2}));
+    let t0: Vec<&str> = trash_page_0["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    let t1: Vec<&str> = trash_page_1["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(t0.len(), 2);
+    assert_eq!(t1.len(), 1);
+    assert!(t0.iter().all(|id| !t1.contains(id)));
+
+    // Project context pages independently by offset for lazy UI rendering.
+    let ctx0 = dispatch(
+        &vault,
+        "project.context",
+        &json!({
+            "project_id": project_id,
+            "limit": 4,
+            "offset": 0,
+            "include_sensitive": true,
+            "include_locked": true
+        }),
+    );
+    let ctx1 = dispatch(
+        &vault,
+        "project.context",
+        &json!({
+            "project_id": project_id,
+            "limit": 4,
+            "offset": 4,
+            "include_sensitive": true,
+            "include_locked": true
+        }),
+    );
+    assert_eq!(ctx0["ok"], true, "{ctx0}");
+    assert_eq!(ctx1["ok"], true, "{ctx1}");
+    let c0: Vec<&str> = ctx0["data"]["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    let c1: Vec<&str> = ctx1["data"]["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(c0.len(), 4);
+    assert_eq!(c1.len(), 4);
+    assert!(c0.iter().all(|id| !c1.contains(id)));
+    assert!(ctx0["data"]["decisions"].as_array().unwrap().len() <= 4);
+    assert!(ctx1["data"]["decisions"].as_array().unwrap().len() <= 4);
+}
+
+#[test]
+fn deletion_operations_report_progress_and_cancel_before_commit() {
+    let dir = TempDir::new().unwrap();
+    let vault = Arc::new(open_vault(dir.path()));
+    let marker = dir.path().join("cancel-delete");
+
+    let project = dispatch(
+        &vault,
+        "projects.create",
+        &json!({"name": "Cancellable project"}),
+    );
+    assert_eq!(project["ok"], true, "{project}");
+    let project_id = project["data"]["id"].as_str().unwrap().to_string();
+    let memory = dispatch(
+        &vault,
+        "memories.capture",
+        &json!({
+            "title": "Project memory",
+            "content": "kept when project deletion is cancelled",
+            "project_id": project_id,
+            "run_processing": false
+        }),
+    );
+    assert_eq!(memory["ok"], true, "{memory}");
+    let memory_id = memory["data"]["id"].as_str().unwrap().to_string();
+
+    // Cancelling project deletion before commit preserves the project and its
+    // memory assignment, and records a cancelled operation.
+    fs::write(&marker, b"cancel").unwrap();
+    let cancelled_project = dispatch(
+        &vault,
+        "projects.delete",
+        &json!({
+            "id": project_id,
+            "operation_id": "project-delete-cancel",
+            "cancel_file": marker.to_string_lossy()
+        }),
+    );
+    assert_eq!(cancelled_project["ok"], false, "{cancelled_project}");
+    assert_eq!(cancelled_project["error"]["code"], "cancelled");
+    let project_op = dispatch(
+        &vault,
+        "operation.status",
+        &json!({"id": "project-delete-cancel"}),
+    );
+    assert_eq!(project_op["ok"], true, "{project_op}");
+    assert_eq!(project_op["data"]["status"], "cancelled");
+    let projects = dispatch(&vault, "projects.list", &json!({}));
+    assert!(projects["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["id"].as_str() == Some(project_id.as_str())));
+    let still_assigned = dispatch(&vault, "memories.get", &json!({"id": memory_id}));
+    assert_eq!(still_assigned["ok"], true, "{still_assigned}");
+    assert_eq!(
+        still_assigned["data"]["project_id"].as_str(),
+        Some(project_id.as_str())
+    );
+
+    fs::remove_file(&marker).unwrap();
+    let deleted_project = dispatch(
+        &vault,
+        "projects.delete",
+        &json!({
+            "id": project_id,
+            "operation_id": "project-delete-done"
+        }),
+    );
+    assert_eq!(deleted_project["ok"], true, "{deleted_project}");
+    assert_eq!(deleted_project["data"]["deleted"], true);
+    assert_eq!(deleted_project["data"]["memories_unassigned"], 1);
+    let project_done = dispatch(
+        &vault,
+        "operation.status",
+        &json!({"id": "project-delete-done"}),
+    );
+    assert_eq!(project_done["data"]["status"], "succeeded");
+    assert_eq!(project_done["data"]["percent"], 100.0);
+    assert_eq!(project_done["data"]["kind"], "project_delete");
+    let unassigned = dispatch(&vault, "memories.get", &json!({"id": memory_id}));
+    assert_eq!(unassigned["ok"], true, "{unassigned}");
+    assert!(unassigned["data"]["project_id"].is_null());
+
+    // Purge one trashed memory: cancelled first, then completed with progress.
+    assert_eq!(
+        dispatch(&vault, "memories.delete", &json!({"id": memory_id}))["ok"],
+        true
+    );
+    fs::write(&marker, b"cancel").unwrap();
+    let cancelled_purge = dispatch(
+        &vault,
+        "storage.purge_memory",
+        &json!({
+            "id": memory_id,
+            "operation_id": "purge-one-cancel",
+            "cancel_file": marker.to_string_lossy()
+        }),
+    );
+    assert_eq!(cancelled_purge["ok"], false, "{cancelled_purge}");
+    assert_eq!(cancelled_purge["error"]["code"], "cancelled");
+    let trashed = dispatch(&vault, "storage.deleted", &json!({}));
+    assert_eq!(trashed["data"].as_array().unwrap().len(), 1);
+    fs::remove_file(&marker).unwrap();
+    let purge_one = dispatch(
+        &vault,
+        "storage.purge_memory",
+        &json!({"id": memory_id, "operation_id": "purge-one-done"}),
+    );
+    assert_eq!(purge_one["ok"], true, "{purge_one}");
+    assert_eq!(purge_one["data"]["deleted_memories"], 1);
+    let purge_one_done = dispatch(&vault, "operation.status", &json!({"id": "purge-one-done"}));
+    assert_eq!(purge_one_done["data"]["status"], "succeeded");
+    assert_eq!(purge_one_done["data"]["percent"], 100.0);
+
+    // Empty trash cancels without deleting rows, then succeeds in one operation.
+    let mut trash_ids = Vec::new();
+    for i in 0..3 {
+        let res = dispatch(
+            &vault,
+            "memories.capture",
+            &json!({
+                "title": format!("Trash {i}"),
+                "content": "will be permanently purged",
+                "run_processing": false
+            }),
+        );
+        let id = res["data"]["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            dispatch(&vault, "memories.delete", &json!({"id": id}))["ok"],
+            true
+        );
+        trash_ids.push(id);
+    }
+    fs::write(&marker, b"cancel").unwrap();
+    let cancelled_trash = dispatch(
+        &vault,
+        "storage.purge_deleted",
+        &json!({
+            "operation_id": "purge-trash-cancel",
+            "cancel_file": marker.to_string_lossy()
+        }),
+    );
+    assert_eq!(cancelled_trash["ok"], false, "{cancelled_trash}");
+    assert_eq!(cancelled_trash["error"]["code"], "cancelled");
+    let trashed = dispatch(&vault, "storage.deleted", &json!({}));
+    assert_eq!(trashed["data"].as_array().unwrap().len(), 3);
+    fs::remove_file(&marker).unwrap();
+    let purge_trash = dispatch(
+        &vault,
+        "storage.purge_deleted",
+        &json!({"operation_id": "purge-trash-done"}),
+    );
+    assert_eq!(purge_trash["ok"], true, "{purge_trash}");
+    assert_eq!(purge_trash["data"]["deleted_memories"], 3);
+    let purge_trash_done = dispatch(
+        &vault,
+        "operation.status",
+        &json!({"id": "purge-trash-done"}),
+    );
+    assert_eq!(purge_trash_done["data"]["status"], "succeeded");
+    assert_eq!(purge_trash_done["data"]["percent"], 100.0);
+    let empty_trash = dispatch(&vault, "storage.deleted", &json!({}));
+    assert!(empty_trash["data"].as_array().unwrap().is_empty());
+    let op_list = dispatch(&vault, "operation.list", &json!({}));
+    assert_eq!(op_list["ok"], true, "{op_list}");
+    assert!(op_list["data"].as_array().unwrap().len() >= 5);
+
+    // Invalid operation IDs are rejected rather than silently converted.
+    let bad = dispatch(
+        &vault,
+        "storage.purge_deleted",
+        &json!({"operation_id": "contains spaces!"}),
+    );
+    assert_eq!(bad["ok"], false, "{bad}");
+    assert_eq!(bad["error"]["code"], "invalid_input");
+}
+
+#[test]
+fn read_api_defaults_exclude_locked_and_sensitive_memories() {
+    let dir = TempDir::new().unwrap();
+    let vault = Arc::new(open_vault(dir.path()));
+    let project = vault
+        .create_project("Default privacy project", "", "#8B5CF6", "user")
+        .unwrap();
+    let normal = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Normal readable".into(),
+                content: "Visible default note with sharedtoken.".into(),
+                project_id: Some(project.id.clone()),
+                tags: vec!["visible-tag".into()],
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    let locked = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Locked private".into(),
+                content: "Locked default exclusion note with sharedtoken.".into(),
+                project_id: Some(project.id.clone()),
+                tags: vec!["locked-tag".into()],
+                locked: true,
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    let sensitive = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Sensitive private".into(),
+                content: "Sensitive default exclusion note with sharedtoken.".into(),
+                project_id: Some(project.id.clone()),
+                tags: vec!["sensitive-tag".into()],
+                sensitivity: Some("sensitive".into()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    vault
+        .add_relationship(
+            &normal.summary.id,
+            &locked.summary.id,
+            "relates_to",
+            "locked link",
+            true,
+            "user",
+        )
+        .unwrap();
+    vault
+        .add_relationship(
+            &normal.summary.id,
+            &sensitive.summary.id,
+            "relates_to",
+            "sensitive link",
+            true,
+            "user",
+        )
+        .unwrap();
+
+    // A graph request that omits include_locked/include_sensitive must not
+    // expose either protected memory.
+    let graph = dispatch(
+        &vault,
+        "graph",
+        &json!({"scope": "project", "project_id": project.id}),
+    );
+    assert_eq!(graph["ok"], true, "{graph}");
+    let node_ids: Vec<&str> = graph["data"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert!(node_ids.contains(&normal.summary.id.as_str()));
+    assert!(!node_ids.contains(&locked.summary.id.as_str()));
+    assert!(!node_ids.contains(&sensitive.summary.id.as_str()));
+
+    // Project context defaults follow the same private-by-default rule,
+    // including tag metadata and assembled context text.
+    let ctx = dispatch(
+        &vault,
+        "project.context",
+        &json!({"project_id": project.id}),
+    );
+    assert_eq!(ctx["ok"], true, "{ctx}");
+    let ctx_ids: Vec<&str> = ctx["data"]["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ctx_ids, vec![normal.summary.id.as_str()]);
+    let tag_names: Vec<&str> = ctx["data"]["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(tag_names.contains(&"visible-tag"));
+    assert!(!tag_names.contains(&"locked-tag"));
+    assert!(!tag_names.contains(&"sensitive-tag"));
+    assert!(!ctx["data"]["context_text"]
+        .as_str()
+        .unwrap()
+        .contains("Locked private"));
+
+    // Relationship lookups reject protected targets by default and filter
+    // edges to protected memories out of normal results.
+    let locked_lookup = dispatch(
+        &vault,
+        "relationships.find",
+        &json!({"memory_id": locked.summary.id}),
+    );
+    assert_eq!(locked_lookup["ok"], false);
+    assert_eq!(locked_lookup["error"]["code"], "forbidden");
+    let sensitive_lookup = dispatch(
+        &vault,
+        "relationships.find",
+        &json!({"memory_id": sensitive.summary.id}),
+    );
+    assert_eq!(sensitive_lookup["ok"], false);
+    let normal_lookup = dispatch(
+        &vault,
+        "relationships.find",
+        &json!({"memory_id": normal.summary.id}),
+    );
+    assert_eq!(normal_lookup["ok"], true, "{normal_lookup}");
+    assert!(normal_lookup["data"]["relationships"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(normal_lookup["data"]["related_memories"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 }

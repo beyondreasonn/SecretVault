@@ -23,8 +23,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import com.secretvault.app.data.ApiException
+import com.secretvault.app.data.OperationProgress
 import com.secretvault.app.data.VaultRepository
 import com.secretvault.app.data.arr
 import com.secretvault.app.data.obj
@@ -32,33 +37,93 @@ import com.secretvault.app.data.objects
 import com.secretvault.app.data.str
 import org.json.JSONObject
 
+private const val SEARCH_PAGE_SIZE = 50
+
 /** Screen 6 of 17: Search. Hybrid encrypted retrieval with clear result scores. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onBack: (() -> Unit)? = null) {
     val scope = rememberCoroutineScope()
     val runner = remember { ActionRunner(scope) }
+    val moreRunner = remember { ActionRunner(scope) }
     var query by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf("hybrid") }
     var includeSensitive by remember { mutableStateOf(false) }
     var project by remember { mutableStateOf("") }
     var showProject by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var hasMore by remember { mutableStateOf(false) }
     var searched by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var result by remember { mutableStateOf<JSONObject?>(null) }
+    var hits by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var activeQuery by remember { mutableStateOf<JSONObject?>(null) }
+    var progress by remember { mutableStateOf<OperationProgress?>(null) }
+    var activeOpId by remember { mutableStateOf<String?>(null) }
 
     fun doSearch() {
-        if (query.isBlank()) return
+        if (query.isBlank() || loading || loadingMore) return
+        moreRunner.cancel()
         runner.run({ loading = it }, { error = it }) {
+            val opId = repo.newOperationId("search")
+            activeOpId = opId
             val args = JSONObject()
                 .put("query", query)
                 .put("mode", mode)
-                .put("limit", 20)
                 .put("include_sensitive", includeSensitive)
             if (project.isNotBlank()) args.put("project", project.trim())
-            result = repo.call("search", args)
-            searched = true
+            activeQuery = args
+            try {
+                val res = repo.callTracked(
+                    "search",
+                    JSONObject(args.toString()).put("limit", SEARCH_PAGE_SIZE).put("offset", 0),
+                    opId,
+                ) { p -> progress = p }
+                val page = res.arr("hits").objects()
+                hits = page
+                result = res
+                searched = true
+                hasMore = page.size >= SEARCH_PAGE_SIZE
+            } catch (e: ApiException) {
+                if (e.code == "cancelled") {
+                    error = "Search cancelled."
+                } else {
+                    throw e
+                }
+            } finally {
+                progress = null
+                activeOpId = null
+            }
+        }
+    }
+
+    fun loadMoreHits() {
+        val base = activeQuery ?: return
+        if (loading || loadingMore || !hasMore) return
+        moreRunner.run({ loadingMore = it }, { error = it }) {
+            val opId = repo.newOperationId("search_more")
+            activeOpId = opId
+            try {
+                val res = repo.callTracked(
+                    "search",
+                    JSONObject(base.toString()).put("limit", SEARCH_PAGE_SIZE).put("offset", hits.size),
+                    opId,
+                ) { p -> progress = p }
+                val page = res.arr("hits").objects()
+                hits = hits + page
+                result = res
+                hasMore = page.size >= SEARCH_PAGE_SIZE
+            } catch (e: ApiException) {
+                if (e.code == "cancelled") {
+                    error = "Search cancelled."
+                } else {
+                    throw e
+                }
+            } finally {
+                progress = null
+                activeOpId = null
+            }
         }
     }
 
@@ -68,11 +133,13 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onBack: 
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
+                val privacyMask = if (privacyHidden()) PasswordVisualTransformation() else VisualTransformation.None
                 SvSearchField(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = "Search memories and source references",
                     onSearch = { doSearch() },
+                    visualTransformation = privacyMask,
                 )
                 Spacer(Modifier.height(10.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -91,7 +158,7 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onBack: 
                         onClick = { includeSensitive = !includeSensitive },
                     )
                     SvFilterChip(
-                        text = if (project.isBlank()) "Project" else "Project · ${project.take(12)}",
+                        text = if (project.isBlank()) "Project" else "Project · ${privateText(project).take(12)}",
                         selected = project.isNotBlank(),
                         color = Cyan,
                         onClick = { showProject = !showProject },
@@ -107,10 +174,22 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onBack: 
                 }
                 if (showProject) {
                     Spacer(Modifier.height(8.dp))
-                    SvTextField(project, { project = it }, "Project name (optional)")
+                    SvTextField(project, { project = it }, "Project name (optional)", visualTransformation = privacyMask)
                 }
                 Spacer(Modifier.height(10.dp))
-                PrimaryButton("Search", modifier = Modifier.fillMaxWidth(), loading = loading, onClick = { doSearch() })
+                PrimaryButton("Search", modifier = Modifier.fillMaxWidth(), loading = loading || loadingMore, onClick = { doSearch() })
+                if (loading || loadingMore) {
+                    Spacer(Modifier.height(8.dp))
+                    OperationProgressCard(
+                        progress = progress,
+                        title = "Searching encrypted vault",
+                        onCancel = {
+                            activeOpId?.let { id ->
+                                scope.launch { runCatching { repo.cancelOperation(id) } }
+                            }
+                        },
+                    )
+                }
                 ErrorBanner(error) { error = null }
                 val r = result
                 if (r != null && searched) {
@@ -120,7 +199,7 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onBack: 
                             IconTile(icon = SvIcons.search, tint = TilePurple, size = 34.dp, iconSize = 17.dp, corner = 11.dp)
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    "${r.arr("hits").length()} hit${if (r.arr("hits").length() == 1) "" else "s"}",
+                                    "${hits.size} hit${if (hits.size == 1) "" else "s"}${if (hasMore) "+" else ""}",
                                     style = MaterialTheme.typography.titleMedium,
                                 )
                                 Text(
@@ -138,7 +217,6 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onBack: 
                     SkeletonList(3)
                 }
             }
-            val hits = result?.arr("hits")?.objects().orEmpty()
             if (searched && hits.isEmpty() && !loading) {
                 item {
                     EmptyState(
@@ -157,7 +235,7 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onBack: 
                     )
                 }
             }
-            items(hits, key = { it.obj("memory").str("id") + it.optDouble("score") }) { hit ->
+            items(hits, key = { it.obj("memory").str("id") }) { hit ->
                 val m = hit.obj("memory")
                 val kind = m.str("kind", "note")
                 GlassCard(onClick = { onOpenMemory(m.str("id")) }, accent = layerColor(m.str("layer")), padding = 12.dp) {
@@ -165,14 +243,14 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onBack: 
                         IconTile(icon = kindIcon(kind), tint = kindColor(kind), size = 42.dp, iconSize = 21.dp, corner = 13.dp)
                         Column(Modifier.weight(1f)) {
                             Text(
-                                m.str("title"),
+                                privateTextOr(m.str("title"), "Untitled"),
                                 style = MaterialTheme.typography.titleMedium,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                hit.str("snippet"),
+                                privateText(hit.str("snippet")),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 3,
@@ -186,7 +264,7 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onBack: 
                                 Pill(m.str("layer").replace('_', ' '), layerColor(m.str("layer")))
                             }
                             val src = hit.obj("source")
-                            val label = "Source: ${src.str("source_type")} ${src.str("source_ref")}".trim()
+                            val label = privateText("Source: ${src.str("source_type")} ${src.str("source_ref")}".trim())
                             if (label != "Source:") {
                                 Spacer(Modifier.height(5.dp))
                                 Text(
@@ -200,6 +278,11 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onBack: 
                         }
                         SvIcon(SvIcons.chevron_right, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                }
+            }
+            if (hasMore) {
+                item {
+                    LoadMoreButton("Load more results", hits.size, loadingMore) { loadMoreHits() }
                 }
             }
             item { Spacer(Modifier.height(20.dp)) }

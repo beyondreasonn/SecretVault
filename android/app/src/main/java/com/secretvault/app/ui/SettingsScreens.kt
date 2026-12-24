@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,6 +48,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.secretvault.app.data.ApiException
+import com.secretvault.app.data.OperationProgress
 import com.secretvault.app.data.VaultRepository
 import com.secretvault.app.data.objects
 import com.secretvault.app.data.str
@@ -68,6 +72,7 @@ fun loadSettings(context: Context): AppSettings {
         hapticsEnabled = p.getBoolean("haptics", true),
         largeText = p.getBoolean("large_text", false),
         reduceMotion = p.getBoolean("reduce_motion", false),
+        privacyMode = p.getBoolean("privacy_mode", true),
     )
 }
 
@@ -82,6 +87,7 @@ fun saveSettings(context: Context, settings: AppSettings) {
         .putBoolean("haptics", settings.hapticsEnabled)
         .putBoolean("large_text", settings.largeText)
         .putBoolean("reduce_motion", settings.reduceMotion)
+        .putBoolean("privacy_mode", settings.privacyMode)
         .apply()
 }
 
@@ -170,6 +176,11 @@ fun AccountSettingsScreen(
                 ToggleRow("Reduce motion", "Minimize animations", settings.reduceMotion) {
                     update(settings.copy(reduceMotion = it))
                 }
+                ToggleRow(
+                    "Privacy mode",
+                    "Masks memory text, previews and connection details by default. Reveal with the eye button; reveal resets when you leave the app.",
+                    settings.privacyMode,
+                ) { update(settings.copy(privacyMode = it)) }
                 if (settings.hapticsEnabled) {
                     Spacer(Modifier.height(8.dp))
                     SecondaryButton("Test haptic", modifier = Modifier.fillMaxWidth()) {
@@ -252,12 +263,18 @@ fun AccountSettingsScreen(
     }
 }
 
+private const val AUDIT_PAGE_SIZE = 50
+private const val STORAGE_PAGE_SIZE = 50
+
 /** Screen 15 of 17: Security settings. Encryption model, audit log and wipe. */
 @Composable
 fun SecurityScreen(repo: VaultRepository, onBack: () -> Unit, onWiped: () -> Unit) {
     val scope = rememberCoroutineScope()
     val runner = remember { ActionRunner(scope) }
+    val moreRunner = remember { ActionRunner(scope) }
     var loading by remember { mutableStateOf(true) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var auditHasMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var audit by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var stats by remember { mutableStateOf<JSONObject?>(null) }
@@ -266,9 +283,32 @@ fun SecurityScreen(repo: VaultRepository, onBack: () -> Unit, onWiped: () -> Uni
     var showAllAudit by remember { mutableStateOf(false) }
 
     fun load() {
+        moreRunner.cancel()
+        loadingMore = false
         runner.run({ loading = it }, { error = it }) {
-            audit = repo.callArray("audit.list", JSONObject().put("limit", 200)).objects()
+            val page = repo.callArray(
+                "audit.list",
+                JSONObject().put("limit", AUDIT_PAGE_SIZE).put("offset", 0),
+            ).objects()
+            audit = page
+            auditHasMore = page.size >= AUDIT_PAGE_SIZE
             stats = repo.call("storage.stats")
+        }
+    }
+
+    fun loadMoreAudit() {
+        if (loading || loadingMore || !auditHasMore) return
+        moreRunner.run({ loadingMore = it }, { error = it }) {
+            val page = repo.callArray(
+                "audit.list",
+                JSONObject().put("limit", AUDIT_PAGE_SIZE).put("offset", audit.size),
+            ).objects()
+            if (page.isEmpty()) {
+                auditHasMore = false
+            } else {
+                audit = audit + page
+                auditHasMore = page.size >= AUDIT_PAGE_SIZE
+            }
         }
     }
     LaunchedEffect(Unit) { load() }
@@ -279,81 +319,89 @@ fun SecurityScreen(repo: VaultRepository, onBack: () -> Unit, onWiped: () -> Uni
         onBack = onBack,
         actions = { SvGlassIconButton(icon = SvIcons.refresh, contentDescription = "Refresh security data", onClick = { load() }) },
     ) { padding ->
-        Column(
+        val s = stats
+        val visibleAudit = if (showAllAudit) audit else audit.take(5)
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
         ) {
-            ErrorBanner(error) { error = null }
-            Box(modifier = Modifier.fillMaxWidth()) {
-                HeroGlow(modifier = Modifier.size(170.dp).align(Alignment.TopEnd), color = Violet)
-                GlassCard(accent = Violet, padding = 16.dp) {
-                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                        val compact = maxWidth < 320.dp || LocalDensity.current.fontScale > 1.35f
-                        if (compact) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                ShieldIllustration(modifier = Modifier.size(84.dp))
-                                SecurityHeroCopy()
-                            }
-                        } else {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ShieldIllustration(modifier = Modifier.size(104.dp))
-                                SecurityHeroCopy(Modifier.weight(1f))
+            item {
+                ErrorBanner(error) { error = null }
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    HeroGlow(modifier = Modifier.size(170.dp).align(Alignment.TopEnd), color = Violet)
+                    GlassCard(accent = Violet, padding = 16.dp) {
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            val compact = maxWidth < 320.dp || LocalDensity.current.fontScale > 1.35f
+                            if (compact) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    ShieldIllustration(modifier = Modifier.size(84.dp))
+                                    SecurityHeroCopy()
+                                }
+                            } else {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    ShieldIllustration(modifier = Modifier.size(104.dp))
+                                    SecurityHeroCopy(Modifier.weight(1f))
+                                }
                             }
                         }
                     }
                 }
             }
 
-            val s = stats
             if (s != null) {
-                Spacer(Modifier.height(12.dp))
-                SecurityStatTiles(
-                    listOf(
-                        SecurityStat("Encrypted files", s.optInt("attachment_count").toString(), Cyan, SvIcons.attach),
-                        SecurityStat("Memories", s.optInt("memory_count").toString(), VioletBright, SvIcons.notes),
-                        SecurityStat("Projects", s.optInt("project_count").toString(), Mint, SvIcons.folder_managed),
-                    ),
-                )
-                Spacer(Modifier.height(10.dp))
-                GlassCard(padding = 12.dp) {
-                    MetaRow("Database", formatBytes(s.optLong("db_bytes")))
-                    MetaRow("Attachments", formatBytes(s.optLong("attachments_bytes")))
+                item {
+                    Spacer(Modifier.height(12.dp))
+                    SecurityStatTiles(
+                        listOf(
+                            SecurityStat("Encrypted files", s.optInt("attachment_count").toString(), Cyan, SvIcons.attach),
+                            SecurityStat("Memories", s.optInt("memory_count").toString(), VioletBright, SvIcons.notes),
+                            SecurityStat("Projects", s.optInt("project_count").toString(), Mint, SvIcons.folder_managed),
+                        ),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    GlassCard(padding = 12.dp) {
+                        MetaRow("Database", formatBytes(s.optLong("db_bytes")))
+                        MetaRow("Attachments", formatBytes(s.optLong("attachments_bytes")))
+                    }
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
-            CollapsibleCard(
-                title = "Security model",
-                subtitle = "XChaCha20-Poly1305 · HKDF-SHA256 · Android Keystore",
-                icon = SvIcons.encrypted,
-                iconTint = Violet,
-                accent = Violet,
-                initiallyExpanded = false,
-            ) {
-                Text(
-                    "Fields are encrypted at rest with XChaCha20-Poly1305 and HKDF-SHA256 keys. Android Keystore wraps the vault key. Audit entries omit memory content and query text.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            item {
+                Spacer(Modifier.height(10.dp))
+                CollapsibleCard(
+                    title = "Security model",
+                    subtitle = "XChaCha20-Poly1305 · HKDF-SHA256 · Android Keystore",
+                    icon = SvIcons.encrypted,
+                    iconTint = Violet,
+                    accent = Violet,
+                    initiallyExpanded = false,
+                ) {
+                    Text(
+                        "Fields are encrypted at rest with XChaCha20-Poly1305 and HKDF-SHA256 keys. Android Keystore wraps the vault key. Audit entries omit memory content and query text.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
-            SectionHeader(
-                "Audit log (${audit.size})",
-                actionLabel = if (audit.size > 5) (if (showAllAudit) "Show less" else "Show all") else null,
-                onAction = if (audit.size > 5) ({ showAllAudit = !showAllAudit }) else null,
-            )
-            if (loading && audit.isEmpty()) {
-                SkeletonList(2)
-                LoadingRow("Loading audit log…")
+            item {
+                val canExpandAudit = audit.size > 5 || auditHasMore
+                SectionHeader(
+                    "Audit log (${audit.size}${if (auditHasMore) "+" else ""})",
+                    actionLabel = if (canExpandAudit) (if (showAllAudit) "Show less" else "Show all") else null,
+                    onAction = if (canExpandAudit) ({ showAllAudit = !showAllAudit }) else null,
+                )
+                if (loading && audit.isEmpty()) {
+                    SkeletonList(2)
+                    LoadingRow("Loading audit log…")
+                }
+                if (!loading && audit.isEmpty()) {
+                    EmptyState("No audit entries", "Actions appear here as you use the vault and AI clients.", icon = SvIcons.receipt)
+                }
             }
-            if (!loading && audit.isEmpty()) {
-                EmptyState("No audit entries", "Actions appear here as you use the vault and AI clients.", icon = SvIcons.receipt)
-            }
-            val visibleAudit = if (showAllAudit) audit.take(60) else audit.take(5)
-            visibleAudit.forEach { entry ->
+            items(visibleAudit, key = { "audit-${it.optLong("id")}" }) { entry ->
                 val fromAi = entry.str("actor").startsWith("mcp:")
                 GlassCard(accent = if (fromAi) Amber else Violet, padding = 12.dp) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -392,32 +440,44 @@ fun SecurityScreen(repo: VaultRepository, onBack: () -> Unit, onWiped: () -> Uni
                 }
                 Spacer(Modifier.height(8.dp))
             }
-            if (!showAllAudit && audit.size > 5) {
-                Text(
-                    "+ ${audit.size - 5} more entries in the local log",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 4.dp),
-                )
-            }
-
-            SectionHeader("Danger zone")
-            GlassCard(accent = Rose, padding = 16.dp) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    IconTile(icon = SvIcons.delete_forever, tint = Rose, size = 42.dp, iconSize = 21.dp, corner = 13.dp)
-                    Column(Modifier.weight(1f)) {
-                        Text("Delete local vault & key", style = MaterialTheme.typography.titleMedium, color = Rose)
-                        Text(
-                            "Wipes all local data, tokens and the Keystore-wrapped key. Exported backups are not affected. This cannot be undone.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+            item {
+                if (showAllAudit && auditHasMore) {
+                    LoadMoreButton("Load more audit entries", audit.size, loadingMore) { loadMoreAudit() }
+                    Spacer(Modifier.height(8.dp))
                 }
-                Spacer(Modifier.height(10.dp))
-                SecondaryButton("Wipe local vault", modifier = Modifier.fillMaxWidth()) { showWipe = true }
+                if (!showAllAudit && (audit.size > 5 || auditHasMore)) {
+                    Text(
+                        if (audit.size > 5 && auditHasMore) {
+                            "+ ${audit.size - 5} more loaded entries · more available in the local log"
+                        } else if (audit.size > 5) {
+                            "+ ${audit.size - 5} more entries in the local log"
+                        } else {
+                            "More entries available in the local log"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                }
+
+                SectionHeader("Danger zone")
+                GlassCard(accent = Rose, padding = 16.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        IconTile(icon = SvIcons.delete_forever, tint = Rose, size = 42.dp, iconSize = 21.dp, corner = 13.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text("Delete local vault & key", style = MaterialTheme.typography.titleMedium, color = Rose)
+                            Text(
+                                "Wipes all local data, tokens and the Keystore-wrapped key. Exported backups are not affected. This cannot be undone.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    SecondaryButton("Wipe local vault", modifier = Modifier.fillMaxWidth()) { showWipe = true }
+                }
+                Spacer(Modifier.height(24.dp))
             }
-            Spacer(Modifier.height(24.dp))
         }
     }
 
@@ -460,7 +520,13 @@ fun StorageScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val runner = remember { ActionRunner(scope) }
+    val moreAttachmentsRunner = remember { ActionRunner(scope) }
+    val moreDeletedRunner = remember { ActionRunner(scope) }
     var loading by remember { mutableStateOf(true) }
+    var loadingMoreAttachments by remember { mutableStateOf(false) }
+    var loadingMoreDeleted by remember { mutableStateOf(false) }
+    var attachmentsHasMore by remember { mutableStateOf(false) }
+    var deletedHasMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var stats by remember { mutableStateOf<JSONObject?>(null) }
     var attachments by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
@@ -473,20 +539,78 @@ fun StorageScreen(
     var showDeleteAll by remember { mutableStateOf(false) }
     var pendingAttachment by remember { mutableStateOf<JSONObject?>(null) }
     var pendingTrash by remember { mutableStateOf<JSONObject?>(null) }
+    var progress by remember { mutableStateOf<OperationProgress?>(null) }
+    var activeOpId by remember { mutableStateOf<String?>(null) }
+    var cancelling by remember { mutableStateOf(false) }
+
+    fun cancelActive() {
+        if (cancelling) return
+        cancelling = true
+        activeOpId?.let { id ->
+            scope.launch { runCatching { repo.cancelOperation(id) } }
+        }
+    }
 
     fun measureCache(): Long = context.cacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
     fun load() {
+        moreAttachmentsRunner.cancel()
+        moreDeletedRunner.cancel()
+        loadingMoreAttachments = false
+        loadingMoreDeleted = false
         runner.run({ loading = it }, { error = it }) {
             stats = repo.call("storage.stats")
-            attachments = repo.callArray("storage.attachments", JSONObject().put("limit", 100)).objects()
-            deleted = repo.callArray("storage.deleted", JSONObject().put("limit", 100)).objects()
+            val attachmentPage = repo.callArray(
+                "storage.attachments",
+                JSONObject().put("limit", STORAGE_PAGE_SIZE).put("offset", 0),
+            ).objects()
+            attachments = attachmentPage
+            attachmentsHasMore = attachmentPage.size >= STORAGE_PAGE_SIZE
+            val deletedPage = repo.callArray(
+                "storage.deleted",
+                JSONObject().put("limit", STORAGE_PAGE_SIZE).put("offset", 0),
+            ).objects()
+            deleted = deletedPage
+            deletedHasMore = deletedPage.size >= STORAGE_PAGE_SIZE
             cacheBytes = withContext(Dispatchers.IO) { measureCache() }
+        }
+    }
+
+    fun loadMoreAttachments() {
+        if (loading || loadingMoreAttachments || !attachmentsHasMore) return
+        moreAttachmentsRunner.run({ loadingMoreAttachments = it }, { error = it }) {
+            val page = repo.callArray(
+                "storage.attachments",
+                JSONObject().put("limit", STORAGE_PAGE_SIZE).put("offset", attachments.size),
+            ).objects()
+            if (page.isEmpty()) {
+                attachmentsHasMore = false
+            } else {
+                attachments = attachments + page
+                attachmentsHasMore = page.size >= STORAGE_PAGE_SIZE
+            }
+        }
+    }
+
+    fun loadMoreDeleted() {
+        if (loading || loadingMoreDeleted || !deletedHasMore) return
+        moreDeletedRunner.run({ loadingMoreDeleted = it }, { error = it }) {
+            val page = repo.callArray(
+                "storage.deleted",
+                JSONObject().put("limit", STORAGE_PAGE_SIZE).put("offset", deleted.size),
+            ).objects()
+            if (page.isEmpty()) {
+                deletedHasMore = false
+            } else {
+                deleted = deleted + page
+                deletedHasMore = page.size >= STORAGE_PAGE_SIZE
+            }
         }
     }
     LaunchedEffect(Unit) { load() }
 
     fun perform(message: String, block: suspend () -> String) {
+        if (busy) return
         scope.launch {
             busy = true
             error = null
@@ -502,6 +626,43 @@ fun StorageScreen(
         }
     }
 
+    fun startTracked(
+        op: String,
+        args: JSONObject,
+        onDone: (JSONObject) -> String,
+        onFinally: () -> Unit = {},
+    ) {
+        if (busy) return
+        scope.launch {
+            busy = true
+            error = null
+            info = null
+            progress = null
+            cancelling = false
+            val opId = repo.newOperationId(op)
+            activeOpId = opId
+            try {
+                val res = repo.callTracked(op, args, opId) { p -> progress = p }
+                info = onDone(res)
+                load()
+            } catch (e: ApiException) {
+                if (e.code == "cancelled") {
+                    info = "Cancelled. Nothing was committed."
+                } else {
+                    error = e.message ?: "Storage action failed"
+                }
+            } catch (e: Exception) {
+                error = e.message ?: "Storage action failed"
+            } finally {
+                busy = false
+                progress = null
+                activeOpId = null
+                cancelling = false
+                onFinally()
+            }
+        }
+    }
+
     SvScaffold(
         title = "Storage",
         subtitle = "Local encrypted data",
@@ -510,98 +671,111 @@ fun StorageScreen(
             SvGlassIconButton(icon = SvIcons.refresh, contentDescription = "Refresh storage", onClick = { load() })
         },
     ) { padding ->
-        Column(
+        val s = stats
+        val totalFiles = (s?.optInt("attachment_count") ?: 0).coerceAtLeast(attachments.size)
+        val totalDeleted = (s?.optInt("deleted_memory_count") ?: 0).coerceAtLeast(deleted.size)
+        val kindRows = s?.optJSONArray("by_kind")?.let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+        }.orEmpty()
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
         ) {
-            ErrorBanner(error) { error = null }
-            if (info != null) {
-                GlassCard(accent = Mint, padding = 12.dp) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        IconTile(icon = SvIcons.check_circle, tint = Mint, size = 34.dp, iconSize = 18.dp, corner = 11.dp)
-                        Text(info!!, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-            }
-            val s = stats
-            if (s != null) {
-                val dbBytes = s.optLong("db_bytes").coerceAtLeast(0)
-                val attachmentBytes = s.optLong("attachments_bytes").coerceAtLeast(0)
-                val totalBytes = s.optLong("total_bytes").coerceAtLeast(dbBytes + attachmentBytes)
-                GlassCard(accent = Cyan, padding = 16.dp) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        StorageRing(
-                            segments = listOf(
-                                dbBytes.toFloat() to Violet,
-                                attachmentBytes.toFloat() to Cyan,
-                                cacheBytes.toFloat() to Amber,
-                            ),
-                            centerTitle = formatBytes(totalBytes + cacheBytes),
-                            centerSubtitle = "on this phone",
-                            modifier = Modifier.size(124.dp),
-                        )
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            RingLegend("Vault database", formatBytes(dbBytes), Violet)
-                            RingLegend("Attachments", formatBytes(attachmentBytes), Cyan)
-                            RingLegend("Temp cache", formatBytes(cacheBytes), Amber)
+            item {
+                ErrorBanner(error) { error = null }
+                if (info != null) {
+                    GlassCard(accent = Mint, padding = 12.dp) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            IconTile(icon = SvIcons.check_circle, tint = Mint, size = 34.dp, iconSize = 18.dp, corner = 11.dp)
+                            Text(info!!, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Vault data is permanent until you delete an item or wipe the vault. Cache is temporary staging only.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Spacer(Modifier.height(10.dp))
                 }
-                Spacer(Modifier.height(10.dp))
-                SecurityStatTiles(
-                    listOf(
-                        SecurityStat("Memories", s.optInt("memory_count").toString(), VioletBright, SvIcons.notes),
-                        SecurityStat("Files", s.optInt("attachment_count").toString(), Cyan, SvIcons.attach),
-                        SecurityStat("In trash", s.optInt("deleted_memory_count").toString(), Amber, SvIcons.delete),
-                    ),
-                )
-
-                // Temporary cache cleanup is clearly separated from permanent deletion.
-                Spacer(Modifier.height(10.dp))
-                SectionHeader("Temporary cache")
-                GlassCard(padding = 14.dp) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        IconTile(icon = SvIcons.clean, tint = Amber, size = 38.dp, iconSize = 19.dp, corner = 12.dp)
+                if (s != null) {
+                    val dbBytes = s.optLong("db_bytes").coerceAtLeast(0)
+                    val attachmentBytes = s.optLong("attachments_bytes").coerceAtLeast(0)
+                    val totalBytes = s.optLong("total_bytes").coerceAtLeast(dbBytes + attachmentBytes)
+                    GlassCard(accent = Cyan, padding = 16.dp) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            StorageRing(
+                                segments = listOf(
+                                    dbBytes.toFloat() to Violet,
+                                    attachmentBytes.toFloat() to Cyan,
+                                    cacheBytes.toFloat() to Amber,
+                                ),
+                                centerTitle = formatBytes(totalBytes + cacheBytes),
+                                centerSubtitle = "on this phone",
+                                modifier = Modifier.size(124.dp),
+                            )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                RingLegend("Vault database", formatBytes(dbBytes), Violet)
+                                RingLegend("Attachments", formatBytes(attachmentBytes), Cyan)
+                                RingLegend("Temp cache", formatBytes(cacheBytes), Amber)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
                         Text(
-                            "${formatBytes(cacheBytes)} of temporary export, import and preview files. Clearing this never removes vault memories or attachments.",
-                            style = MaterialTheme.typography.bodySmall,
+                            "Vault data is permanent until you delete an item or wipe the vault. Cache is temporary staging only.",
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    SecondaryButton("Clear temporary cache", Modifier.fillMaxWidth(), enabled = !busy) {
-                        showClearCache = true
+                    Spacer(Modifier.height(10.dp))
+                    SecurityStatTiles(
+                        listOf(
+                            SecurityStat("Memories", s.optInt("memory_count").toString(), VioletBright, SvIcons.notes),
+                            SecurityStat("Files", s.optInt("attachment_count").toString(), Cyan, SvIcons.attach),
+                            SecurityStat("In trash", s.optInt("deleted_memory_count").toString(), Amber, SvIcons.delete),
+                        ),
+                    )
+
+                    // Temporary cache cleanup is clearly separated from permanent deletion.
+                    Spacer(Modifier.height(10.dp))
+                    SectionHeader("Temporary cache")
+                    GlassCard(padding = 14.dp) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            IconTile(icon = SvIcons.clean, tint = Amber, size = 38.dp, iconSize = 19.dp, corner = 12.dp)
+                            Text(
+                                "${formatBytes(cacheBytes)} of temporary export, import and preview files. Clearing this never removes vault memories or attachments.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        SecondaryButton("Clear temporary cache", Modifier.fillMaxWidth(), enabled = !busy) {
+                            showClearCache = true
+                        }
+                    }
+                } else if (loading) {
+                    SkeletonList(3)
+                    LoadingRow("Measuring encrypted storage…")
+                }
+            }
+
+            if (s != null) {
+                item {
+                    // Individual stored attachments.
+                    SectionHeader("Stored files (${totalFiles})")
+                    if (attachments.isEmpty()) {
+                        Text(
+                            "No stored attachments.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 6.dp),
+                        )
                     }
                 }
-
-                // Individual stored attachments.
-                SectionHeader("Stored files (${attachments.size})")
-                if (attachments.isEmpty()) {
-                    Text(
-                        "No stored attachments.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 6.dp),
-                    )
-                }
-                attachments.take(30).forEach { file ->
+                items(attachments, key = { "file-${it.str("id")}" }) { file ->
                     GlassCard(padding = 12.dp) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             IconTile(icon = SvIcons.attach, tint = Cyan, size = 36.dp, iconSize = 18.dp, corner = 12.dp)
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    file.str("filename", "file"),
+                                    privateTextOr(file.str("filename"), "file"),
                                     style = MaterialTheme.typography.titleMedium,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
@@ -616,7 +790,7 @@ fun StorageScreen(
                             }
                             SvGlassIconButton(
                                 icon = SvIcons.delete,
-                                contentDescription = "Delete stored file ${file.str("filename")}",
+                                contentDescription = "Delete stored file",
                                 tint = Rose,
                                 onClick = { pendingAttachment = file },
                             )
@@ -624,43 +798,46 @@ fun StorageScreen(
                     }
                     Spacer(Modifier.height(6.dp))
                 }
-                if (attachments.size > 30) {
-                    Text(
-                        "Showing 30 largest files of ${attachments.size}.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                if (attachmentsHasMore) {
+                    item {
+                        Spacer(Modifier.height(4.dp))
+                        LoadMoreButton("Load more files", attachments.size, loadingMoreAttachments) {
+                            loadMoreAttachments()
+                        }
+                    }
                 }
 
                 // Soft-deleted memories can be restored or permanently purged.
-                SectionHeader(
-                    "Trash (${deleted.size})",
-                    actionLabel = if (deleted.isNotEmpty()) "Empty trash" else null,
-                    onAction = if (deleted.isNotEmpty()) ({ showEmptyTrash = true }) else null,
-                )
-                if (deleted.isEmpty()) {
-                    Text(
-                        "Deleted memories appear here until restored or permanently removed.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 6.dp),
+                item {
+                    SectionHeader(
+                        "Trash (${totalDeleted})",
+                        actionLabel = if (totalDeleted > 0 || deleted.isNotEmpty()) "Empty trash" else null,
+                        onAction = if (totalDeleted > 0 || deleted.isNotEmpty()) ({ showEmptyTrash = true }) else null,
                     )
+                    if (deleted.isEmpty()) {
+                        Text(
+                            "Deleted memories appear here until restored or permanently removed.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 6.dp),
+                        )
+                    }
                 }
-                deleted.take(30).forEach { item ->
+                items(deleted, key = { "trash-${it.str("id")}" }) { trashItem ->
                     GlassCard(padding = 12.dp) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             IconTile(icon = SvIcons.delete, tint = Amber, size = 36.dp, iconSize = 18.dp, corner = 12.dp)
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    item.str("title", "Deleted memory"),
+                                    privateTextOr(trashItem.str("title"), "Deleted memory"),
                                     style = MaterialTheme.typography.titleMedium,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                val files = item.optInt("attachment_count")
+                                val files = trashItem.optInt("attachment_count")
                                 Text(
-                                    "${item.str("kind", "note")} · ${item.str("layer", "raw")}" +
-                                        if (files > 0) " · $files file${if (files == 1) "" else "s"} (${formatBytes(item.optLong("attachment_bytes"))})" else "",
+                                    "${trashItem.str("kind", "note")} · ${trashItem.str("layer", "raw")}" +
+                                        if (files > 0) " · $files file${if (files == 1) "" else "s"} (${formatBytes(trashItem.optLong("attachment_bytes"))})" else "",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 2,
@@ -672,73 +849,77 @@ fun StorageScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             SecondaryButton("Restore", Modifier.weight(1f), enabled = !busy) {
                                 perform("Memory restored.") {
-                                    repo.call("memories.restore", JSONObject().put("id", item.str("id")))
+                                    repo.call("memories.restore", JSONObject().put("id", trashItem.str("id")))
                                     "Memory restored."
                                 }
                             }
                             SecondaryButton("Delete forever", Modifier.weight(1f), enabled = !busy) {
-                                pendingTrash = item
+                                pendingTrash = trashItem
                             }
                         }
                     }
                     Spacer(Modifier.height(6.dp))
                 }
+                if (deletedHasMore) {
+                    item {
+                        Spacer(Modifier.height(4.dp))
+                        LoadMoreButton("Load more trash", deleted.size, loadingMoreDeleted) { loadMoreDeleted() }
+                    }
+                }
 
                 // Optional compact breakdown, kept collapsed to reduce clutter.
-                val kindRows = s.optJSONArray("by_kind")?.let { arr ->
-                    (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-                }.orEmpty()
                 if (kindRows.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    CollapsibleCard(
-                        title = "Vault data breakdown",
-                        subtitle = "${s.optInt("project_count")} projects · ${s.optInt("memory_count")} active memories",
-                        icon = SvIcons.storage,
-                        iconTint = Violet,
-                        initiallyExpanded = false,
-                    ) {
-                        val maxCount = kindRows.maxOfOrNull { it.optInt("count") }?.coerceAtLeast(1) ?: 1
-                        kindRows.take(8).forEachIndexed { index, c ->
-                            val count = c.optInt("count")
-                            StorageBarRow(
-                                c.str("name", "note"),
-                                count,
-                                count.toFloat() / maxCount,
-                                SvPalette.allTones[index % SvPalette.allTones.size],
-                            )
+                    item {
+                        Spacer(Modifier.height(6.dp))
+                        CollapsibleCard(
+                            title = "Vault data breakdown",
+                            subtitle = "${s.optInt("project_count")} projects · ${s.optInt("memory_count")} active memories",
+                            icon = SvIcons.storage,
+                            iconTint = Violet,
+                            initiallyExpanded = false,
+                        ) {
+                            val maxCount = kindRows.maxOfOrNull { it.optInt("count") }?.coerceAtLeast(1) ?: 1
+                            kindRows.forEachIndexed { index, c ->
+                                val count = c.optInt("count")
+                                StorageBarRow(
+                                    c.str("name", "note"),
+                                    count,
+                                    count.toFloat() / maxCount,
+                                    SvPalette.allTones[index % SvPalette.allTones.size],
+                                )
+                            }
                         }
                     }
                 }
-            } else if (loading) {
-                SkeletonList(3)
-                LoadingRow("Measuring encrypted storage…")
             }
 
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                SecondaryButton("Backup & restore", Modifier.weight(1f), enabled = !busy, onClick = onOpenBackup)
-            }
+            item {
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    SecondaryButton("Backup & restore", Modifier.weight(1f), enabled = !busy, onClick = onOpenBackup)
+                }
 
-            // Permanent whole-app deletion. Deliberately distinct from cache cleanup.
-            SectionHeader("Danger zone")
-            GlassCard(accent = Rose, padding = 16.dp) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    IconTile(icon = SvIcons.delete_forever, tint = Rose, size = 40.dp, iconSize = 20.dp, corner = 13.dp)
-                    Column(Modifier.weight(1f)) {
-                        Text("Delete all app data", style = MaterialTheme.typography.titleMedium, color = Rose)
-                        Text(
-                            "Permanently destroys the vault, memories, attachments, tokens, keys, settings and cache on this phone. This is not cache cleanup. Exported backups are unaffected.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                // Permanent whole-app deletion. Deliberately distinct from cache cleanup.
+                SectionHeader("Danger zone")
+                GlassCard(accent = Rose, padding = 16.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        IconTile(icon = SvIcons.delete_forever, tint = Rose, size = 40.dp, iconSize = 20.dp, corner = 13.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text("Delete all app data", style = MaterialTheme.typography.titleMedium, color = Rose)
+                            Text(
+                                "Permanently destroys the vault, memories, attachments, tokens, keys, settings and cache on this phone. This is not cache cleanup. Exported backups are unaffected.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    SecondaryButton("Delete all app data", Modifier.fillMaxWidth(), enabled = !busy) {
+                        showDeleteAll = true
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-                SecondaryButton("Delete all app data", Modifier.fillMaxWidth(), enabled = !busy) {
-                    showDeleteAll = true
-                }
+                Spacer(Modifier.height(24.dp))
             }
-            Spacer(Modifier.height(24.dp))
         }
     }
 
@@ -765,17 +946,18 @@ fun StorageScreen(
 
     pendingAttachment?.let { file ->
         val name = file.str("filename", "file")
+        val displayName = privateTextOr(name, "file")
         DestructiveConfirmDialog(
             title = "Delete stored file?",
-            message = "Permanently deletes “$name” (${formatBytes(file.optLong("size"))}) and its encrypted file from this phone. The memory it belongs to stays in your vault. This cannot be undone.",
+            message = "Permanently deletes “$displayName” (${formatBytes(file.optLong("size"))}) and its encrypted file from this phone. The memory it belongs to stays in your vault. This cannot be undone.",
             confirmLabel = if (busy) "Deleting…" else "Delete file",
             ackLabel = "I understand this permanently removes the encrypted file.",
             busy = busy,
             onConfirm = {
                 pendingAttachment = null
-                perform("Deleted $name.") {
+                perform("Deleted stored file.") {
                     repo.call("attachments.delete", JSONObject().put("id", file.str("id")))
-                    "Deleted “$name”."
+                    "Deleted “$displayName”."
                 }
             },
             onDismiss = { pendingAttachment = null },
@@ -784,41 +966,53 @@ fun StorageScreen(
 
     pendingTrash?.let { item ->
         val title = item.str("title", "Deleted memory")
+        val displayTitle = privateTextOr(title, "Deleted memory")
         val files = item.optInt("attachment_count")
         DestructiveConfirmDialog(
             title = "Delete memory forever?",
-            message = "Permanently deletes “$title”" +
+            message = "Permanently deletes “$displayTitle”" +
                 (if (files > 0) " and its $files attached file${if (files == 1) "" else "s"} (${formatBytes(item.optLong("attachment_bytes"))})" else "") +
                 ". This cannot be undone.",
             confirmLabel = if (busy) "Deleting…" else "Delete forever",
             ackLabel = "I understand this memory cannot be restored.",
             busy = busy,
+            progress = progress,
+            onCancelProgress = { cancelActive() },
+            cancelling = cancelling,
             onConfirm = {
-                pendingTrash = null
-                perform("Deleted “$title” permanently.") {
-                    repo.call("storage.purge_memory", JSONObject().put("id", item.str("id")))
-                    "Deleted “$title” permanently."
-                }
+                if (busy) return@DestructiveConfirmDialog
+                startTracked(
+                    op = "storage.purge_memory",
+                    args = JSONObject().put("id", item.str("id")),
+                    onDone = { "Deleted “$displayTitle” permanently." },
+                    onFinally = { pendingTrash = null },
+                )
             },
-            onDismiss = { pendingTrash = null },
+            onDismiss = { if (!busy) pendingTrash = null },
         )
     }
 
     if (showEmptyTrash) {
+        val trashTotal = stats?.optInt("deleted_memory_count")?.coerceAtLeast(deleted.size) ?: deleted.size
         DestructiveConfirmDialog(
             title = "Empty trash?",
-            message = "Permanently deletes ${deleted.size} deleted memor${if (deleted.size == 1) "y" else "ies"} and all of their attached files. Active memories are untouched. This cannot be undone.",
+            message = "Permanently deletes $trashTotal deleted memor${if (trashTotal == 1) "y" else "ies"} and all of their attached files. Active memories are untouched. This cannot be undone.",
             confirmLabel = if (busy) "Emptying…" else "Empty trash",
             ackLabel = "I understand deleted memories and their files will be gone forever.",
             busy = busy,
+            progress = progress,
+            onCancelProgress = { cancelActive() },
+            cancelling = cancelling,
             onConfirm = {
-                showEmptyTrash = false
-                perform("Trash emptied.") {
-                    val res = repo.call("storage.purge_deleted")
-                    "Removed ${res.optInt("deleted_memories")} memories and ${res.optInt("deleted_attachments")} files."
-                }
+                if (busy) return@DestructiveConfirmDialog
+                startTracked(
+                    op = "storage.purge_deleted",
+                    args = JSONObject(),
+                    onDone = { res -> "Removed ${res.optInt("deleted_memories")} memories and ${res.optInt("deleted_attachments")} files." },
+                    onFinally = { showEmptyTrash = false },
+                )
             },
-            onDismiss = { showEmptyTrash = false },
+            onDismiss = { if (!busy) showEmptyTrash = false },
         )
     }
 

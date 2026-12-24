@@ -967,13 +967,10 @@ fn run_benchmark(count: usize, queries: usize) -> Result<(), String> {
     let mut graph_results = serde_json::Map::new();
     for (name, args) in [
         (
-            "project",
-            json!({"project": "Alpha", "max_nodes": 120, "include_sensitive": true}),
+            "project_full",
+            json!({"project": "Alpha", "include_sensitive": true}),
         ),
-        (
-            "global",
-            json!({"max_nodes": 120, "include_sensitive": true}),
-        ),
+        ("global_full", json!({"include_sensitive": true})),
     ] {
         let mut samples = Vec::with_capacity(10);
         let mut payload_bytes = 0usize;
@@ -1070,6 +1067,83 @@ fn run_benchmark(count: usize, queries: usize) -> Result<(), String> {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
+    // Streaming attachment and backup evidence: a 26 MiB attachment (above the
+    // old 25 MiB upload cap) is added, exported, backed up encrypted and
+    // imported into a fresh vault without holding the payload in SQLite.
+    let large_path = tmp.join("bench-large.bin");
+    {
+        use std::io::Write as _;
+        let mut f = fs::File::create(&large_path).map_err(|e| e.to_string())?;
+        let mut state: u64 = 0xD1B5_4A32_D192_ED03;
+        let mut block = vec![0u8; 1024 * 1024];
+        let total_blocks = 26usize;
+        for _ in 0..total_blocks {
+            for b in block.iter_mut() {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                *b = (state & 0xff) as u8;
+            }
+            f.write_all(&block).map_err(|e| e.to_string())?;
+        }
+        f.sync_all().ok();
+    }
+    let large_bytes = fs::metadata(&large_path).map(|m| m.len()).unwrap_or(0);
+    let first_memory_id = ids.first().cloned().unwrap_or_default();
+    let stream_add_start = Instant::now();
+    let stream_add_res = dispatch(
+        &vault,
+        "attachments.add",
+        &json!({
+            "memory_id": first_memory_id,
+            "path": large_path,
+            "filename": "bench-large.bin",
+            "mime": "application/octet-stream",
+            "operation_id": "bench-large-attach"
+        }),
+    );
+    let stream_add_ms = stream_add_start.elapsed().as_secs_f64() * 1000.0;
+    let stream_att_id = stream_add_res
+        .pointer("/data/id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let stream_export_path = tmp.join("bench-large-export.bin");
+    let stream_export_start = Instant::now();
+    let stream_export_res = dispatch(
+        &vault,
+        "attachments.export",
+        &json!({"id": stream_att_id, "dest": stream_export_path, "operation_id": "bench-large-export"}),
+    );
+    let stream_export_ms = stream_export_start.elapsed().as_secs_f64() * 1000.0;
+    let stream_backup_path = tmp.join("bench-large.svbak");
+    let stream_backup_start = Instant::now();
+    let stream_backup_res = dispatch(
+        &vault,
+        "backup.export_file",
+        &json!({
+            "dest": stream_backup_path,
+            "passphrase": "benchmark-passphrase",
+            "include_attachments": true,
+            "operation_id": "bench-large-backup-export"
+        }),
+    );
+    let stream_backup_export_ms = stream_backup_start.elapsed().as_secs_f64() * 1000.0;
+    let stream_backup_bytes = fs::metadata(&stream_backup_path)
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let stream_backup_import_start = Instant::now();
+    let stream_backup_import_res = dispatch(
+        &import_target,
+        "backup.import_file",
+        &json!({
+            "path": stream_backup_path,
+            "passphrase": "benchmark-passphrase",
+            "operation_id": "bench-large-backup-import"
+        }),
+    );
+    let stream_backup_import_ms = stream_backup_import_start.elapsed().as_secs_f64() * 1000.0;
+
     let mut prefs_samples_save = Vec::new();
     let mut prefs_samples_get = Vec::new();
     for _ in 0..10 {
@@ -1158,6 +1232,18 @@ fn run_benchmark(count: usize, queries: usize) -> Result<(), String> {
             "import_ms": package_import_ms,
             "imported_memories": package_imported_memories,
         },
+        "streaming": {
+            "attachment_bytes": large_bytes,
+            "add_ok": stream_add_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+            "add_ms": stream_add_ms,
+            "export_ok": stream_export_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+            "export_ms": stream_export_ms,
+            "backup_export_ok": stream_backup_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+            "backup_export_ms": stream_backup_export_ms,
+            "backup_file_bytes": stream_backup_bytes,
+            "backup_import_ok": stream_backup_import_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+            "backup_import_ms": stream_backup_import_ms,
+        },
         "graph_preferences": {
             "save_p50_ms": percentile(&prefs_samples_save, 0.50),
             "save_p95_ms": percentile(&prefs_samples_save, 0.95),
@@ -1176,7 +1262,7 @@ fn run_benchmark(count: usize, queries: usize) -> Result<(), String> {
             "target_arch": std::env::consts::ARCH,
             "os": std::env::consts::OS,
             "note": "Release/benchmark timing on host; Android device timings not measured (no device available).",
-            "workload": "synthetic deterministic notes with tags, projects and decision lines; search cache warm after first (cold) query",
+            "workload": "synthetic deterministic notes with tags, projects and decision lines; full-scope graph queries (no node cap); 26 MiB streaming attachment/backup roundtrip; search cache warm after first (cold) query",
         }
     });
     println!(

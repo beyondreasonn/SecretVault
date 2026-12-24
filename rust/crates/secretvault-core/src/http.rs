@@ -619,14 +619,6 @@ fn handle_connection(vault: &Vault, mut stream: TcpStream, config: ServerConfig)
             )
         }
     };
-    if content_length > 1_048_576 {
-        return respond(
-            &mut stream,
-            413,
-            "application/json",
-            br#"{"error":"request body exceeds 1 MiB limit"}"#,
-        );
-    }
     let content_type_ok = headers
         .get("content-type")
         .map(|ct| {

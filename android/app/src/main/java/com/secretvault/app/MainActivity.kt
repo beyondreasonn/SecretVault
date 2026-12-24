@@ -62,6 +62,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.secretvault.app.data.ApiException
+import com.secretvault.app.data.OperationProgress
 import com.secretvault.app.data.VaultRepository
 import com.secretvault.app.data.str
 import com.secretvault.app.ui.AboutScreen
@@ -74,10 +76,14 @@ import com.secretvault.app.ui.DashboardScreen
 import com.secretvault.app.ui.DocumentViewerScreen
 import com.secretvault.app.ui.GraphScreen
 import com.secretvault.app.ui.KnowledgeVaultScreen
+import com.secretvault.app.ui.LocalPrivacyActions
+import com.secretvault.app.ui.LocalPrivacyReveal
 import com.secretvault.app.ui.McpScreen
+import com.secretvault.app.ui.PrivacyActions
 import com.secretvault.app.ui.MemoriesScreen
 import com.secretvault.app.ui.MemoryDetailScreen
 import com.secretvault.app.ui.OnboardingScreen
+import com.secretvault.app.ui.OperationProgressCard
 import com.secretvault.app.ui.PermissionsScreen
 import com.secretvault.app.ui.ProjectDetailScreen
 import com.secretvault.app.ui.ProjectsScreen
@@ -132,6 +138,7 @@ private val AppSettingsSaver: Saver<AppSettings, List<Any>> = Saver(
             it.hapticsEnabled,
             it.largeText,
             it.reduceMotion,
+            it.privacyMode,
         )
     },
     restore = { values ->
@@ -140,11 +147,13 @@ private val AppSettingsSaver: Saver<AppSettings, List<Any>> = Saver(
             hapticsEnabled = values[1] as Boolean,
             largeText = values[2] as Boolean,
             reduceMotion = values[3] as Boolean,
+            privacyMode = if (values.size > 4) values[4] as Boolean else true,
         )
     },
 )
 
 class MainActivity : ComponentActivity() {
+    private var privacyRevealed by mutableStateOf(false)
     private var pendingText by mutableStateOf<String?>(null)
     private var pendingStream by mutableStateOf<Uri?>(null)
     private var pendingRoute by mutableStateOf<String?>(null)
@@ -162,6 +171,13 @@ class MainActivity : ComponentActivity() {
             handleIntent(intent)
         }
         setContent { SecretVaultApp() }
+    }
+
+    override fun onStop() {
+        // Reveal is intentionally session-only so backgrounding hides private
+        // content again before the next resume or recents snapshot.
+        privacyRevealed = false
+        super.onStop()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -199,20 +215,10 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_VIEW -> {
                 val data = intent.data
                 if (data != null && intent.type?.startsWith("text/plain") == true) {
-                    try {
-                        contentResolver.openInputStream(data)?.bufferedReader()?.use { reader ->
-                            // Bounded read: never load a huge shared text file into memory.
-                            val sb = StringBuilder()
-                            val buf = CharArray(8192)
-                            while (sb.length < 200_000) {
-                                val n = reader.read(buf, 0, minOf(buf.size, 200_000 - sb.length))
-                                if (n <= 0) break
-                                sb.append(buf, 0, n)
-                            }
-                            pendingText = sb.toString()
-                        }
-                    } catch (_: Exception) {
-                    }
+                    // Stream the shared document through the same unbounded
+                    // Rust file-capture path instead of truncating it in memory.
+                    pendingStream = data
+                    pendingText = null
                 }
             }
         }
@@ -233,8 +239,14 @@ class MainActivity : ComponentActivity() {
         val scale = (density.fontScale * if (settings.largeText) 1.2f else 1f)
             .coerceIn(0.85f, 2.4f)
 
+        if (locked) privacyRevealed = false
         CompositionLocalProvider(
             LocalDensity provides Density(density.density, fontScale = scale),
+            LocalPrivacyReveal provides (privacyRevealed && !locked),
+            LocalPrivacyActions provides PrivacyActions(
+                revealed = privacyRevealed,
+                onRevealChange = { privacyRevealed = it },
+            ),
         ) {
             SecretVaultTheme(settings) {
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -304,6 +316,9 @@ private fun MainNavigation(
     val baseRoute = route.substringBefore("?").substringBefore("/")
     val showTabs = baseRoute in Routes.topLevel
     val scope = rememberCoroutineScope()
+    var importProgress by remember { mutableStateOf<OperationProgress?>(null) }
+    var importOpId by remember { mutableStateOf<String?>(null) }
+    var importCancelling by remember { mutableStateOf(false) }
 
     /** Single-top navigation for detail destinations prevents duplicate screens. */
     fun go(target: String) {
@@ -335,13 +350,26 @@ private fun MainNavigation(
     }
     LaunchedEffect(pendingStream) {
         val uri = pendingStream ?: return@LaunchedEffect
+        val opId = repo.newOperationId("file_capture")
+        importOpId = opId
+        importProgress = null
+        importCancelling = false
         try {
-            val res = repo.importUri(uri, null)
-            snackbar.showSnackbar("Imported ${res.str("title")}")
+            val res = repo.importUri(uri, null, opId) { p -> importProgress = p }
+            snackbar.showSnackbar("Imported selected file into encrypted vault")
             go("memory/${res.str("id")}")
+        } catch (e: ApiException) {
+            if (e.code == "cancelled") {
+                snackbar.showSnackbar("Import cancelled. Nothing was added.")
+            } else {
+                snackbar.showSnackbar("Import failed: ${e.message}")
+            }
         } catch (e: Exception) {
             snackbar.showSnackbar("Import failed: ${e.message ?: "unknown error"}")
         } finally {
+            importProgress = null
+            importOpId = null
+            importCancelling = false
             onPendingConsumed()
         }
     }
@@ -367,6 +395,7 @@ private fun MainNavigation(
             }
         },
     ) { padding ->
+        Box(modifier = Modifier.fillMaxSize()) {
         NavHost(
             navController = nav,
             startDestination = Routes.DASHBOARD,
@@ -566,6 +595,30 @@ private fun MainNavigation(
                     onOpenMemory = { go("memory/$it") },
                 )
             }
+        }
+        if (importProgress != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = padding.calculateBottomPadding() + 12.dp),
+            ) {
+                OperationProgressCard(
+                    progress = importProgress,
+                    title = "Encrypting shared file",
+                    onCancel = {
+                        if (!importCancelling) {
+                            importCancelling = true
+                            importOpId?.let { id ->
+                                scope.launch { runCatching { repo.cancelOperation(id) } }
+                            }
+                        }
+                    },
+                    cancelling = importCancelling,
+                )
+            }
+        }
         }
     }
 }

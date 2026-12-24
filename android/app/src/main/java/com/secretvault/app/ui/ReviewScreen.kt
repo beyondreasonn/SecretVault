@@ -32,6 +32,8 @@ import com.secretvault.app.data.objects
 import com.secretvault.app.data.str
 import org.json.JSONObject
 
+private const val REVIEW_PAGE_SIZE = 100
+
 /**
  * Review queue for AI-created and extracted knowledge. Confirming changes only
  * the local status; nothing is sent anywhere.
@@ -41,19 +43,77 @@ import org.json.JSONObject
 fun ReviewScreen(repo: VaultRepository, onBack: () -> Unit, onOpenMemory: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val runner = remember { ActionRunner(scope) }
+    val moreRunner = remember { ActionRunner(scope) }
     var tab by remember { mutableStateOf("review") }
     var loading by remember { mutableStateOf(true) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var hasMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var memories by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
 
     fun load() {
+        moreRunner.cancel()
+        loadingMore = false
         runner.run({ loading = it }, { error = it }) {
             memories = if (tab == "review") {
-                repo.callArray("memories.list", JSONObject().put("status", "needs_review").put("limit", 100)).objects()
+                val page = repo.callArray(
+                    "memories.list",
+                    JSONObject().put("status", "needs_review").put("limit", REVIEW_PAGE_SIZE).put("offset", 0),
+                ).objects()
+                hasMore = page.size >= REVIEW_PAGE_SIZE
+                page
             } else {
-                val decisions = repo.callArray("memories.list", JSONObject().put("layer", "decision").put("limit", 100)).objects()
-                val historical = repo.callArray("memories.list", JSONObject().put("layer", "historical_decision").put("limit", 100)).objects()
+                val decisions = repo.callArray(
+                    "memories.list",
+                    JSONObject().put("layer", "decision").put("limit", REVIEW_PAGE_SIZE).put("offset", 0),
+                ).objects()
+                val historical = repo.callArray(
+                    "memories.list",
+                    JSONObject().put("layer", "historical_decision").put("limit", REVIEW_PAGE_SIZE).put("offset", 0),
+                ).objects()
+                hasMore = decisions.size >= REVIEW_PAGE_SIZE || historical.size >= REVIEW_PAGE_SIZE
                 (decisions + historical).sortedByDescending { it.optLong("updated_at") }
+            }
+        }
+    }
+
+    fun loadMore() {
+        if (loading || loadingMore || !hasMore) return
+        moreRunner.run({ loadingMore = it }, { error = it }) {
+            if (tab == "review") {
+                val page = repo.callArray(
+                    "memories.list",
+                    JSONObject()
+                        .put("status", "needs_review")
+                        .put("limit", REVIEW_PAGE_SIZE)
+                        .put("offset", memories.size),
+                ).objects()
+                if (page.isEmpty()) {
+                    hasMore = false
+                } else {
+                    memories = memories + page
+                    hasMore = page.size >= REVIEW_PAGE_SIZE
+                }
+            } else {
+                val decisionOffset = memories.count { it.str("layer") == "decision" }
+                val historicalOffset = memories.count { it.str("layer") == "historical_decision" }
+                val decisions = repo.callArray(
+                    "memories.list",
+                    JSONObject()
+                        .put("layer", "decision")
+                        .put("limit", REVIEW_PAGE_SIZE)
+                        .put("offset", decisionOffset),
+                ).objects()
+                val historical = repo.callArray(
+                    "memories.list",
+                    JSONObject()
+                        .put("layer", "historical_decision")
+                        .put("limit", REVIEW_PAGE_SIZE)
+                        .put("offset", historicalOffset),
+                ).objects()
+                val merged = memories + decisions + historical
+                memories = merged.sortedByDescending { it.optLong("updated_at") }
+                hasMore = decisions.size >= REVIEW_PAGE_SIZE || historical.size >= REVIEW_PAGE_SIZE
             }
         }
     }
@@ -157,7 +217,7 @@ fun ReviewScreen(repo: VaultRepository, onBack: () -> Unit, onOpenMemory: (Strin
                         )
                         Column(Modifier.weight(1f)) {
                             Text(
-                                m.str("title", "Untitled"),
+                                privateTextOr(m.str("title", ""), "Untitled"),
                                 style = MaterialTheme.typography.titleMedium,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -166,7 +226,7 @@ fun ReviewScreen(repo: VaultRepository, onBack: () -> Unit, onOpenMemory: (Strin
                             if (summary.isNotBlank()) {
                                 Spacer(Modifier.height(3.dp))
                                 Text(
-                                    summary,
+                                    privateText(summary),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 4,
@@ -197,6 +257,11 @@ fun ReviewScreen(repo: VaultRepository, onBack: () -> Unit, onOpenMemory: (Strin
                         }
                         SvIcon(SvIcons.chevron_right, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                }
+            }
+            if (hasMore) {
+                item {
+                    LoadMoreButton("Load more", memories.size, loadingMore) { loadMore() }
                 }
             }
             item { Spacer(Modifier.height(20.dp)) }

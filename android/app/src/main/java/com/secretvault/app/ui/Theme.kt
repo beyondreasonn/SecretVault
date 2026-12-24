@@ -140,6 +140,7 @@ data class AppSettings(
     val hapticsEnabled: Boolean = true,
     val largeText: Boolean = false,
     val reduceMotion: Boolean = false,
+    val privacyMode: Boolean = true,
 )
 
 val LocalAppSettings = staticCompositionLocalOf { AppSettings() }

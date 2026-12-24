@@ -76,11 +76,20 @@ pub extern "system" fn Java_com_secretvault_app_core_NativeBridge_nativeCall(
         let args_json: String = env.get_string(&args_json)?.into();
         let args: serde_json::Value =
             serde_json::from_str(&args_json).unwrap_or(serde_json::json!({}));
-        let guard = HANDLE.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(handle) = guard.as_ref() else {
+        // Clone the Arc and release the handle mutex before dispatch so
+        // concurrent operation.status / operation.cancel / service calls are
+        // never blocked behind a long-running import, export, search or graph.
+        let vault = {
+            let guard = HANDLE.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.as_ref() {
+                Some(handle) => Some(Arc::clone(&handle.vault)),
+                None => None,
+            }
+        };
+        let Some(vault) = vault else {
             return Ok(serde_json::json!({"ok": false, "error": {"code": "vault_locked", "message": "vault is not open"}}).to_string());
         };
-        Ok(dispatch(&handle.vault, &op, &args).to_string())
+        Ok(dispatch(&vault, &op, &args).to_string())
     })();
     match result {
         Ok(s) => to_jstring(&mut env, s),

@@ -4,47 +4,49 @@
 //! Package format version 1 is documented in docs/PACKAGE_FORMAT.md. It is a
 //! logical JSON format independent of live SQLite internals. ZIP handling is
 //! intentionally conservative: entries are validated before reading, never
-//! extracted to disk, and bounded by count/size/ratio limits.
+//! extracted to disk, and stream-processed so owner files, memory records and
+//! attachments are not bounded by arbitrary count/size limits or loaded whole
+//! into memory.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
 use std::fs::{self, File};
-use std::io::{Cursor, Read, Write};
+use std::io::{BufReader, Cursor, Read, Write};
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 use flate2::read::ZlibDecoder;
 use rusqlite::{params, OptionalExtension};
-use serde::{Deserialize, Serialize};
+use serde::de::{DeserializeOwned, DeserializeSeed, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use zip::read::ZipArchive;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::crypto::{new_id, sha256_hex};
+use crate::crypto::new_id;
 use crate::error::{Result, SvError};
 use crate::models::*;
 use crate::now_ms;
 use crate::processing;
+use crate::progress::OperationGuard;
 use crate::tokenize;
 use crate::vault::{
-    normalize_folder, validate_color, Vault, MAX_ATTACHMENT_BYTES, MAX_CONTENT_CHARS,
-    MAX_FOLDER_CHARS, MAX_SOURCE_REF_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, MEMORY_STATUSES,
+    normalize_folder, validate_color, Vault, MAX_CONTENT_CHARS, MAX_SOURCE_REF_CHARS,
+    MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, MEMORY_STATUSES,
 };
 
 pub const PACKAGE_FORMAT: &str = "secretvault-project-package";
 pub const PACKAGE_FORMAT_VERSION: i64 = 1;
 
-const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_TOTAL_UNCOMPRESSED: u64 = 384 * 1024 * 1024;
-const MAX_SINGLE_ENTRY: u64 = 28 * 1024 * 1024;
-const MAX_ENTRIES: usize = 4000;
-const MAX_FILES: usize = 3500;
-const MAX_COMPRESSION_RATIO: u64 = 100;
-const MAX_PACKAGE_MEMORIES: usize = 20_000;
-const MAX_PACKAGE_ATTACHMENTS: usize = 10_000;
-const MAX_PACKAGE_RELATIONSHIPS: usize = 50_000;
-const MAX_PACKAGE_VERSIONS: usize = 50_000;
-const MAX_GENERIC_LINKS: usize = 2000;
-const MAX_GENERIC_FOLDER_LINKS: usize = 1000;
+/// Text/PDF/DOCX preview extraction cap for generic archive imports. Complete
+/// originals are still encrypted and stored as streamed attachments; this is a
+/// memory-safety bound on preview extraction, not an upload limit.
+// In-memory preview budget for extracted text only. Original archive entries
+// are always streamed in full into encrypted attachments, regardless of size.
+// Preview extraction is bounded for RAM safety; imported originals are always
+// stored in full as encrypted attachments regardless of this preview bound.
+const GENERIC_PREVIEW_LIMIT_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct ProjectImportOptions {
@@ -267,21 +269,13 @@ fn zip_err(err: impl std::fmt::Display) -> SvError {
     SvError::invalid(format!("invalid ZIP archive: {err}"))
 }
 
-fn check_cancel(cancel_file: Option<&Path>) -> Result<()> {
-    if let Some(path) = cancel_file {
-        if path.exists() {
-            return Err(SvError::new("cancelled", "Operation cancelled"));
-        }
-    }
-    Ok(())
+fn check_cancel(op: Option<&OperationGuard>, cancel_file: Option<&Path>) -> Result<()> {
+    crate::progress::check_cancel(op, cancel_file)
 }
 
 fn validate_zip_path(raw: &str) -> Result<(String, bool)> {
     if raw.is_empty() {
         return Err(SvError::invalid("ZIP contains an empty entry name"));
-    }
-    if raw.len() > 400 {
-        return Err(SvError::invalid("ZIP entry path is too long"));
     }
     if raw.contains('\0') || raw.contains('\\') || raw.starts_with('/') {
         return Err(SvError::invalid(
@@ -311,26 +305,18 @@ fn validate_zip_path(raw: &str) -> Result<(String, bool)> {
                 "ZIP entry name contains control characters",
             ));
         }
-        if seg.len() > 240 {
-            return Err(SvError::invalid("ZIP entry name segment is too long"));
-        }
     }
     Ok((trimmed.to_string(), is_dir))
 }
 
 /// Validate the complete ZIP directory without extracting anything. Streams
-/// every entry to confirm actual decompressed size and CRC, enforcing entry
-/// count, size, single-file, total-size and decompression-ratio limits.
+/// every entry to confirm actual decompressed size and CRC. There are no
+/// arbitrary archive/entry-count/size limits: disk capacity and ZIP format
+/// constraints are the only bounds.
 fn scan_zip(path: &Path, verify_contents: bool) -> Result<Vec<ZipEntryMeta>> {
     let meta = fs::metadata(path).map_err(SvError::io)?;
     if !meta.is_file() {
         return Err(SvError::invalid("selected archive is not a file"));
-    }
-    if meta.len() > MAX_ARCHIVE_BYTES {
-        return Err(SvError::new(
-            "package_too_large",
-            "ZIP archive exceeds the 256 MB import limit",
-        ));
     }
     let file = File::open(path).map_err(SvError::io)?;
     let mut archive = ZipArchive::new(file).map_err(zip_err)?;
@@ -339,17 +325,8 @@ fn scan_zip(path: &Path, verify_contents: bool) -> Result<Vec<ZipEntryMeta>> {
     if archive.has_duplicate_names() {
         return Err(SvError::invalid("ZIP contains duplicate entry names"));
     }
-    if archive.len() > MAX_ENTRIES {
-        return Err(SvError::invalid(
-            "ZIP contains too many entries (limit 4000)",
-        ));
-    }
     let mut entries = Vec::with_capacity(archive.len());
     let mut seen: HashSet<String> = HashSet::new();
-    let mut file_count = 0usize;
-    let mut total_header: u64 = 0;
-    let mut total_compressed: u64 = 0;
-    let mut total_actual: u64 = 0;
 
     for i in 0..archive.len() {
         let entry = archive.by_index(i).map_err(zip_err)?;
@@ -381,15 +358,8 @@ fn scan_zip(path: &Path, verify_contents: bool) -> Result<Vec<ZipEntryMeta>> {
                 return Err(SvError::invalid("ZIP directory entry has file mode"));
             }
         }
-        if is_dir {
-            if entry.size() != 0 {
-                return Err(SvError::invalid("ZIP directory entry has non-zero size"));
-            }
-        } else {
-            file_count += 1;
-            if file_count > MAX_FILES {
-                return Err(SvError::invalid("ZIP contains too many files (limit 3500)"));
-            }
+        if is_dir && entry.size() != 0 {
+            return Err(SvError::invalid("ZIP directory entry has non-zero size"));
         }
         let dedupe = name.to_lowercase();
         if !seen.insert(dedupe) {
@@ -397,37 +367,12 @@ fn scan_zip(path: &Path, verify_contents: bool) -> Result<Vec<ZipEntryMeta>> {
                 "ZIP contains a duplicate entry: {name}"
             )));
         }
-        let size = entry.size();
-        let compressed = entry.compressed_size();
-        if size > MAX_SINGLE_ENTRY {
-            return Err(SvError::invalid(format!(
-                "ZIP entry exceeds the 28 MB single-file limit: {name}"
-            )));
-        }
-        let ratio = size / compressed.max(1);
-        if size > 64 * 1024 && ratio > MAX_COMPRESSION_RATIO {
-            return Err(SvError::invalid(format!(
-                "ZIP entry exceeds the decompression-ratio limit: {name}"
-            )));
-        }
-        total_header = total_header.saturating_add(size);
-        total_compressed = total_compressed.saturating_add(compressed);
-        if total_header > MAX_TOTAL_UNCOMPRESSED {
-            return Err(SvError::invalid(
-                "ZIP extracted size exceeds the 384 MB limit",
-            ));
-        }
         entries.push(ZipEntryMeta {
             name,
             index: i,
             is_dir,
-            size,
+            size: entry.size(),
         });
-    }
-    if total_compressed > 0 && total_header / total_compressed > MAX_COMPRESSION_RATIO {
-        return Err(SvError::invalid(
-            "ZIP overall decompression ratio exceeds the limit",
-        ));
     }
     if verify_contents {
         for meta in &entries {
@@ -435,7 +380,7 @@ fn scan_zip(path: &Path, verify_contents: bool) -> Result<Vec<ZipEntryMeta>> {
                 continue;
             }
             let mut entry = archive.by_index(meta.index).map_err(zip_err)?;
-            let mut buf = [0u8; 32 * 1024];
+            let mut buf = [0u8; 64 * 1024];
             let mut count: u64 = 0;
             loop {
                 let n = entry.read(&mut buf).map_err(zip_err)?;
@@ -443,17 +388,11 @@ fn scan_zip(path: &Path, verify_contents: bool) -> Result<Vec<ZipEntryMeta>> {
                     break;
                 }
                 count += n as u64;
-                total_actual = total_actual.saturating_add(n as u64);
-                if count > meta.size || count > MAX_SINGLE_ENTRY {
+                if count > meta.size {
                     return Err(SvError::invalid(format!(
                         "ZIP entry size mismatch for {}",
                         meta.name
                     )));
-                }
-                if total_actual > MAX_TOTAL_UNCOMPRESSED {
-                    return Err(SvError::invalid(
-                        "ZIP extracted size exceeds the 384 MB limit",
-                    ));
                 }
             }
             if count != meta.size {
@@ -467,34 +406,17 @@ fn scan_zip(path: &Path, verify_contents: bool) -> Result<Vec<ZipEntryMeta>> {
     Ok(entries)
 }
 
-fn read_entry_with_limit(archive: &mut ZipArchive<File>, name: &str, max: u64) -> Result<Vec<u8>> {
+fn read_entry(archive: &mut ZipArchive<File>, name: &str) -> Result<Vec<u8>> {
     let mut entry = archive.by_name(name).map_err(zip_err)?;
-    if entry.size() > max {
-        return Err(SvError::invalid(format!(
-            "archive entry is too large: {name}"
-        )));
-    }
     let mut out = Vec::with_capacity(entry.size().min(8 * 1024 * 1024) as usize);
-    let mut buf = [0u8; 32 * 1024];
-    loop {
-        let n = entry.read(&mut buf).map_err(zip_err)?;
-        if n == 0 {
-            break;
-        }
-        if out.len() as u64 + n as u64 > max {
-            return Err(SvError::invalid(format!(
-                "archive entry is too large: {name}"
-            )));
-        }
-        out.extend_from_slice(&buf[..n]);
-    }
+    entry.read_to_end(&mut out).map_err(zip_err)?;
     Ok(out)
 }
 
-fn read_zip_file(path: &Path, name: &str, max: u64) -> Result<Vec<u8>> {
+fn read_zip_file(path: &Path, name: &str) -> Result<Vec<u8>> {
     let file = File::open(path).map_err(SvError::io)?;
     let mut archive = ZipArchive::new(file).map_err(zip_err)?;
-    read_entry_with_limit(&mut archive, name, max)
+    read_entry(&mut archive, name)
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
@@ -517,27 +439,189 @@ fn zip_options() -> SimpleFileOptions {
         .unix_permissions(0o600)
 }
 
-fn write_zip_bytes(
-    zip: &mut ZipWriter<File>,
+struct DynWriter<'a>(&'a mut dyn Write);
+
+impl Write for DynWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+struct CountingWriter<W: Write> {
+    inner: W,
+    hasher: Sha256,
+    count: u64,
+}
+
+impl<W: Write> CountingWriter<W> {
+    fn new(inner: W) -> Self {
+        Self {
+            inner,
+            hasher: Sha256::new(),
+            count: 0,
+        }
+    }
+    fn finish(self) -> (W, String, u64) {
+        (self.inner, hex::encode(self.hasher.finalize()), self.count)
+    }
+}
+
+impl<W: Write> Write for CountingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.hasher.update(&buf[..n]);
+        self.count += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Stream a JSON array from a ZIP entry one element at a time so large
+/// packages never materialize every memory/relationship in memory.
+struct JsonArraySeed<'a, T, F> {
+    f: &'a mut F,
+    err: &'a mut Option<SvError>,
+    _marker: PhantomData<T>,
+}
+
+struct JsonArrayVisitor<'a, T, F> {
+    f: &'a mut F,
+    err: &'a mut Option<SvError>,
+    _marker: PhantomData<T>,
+}
+
+impl<'de, T, F> Visitor<'de> for JsonArrayVisitor<'_, T, F>
+where
+    T: DeserializeOwned,
+    F: FnMut(T) -> Result<()>,
+{
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON array")
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> std::result::Result<(), A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        while let Some(item) = seq.next_element::<T>()? {
+            if let Err(e) = (self.f)(item) {
+                *self.err = Some(e);
+                return Err(serde::de::Error::custom("stream callback stopped"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<'de, T, F> DeserializeSeed<'de> for JsonArraySeed<'_, T, F>
+where
+    T: DeserializeOwned,
+    F: FnMut(T) -> Result<()>,
+{
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> std::result::Result<(), D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_seq(JsonArrayVisitor {
+            f: self.f,
+            err: self.err,
+            _marker: PhantomData,
+        })
+    }
+}
+
+fn stream_zip_json_array<T: DeserializeOwned>(
+    archive: &mut ZipArchive<File>,
     name: &str,
-    bytes: &[u8],
-    files: &mut Vec<PackageFileRef>,
-    cancel_file: Option<&Path>,
+    mut f: impl FnMut(T) -> Result<()>,
 ) -> Result<()> {
-    check_cancel(cancel_file)?;
-    zip.start_file(name, zip_options()).map_err(zip_err)?;
-    zip.write_all(bytes).map_err(zip_err)?;
-    files.push(PackageFileRef {
-        path: name.to_string(),
-        size: bytes.len() as u64,
-        sha256: sha256_hex(bytes),
-    });
+    let entry = archive.by_name(name).map_err(zip_err)?;
+    let mut de = serde_json::Deserializer::from_reader(BufReader::new(entry));
+    let mut err: Option<SvError> = None;
+    {
+        let seed = JsonArraySeed {
+            f: &mut f,
+            err: &mut err,
+            _marker: PhantomData,
+        };
+        if let Err(e) = seed.deserialize(&mut de) {
+            if let Some(err) = err {
+                return Err(err);
+            }
+            return Err(SvError::invalid(format!("invalid {name}: {e}")));
+        }
+    }
+    de.end()
+        .map_err(|e| SvError::invalid(format!("invalid {name}: {e}")))?;
     Ok(())
+}
+
+/// Streaming ZIP writer that hashes each entry as it is produced, avoiding
+/// whole-entry in-memory buffers for large packages and attachments.
+struct PackageZip {
+    zip: Option<ZipWriter<File>>,
+    files: Vec<PackageFileRef>,
+}
+
+impl PackageZip {
+    fn new(file: File) -> Self {
+        Self {
+            zip: Some(ZipWriter::new(file)),
+            files: Vec::new(),
+        }
+    }
+
+    fn entry<F>(&mut self, name: &str, record: bool, f: F) -> Result<()>
+    where
+        F: FnOnce(&mut dyn Write) -> Result<()>,
+    {
+        let mut zip = self
+            .zip
+            .take()
+            .ok_or_else(|| SvError::storage("package writer closed"))?;
+        zip.start_file(name, zip_options()).map_err(zip_err)?;
+        let mut cw = CountingWriter::new(&mut zip);
+        let result = f(&mut cw);
+        let (_, sha256, size) = cw.finish();
+        self.zip = Some(zip);
+        result?;
+        if record {
+            self.files.push(PackageFileRef {
+                path: name.to_string(),
+                size,
+                sha256,
+            });
+        }
+        Ok(())
+    }
+
+    fn write_json<T: Serialize>(&mut self, name: &str, value: &T) -> Result<()> {
+        self.entry(name, true, |w| {
+            serde_json::to_writer_pretty(w, value)?;
+            Ok(())
+        })
+    }
+
+    fn finish(mut self) -> Result<File> {
+        let zip = self
+            .zip
+            .take()
+            .ok_or_else(|| SvError::storage("package writer closed"))?;
+        zip.finish().map_err(zip_err)
+    }
 }
 
 fn valid_logical_id(id: &str) -> bool {
     !id.is_empty()
-        && id.len() <= 64
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
@@ -548,7 +632,7 @@ fn clamp_ts(v: i64, min: i64, max: i64) -> i64 {
 }
 
 fn sanitize_project_name(raw: &str) -> String {
-    let clean = tokenize::sanitize_text(raw.trim(), 120);
+    let clean = tokenize::sanitize_text(raw.trim(), usize::MAX);
     if clean.trim().is_empty() {
         "Imported project".into()
     } else {
@@ -565,25 +649,22 @@ fn unique_project_name(
     if vault.find_project_id_by_name_conn(conn, &base)?.is_none() {
         return Ok(base);
     }
-    for n in 1..=9999 {
+    let mut n: usize = 1;
+    loop {
         let suffix = if n == 1 {
             " (imported)".to_string()
         } else {
             format!(" (imported {n})")
         };
-        let mut candidate = base
-            .chars()
-            .take(120usize.saturating_sub(suffix.chars().count()))
-            .collect::<String>();
-        candidate.push_str(&suffix);
+        let candidate = format!("{base}{suffix}");
         if vault
             .find_project_id_by_name_conn(conn, &candidate)?
             .is_none()
         {
             return Ok(candidate);
         }
+        n += 1;
     }
-    Err(SvError::conflict("unable to choose a unique project name"))
 }
 
 fn conflict_mode(opts: &ProjectImportOptions) -> Result<String> {
@@ -605,11 +686,52 @@ struct ExportAttachmentRef {
     size: i64,
 }
 
-struct ExportSnapshot {
-    project: PackageProject,
-    memories: Vec<PackageMemory>,
-    relationships: Vec<PackageRelationship>,
-    attachments: Vec<ExportAttachmentRef>,
+struct PackageMemoryRow {
+    id: String,
+    kind: String,
+    layer: String,
+    title_enc: String,
+    content_enc: String,
+    summary_enc: String,
+    source_type: String,
+    source_ref_enc: String,
+    folder_enc: String,
+    status: String,
+    sensitivity: String,
+    locked: i64,
+    pinned: i64,
+    importance: f64,
+    confidence: f64,
+    deleted_at: Option<i64>,
+    created_at: i64,
+    updated_at: i64,
+    revision: i64,
+}
+
+impl PackageMemoryRow {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            kind: row.get(1)?,
+            layer: row.get(2)?,
+            title_enc: row.get(3)?,
+            content_enc: row.get(4)?,
+            summary_enc: row.get(5)?,
+            source_type: row.get(6)?,
+            source_ref_enc: row.get(7)?,
+            folder_enc: row.get(8)?,
+            status: row.get(9)?,
+            sensitivity: row.get(10)?,
+            locked: row.get(11)?,
+            pinned: row.get(12)?,
+            importance: row.get(13)?,
+            confidence: row.get(14)?,
+            deleted_at: row.get(15)?,
+            created_at: row.get(16)?,
+            updated_at: row.get(17)?,
+            revision: row.get(18)?,
+        })
+    }
 }
 
 impl Vault {
@@ -619,6 +741,17 @@ impl Vault {
         dest: &Path,
         overwrite: bool,
         cancel_file: Option<&Path>,
+    ) -> Result<ProjectExportResult> {
+        self.export_project_package_with_op(project_id, dest, overwrite, cancel_file, None)
+    }
+
+    pub fn export_project_package_with_op(
+        &self,
+        project_id: &str,
+        dest: &Path,
+        overwrite: bool,
+        cancel_file: Option<&Path>,
+        op: Option<&OperationGuard>,
     ) -> Result<ProjectExportResult> {
         if project_id.trim().is_empty() {
             return Err(SvError::invalid("project_id is required"));
@@ -631,111 +764,273 @@ impl Vault {
                 "a file already exists at that destination; choose another name or approve overwrite",
             ));
         }
-        let snapshot = {
+        if let Some(op) = op {
+            op.set_stage("preparing", "Preparing encrypted project data");
+            check_cancel(Some(op), cancel_file)?;
+        }
+        let (project, attachment_refs) = {
             let conn = self
                 .conn
                 .lock()
                 .map_err(|_| SvError::storage("database lock poisoned"))?;
-            self.export_snapshot_conn(&conn, project_id)?
+            let project_row = conn
+                .query_row(
+                    "SELECT id,name_enc,description_enc,color,created_at,updated_at,archived,revision
+                     FROM projects WHERE id=?1",
+                    [project_id],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, i64>(4)?,
+                            r.get::<_, i64>(5)?,
+                            r.get::<_, i64>(6)?,
+                            r.get::<_, i64>(7)?,
+                        ))
+                    },
+                )
+                .optional()?
+                .ok_or_else(|| SvError::not_found("project"))?;
+            let project = PackageProject {
+                id: project_row.0,
+                name: self.dec(&project_row.1)?,
+                description: self.dec(&project_row.2)?,
+                color: project_row.3,
+                created_at: project_row.4,
+                updated_at: project_row.5,
+                archived: project_row.6 != 0,
+                revision: project_row.7,
+            };
+            let mut refs = Vec::new();
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT a.id,a.storage_name,a.sha256,a.size
+                     FROM attachments a
+                     JOIN memories m ON m.id=a.memory_id
+                     WHERE m.project_id=?1
+                     ORDER BY m.created_at,m.id,a.created_at,a.id",
+                )?;
+                let rows = stmt.query_map([project_id], |r| {
+                    Ok(ExportAttachmentRef {
+                        id: r.get(0)?,
+                        storage_name: r.get(1)?,
+                        sha256: r.get(2)?,
+                        size: r.get(3)?,
+                    })
+                })?;
+                for row in rows {
+                    refs.push(row?);
+                }
+            }
+            (project, refs)
         };
-        check_cancel(cancel_file)?;
+        check_cancel(op, cancel_file)?;
         let preferences = self.get_graph_preferences_for(Some(project_id), None)?;
         let graph_snapshot = self
-            .get_knowledge_graph(Some(project_id), None, Some(500), true, true)
+            .get_knowledge_graph(Some(project_id), None, None, true, true)
             .ok();
         let package_id = new_id();
         let exported_at = now_ms();
-        let project_json = serde_json::to_vec_pretty(&snapshot.project)?;
-        let memories_json = serde_json::to_vec_pretty(&snapshot.memories)?;
-        let relationships_json = serde_json::to_vec_pretty(&snapshot.relationships)?;
-        let prefs_json = serde_json::to_vec_pretty(&preferences)?;
-        let graph_json = serde_json::to_vec_pretty(&graph_snapshot)?;
+        let total_attachments = attachment_refs.len() as u64;
+        let total_attachment_bytes: u64 =
+            attachment_refs.iter().map(|a| a.size.max(0) as u64).sum();
+        let total_steps = 5 + total_attachments;
+        if let Some(op) = op {
+            op.set_stage("exporting", "Streaming project package");
+            op.set_total(total_steps);
+            op.set_progress(0, total_steps);
+            op.set_bytes(0, Some(total_attachment_bytes));
+        }
+        let mut done_steps: u64 = 0;
+        let mut done_bytes: u64 = 0;
 
         let parent = dest.parent().filter(|p| !p.as_os_str().is_empty());
         if let Some(p) = parent {
             fs::create_dir_all(p).map_err(SvError::io)?;
         }
         let temp_path = dest.with_extension(format!("svtmp-{}", new_id()));
-        let result = (|| -> Result<(Vec<String>, Vec<PackageFileRef>)> {
+        let mut names: Vec<String> = vec!["manifest.json".into()];
+        let mut memory_count = 0usize;
+        let mut version_count = 0usize;
+        let mut relationship_count = 0usize;
+        let mut folders: HashSet<String> = HashSet::new();
+        let result = (|| -> Result<()> {
             let file = File::create(&temp_path).map_err(SvError::io)?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = fs::set_permissions(&temp_path, fs::Permissions::from_mode(0o600));
             }
-            let mut zip = ZipWriter::new(file);
-            let mut files = Vec::new();
-            let mut names = Vec::new();
-            write_zip_bytes(
-                &mut zip,
-                "data/project.json",
-                &project_json,
-                &mut files,
-                cancel_file,
-            )?;
+            let mut pz = PackageZip::new(file);
+            check_cancel(op, cancel_file)?;
+            pz.write_json("data/project.json", &project)?;
             names.push("data/project.json".into());
-            write_zip_bytes(
-                &mut zip,
-                "data/memories.json",
-                &memories_json,
-                &mut files,
-                cancel_file,
-            )?;
-            names.push("data/memories.json".into());
-            write_zip_bytes(
-                &mut zip,
-                "data/relationships.json",
-                &relationships_json,
-                &mut files,
-                cancel_file,
-            )?;
-            names.push("data/relationships.json".into());
-            write_zip_bytes(
-                &mut zip,
-                "data/graph-preferences.json",
-                &prefs_json,
-                &mut files,
-                cancel_file,
-            )?;
-            names.push("data/graph-preferences.json".into());
-            write_zip_bytes(
-                &mut zip,
-                "data/graph.json",
-                &graph_json,
-                &mut files,
-                cancel_file,
-            )?;
-            names.push("data/graph.json".into());
+            done_steps += 1;
+            if let Some(op) = op {
+                op.set_progress(done_steps, total_steps);
+            }
 
-            let mut total_attachment_bytes: u64 = 0;
-            for att in &snapshot.attachments {
-                check_cancel(cancel_file)?;
-                let enc = fs::read(self.attachments_dir.join(&att.storage_name)).map_err(|_| {
+            // Stream memories and relationships straight from SQLite into the
+            // ZIP entry one record at a time; only per-memory tags/versions/
+            // attachment metadata are assembled transiently.
+            {
+                let conn = self
+                    .conn
+                    .lock()
+                    .map_err(|_| SvError::storage("database lock poisoned"))?;
+                check_cancel(op, cancel_file)?;
+                let mut mstmt = conn.prepare(
+                    "SELECT id,kind,layer,title_enc,content_enc,summary_enc,source_type,source_ref_enc,
+                            folder_enc,status,sensitivity,locked,pinned,importance,confidence,
+                            deleted_at,created_at,updated_at,revision
+                     FROM memories WHERE project_id=?1 ORDER BY created_at, id",
+                )?;
+                let mut mrows = mstmt.query([project_id])?;
+                pz.entry("data/memories.json", true, |w| {
+                    w.write_all(b"[").map_err(SvError::io)?;
+                    let mut first = true;
+                    while let Some(row) = mrows.next()? {
+                        check_cancel(op, cancel_file)?;
+                        let raw = PackageMemoryRow::from_row(row)?;
+                        let memory = self.package_memory_conn(&conn, raw, project_id)?;
+                        if !first {
+                            w.write_all(b",").map_err(SvError::io)?;
+                        }
+                        first = false;
+                        serde_json::to_writer(&mut *w, &memory)?;
+                        memory_count += 1;
+                        version_count += memory.versions.len();
+                        if !memory.folder.is_empty() {
+                            folders.insert(memory.folder);
+                        }
+                    }
+                    w.write_all(b"]").map_err(SvError::io)?;
+                    Ok(())
+                })?;
+                names.push("data/memories.json".into());
+                done_steps += 1;
+                if let Some(op) = op {
+                    op.set_progress(done_steps, total_steps);
+                }
+                check_cancel(op, cancel_file)?;
+                let mut rstmt = conn.prepare(
+                    "SELECT r.id,r.from_id,r.to_id,r.relation,r.confidence,r.confirmed,r.origin,
+                            r.evidence_enc,r.created_at
+                     FROM relationships r
+                     JOIN memories mf ON mf.id=r.from_id
+                     JOIN memories mt ON mt.id=r.to_id
+                     WHERE mf.project_id=?1 AND mt.project_id=?1
+                     ORDER BY r.created_at, r.id",
+                )?;
+                let mut rrows = rstmt.query([project_id])?;
+                pz.entry("data/relationships.json", true, |w| {
+                    w.write_all(b"[").map_err(SvError::io)?;
+                    let mut first = true;
+                    while let Some(row) = rrows.next()? {
+                        check_cancel(op, cancel_file)?;
+                        let evidence_enc: String = row.get(7)?;
+                        let rel = PackageRelationship {
+                            id: row.get(0)?,
+                            from_id: row.get(1)?,
+                            to_id: row.get(2)?,
+                            relation: row.get(3)?,
+                            confidence: row.get(4)?,
+                            confirmed: row.get::<_, i64>(5)? != 0,
+                            origin: row.get(6)?,
+                            evidence: self.dec(&evidence_enc)?,
+                            created_at: row.get(8)?,
+                        };
+                        if !first {
+                            w.write_all(b",").map_err(SvError::io)?;
+                        }
+                        first = false;
+                        serde_json::to_writer(&mut *w, &rel)?;
+                        relationship_count += 1;
+                    }
+                    w.write_all(b"]").map_err(SvError::io)?;
+                    Ok(())
+                })?;
+                names.push("data/relationships.json".into());
+                done_steps += 1;
+                if let Some(op) = op {
+                    op.set_progress(done_steps, total_steps);
+                }
+            }
+
+            check_cancel(op, cancel_file)?;
+            pz.write_json("data/graph-preferences.json", &preferences)?;
+            names.push("data/graph-preferences.json".into());
+            done_steps += 1;
+            if let Some(op) = op {
+                op.set_progress(done_steps, total_steps);
+            }
+            check_cancel(op, cancel_file)?;
+            pz.write_json("data/graph.json", &graph_snapshot)?;
+            names.push("data/graph.json".into());
+            done_steps += 1;
+            if let Some(op) = op {
+                op.set_progress(done_steps, total_steps);
+            }
+
+            for att in &attachment_refs {
+                check_cancel(op, cancel_file)?;
+                let path = format!("attachments/{}", att.id);
+                let base_bytes = done_bytes;
+                let blob_path = self.safe_attachment_path(&att.storage_name).map_err(|_| {
                     SvError::storage(format!(
-                        "attachment blob is missing for imported attachment {}",
+                        "attachment blob is missing for attachment {}",
                         att.id
                     ))
                 })?;
-                let bytes = self.crypto.decrypt_bytes(&enc)?;
-                if bytes.len() > MAX_ATTACHMENT_BYTES {
-                    return Err(SvError::invalid("attachment exceeds local limit"));
-                }
-                let sha = sha256_hex(&bytes);
-                if sha != att.sha256 || bytes.len() as i64 != att.size {
+                pz.entry(&path, true, |w| {
+                    let mut writer = DynWriter(w);
+                    self.crypto
+                        .decrypt_file_to_writer(&blob_path, &mut writer, |done| {
+                            if let Some(op) = op {
+                                check_cancel(Some(op), cancel_file)?;
+                                let total = base_bytes.saturating_add(done);
+                                op.set_bytes(total, Some(total_attachment_bytes.max(total)));
+                            }
+                            Ok(())
+                        })
+                        .map_err(|e| {
+                            if e.code == "io_error" {
+                                SvError::storage(format!(
+                                    "attachment blob is missing for attachment {}",
+                                    att.id
+                                ))
+                            } else {
+                                e
+                            }
+                        })?;
+                    Ok(())
+                })?;
+                let written = pz
+                    .files
+                    .last()
+                    .ok_or_else(|| SvError::storage("package entry was not recorded"))?;
+                if written.size != att.size.max(0) as u64
+                    || !written.sha256.eq_ignore_ascii_case(&att.sha256)
+                {
                     return Err(SvError::storage(format!(
                         "attachment integrity check failed for {}",
                         att.id
                     )));
                 }
-                total_attachment_bytes = total_attachment_bytes.saturating_add(bytes.len() as u64);
-                if total_attachment_bytes > MAX_TOTAL_UNCOMPRESSED {
-                    return Err(SvError::invalid(
-                        "project attachments exceed the 384 MB package limit",
-                    ));
-                }
-                let path = format!("attachments/{}", att.id);
-                write_zip_bytes(&mut zip, &path, &bytes, &mut files, cancel_file)?;
+                done_bytes = done_bytes.saturating_add(written.size);
                 names.push(path);
+                done_steps += 1;
+                if let Some(op) = op {
+                    op.set_progress(done_steps, total_steps);
+                    op.set_bytes(done_bytes, Some(total_attachment_bytes.max(done_bytes)));
+                }
+            }
+
+            check_cancel(op, cancel_file)?;
+            if let Some(op) = op {
+                op.set_stage("manifest", "Writing package manifest");
             }
             let manifest = PackageManifest {
                 format: PACKAGE_FORMAT.into(),
@@ -745,42 +1040,36 @@ impl Vault {
                 app_version: env!("CARGO_PKG_VERSION").into(),
                 exported_at,
                 counts: ProjectPackageCounts {
-                    memories: snapshot.memories.len(),
-                    attachments: snapshot.attachments.len(),
-                    relationships: snapshot.relationships.len(),
-                    folders: snapshot
-                        .memories
-                        .iter()
-                        .map(|m| m.folder.clone())
-                        .filter(|f| !f.is_empty())
-                        .collect::<HashSet<_>>()
-                        .len(),
-                    versions: snapshot.memories.iter().map(|m| m.versions.len()).sum(),
+                    memories: memory_count,
+                    attachments: attachment_refs.len(),
+                    relationships: relationship_count,
+                    folders: folders.len(),
+                    versions: version_count,
                 },
-                files: files.clone(),
+                files: pz.files.clone(),
             };
-            let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
-            check_cancel(cancel_file)?;
-            zip.start_file("manifest.json", zip_options())
-                .map_err(zip_err)?;
-            zip.write_all(&manifest_bytes).map_err(zip_err)?;
-            let _finished = zip.finish().map_err(zip_err)?;
-            names.insert(0, "manifest.json".into());
-            Ok((names, files))
+            pz.entry("manifest.json", false, |w| {
+                serde_json::to_writer_pretty(w, &manifest)?;
+                Ok(())
+            })?;
+            let file = pz.finish()?;
+            file.sync_all().ok();
+            Ok(())
         })();
 
-        let (names, _) = match result {
-            Ok(v) => v,
-            Err(e) => {
-                let _ = fs::remove_file(&temp_path);
-                return Err(e);
-            }
-        };
+        if let Err(e) = result {
+            let _ = fs::remove_file(&temp_path);
+            return Err(e);
+        }
         // Verify the archive we just wrote (checksums + ZIP safety) before it
         // can replace a destination file.
         let verify = (|| -> Result<()> {
+            if let Some(op) = op {
+                op.set_stage("verifying", "Verifying package checksums");
+                check_cancel(Some(op), cancel_file)?;
+            }
             let entries = scan_zip(&temp_path, true)?;
-            let manifest_bytes = read_zip_file(&temp_path, "manifest.json", MAX_SINGLE_ENTRY)?;
+            let manifest_bytes = read_zip_file(&temp_path, "manifest.json")?;
             let manifest: PackageManifest = serde_json::from_slice(&manifest_bytes)?;
             verify_manifest_files(&temp_path, &manifest, &entries)?;
             Ok(())
@@ -789,7 +1078,7 @@ impl Vault {
             let _ = fs::remove_file(&temp_path);
             return Err(e);
         }
-        check_cancel(cancel_file)?;
+        check_cancel(op, cancel_file)?;
         if dest.exists() && !overwrite {
             let _ = fs::remove_file(&temp_path);
             return Err(SvError::conflict(
@@ -815,9 +1104,9 @@ impl Vault {
                 project_id,
                 &format!(
                     "memories={};attachments={};relationships={}",
-                    snapshot.memories.len(),
-                    snapshot.attachments.len(),
-                    snapshot.relationships.len()
+                    memory_count,
+                    attachment_refs.len(),
+                    relationship_count
                 ),
             )?;
         }
@@ -827,244 +1116,106 @@ impl Vault {
             sha256,
             package_id,
             project_id: project_id.to_string(),
-            memories: snapshot.memories.len(),
-            attachments: snapshot.attachments.len(),
-            relationships: snapshot.relationships.len(),
+            memories: memory_count,
+            attachments: attachment_refs.len(),
+            relationships: relationship_count,
             files: names,
         })
     }
 
-    fn export_snapshot_conn(
+    fn package_memory_conn(
         &self,
         conn: &rusqlite::Connection,
+        raw: PackageMemoryRow,
         project_id: &str,
-    ) -> Result<ExportSnapshot> {
-        let project_row = conn
-            .query_row(
-                "SELECT id,name_enc,description_enc,color,created_at,updated_at,archived,revision
-                 FROM projects WHERE id=?1",
-                [project_id],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, i64>(4)?,
-                        r.get::<_, i64>(5)?,
-                        r.get::<_, i64>(6)?,
-                        r.get::<_, i64>(7)?,
-                    ))
-                },
-            )
-            .optional()?
-            .ok_or_else(|| SvError::not_found("project"))?;
-        let project = PackageProject {
-            id: project_row.0,
-            name: self.dec(&project_row.1)?,
-            description: self.dec(&project_row.2)?,
-            color: project_row.3,
-            created_at: project_row.4,
-            updated_at: project_row.5,
-            archived: project_row.6 != 0,
-            revision: project_row.7,
-        };
-
-        let mut memories = Vec::new();
-        let mut attachment_refs = Vec::new();
+    ) -> Result<PackageMemory> {
+        let tags = self.load_tags(conn, &raw.id)?;
+        let entities = self.load_entities(conn, &raw.id)?;
+        let mut versions = Vec::new();
         {
-            let mut stmt = conn.prepare(
-                "SELECT id,kind,layer,title_enc,content_enc,summary_enc,source_type,source_ref_enc,
-                        folder_enc,status,sensitivity,locked,pinned,importance,confidence,
-                        deleted_at,created_at,updated_at,revision
-                 FROM memories WHERE project_id=?1 ORDER BY created_at, id",
+            let mut vstmt = conn.prepare(
+                "SELECT revision,title_enc,content_enc,summary_enc,changed_by,change_reason,created_at
+                 FROM memory_versions WHERE memory_id=?1 ORDER BY created_at, id",
             )?;
-            let rows = stmt.query_map([project_id], |r| {
+            let vrows = vstmt.query_map([&raw.id], |r| {
                 Ok((
-                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, String>(8)?,
-                    r.get::<_, String>(9)?,
-                    r.get::<_, String>(10)?,
-                    r.get::<_, i64>(11)?,
-                    r.get::<_, i64>(12)?,
-                    r.get::<_, f64>(13)?,
-                    r.get::<_, f64>(14)?,
-                    r.get::<_, Option<i64>>(15)?,
-                    r.get::<_, i64>(16)?,
-                    r.get::<_, i64>(17)?,
-                    r.get::<_, i64>(18)?,
+                    r.get::<_, i64>(6)?,
                 ))
             })?;
-            for row in rows {
-                let (
-                    id,
-                    kind,
-                    layer,
-                    title_enc,
-                    content_enc,
-                    summary_enc,
-                    source_type,
-                    source_ref_enc,
-                    folder_enc,
-                    status,
-                    sensitivity,
-                    locked,
-                    pinned,
-                    importance,
-                    confidence,
-                    deleted_at,
-                    created_at,
-                    updated_at,
-                    revision,
-                ) = row?;
-                let tags = self.load_tags(conn, &id)?;
-                let entities = self.load_entities(conn, &id)?;
-                let mut versions = Vec::new();
-                {
-                    let mut vstmt = conn.prepare(
-                        "SELECT revision,title_enc,content_enc,summary_enc,changed_by,change_reason,created_at
-                         FROM memory_versions WHERE memory_id=?1 ORDER BY created_at, id LIMIT 1000",
-                    )?;
-                    let vrows = vstmt.query_map([&id], |r| {
-                        Ok((
-                            r.get::<_, i64>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, String>(3)?,
-                            r.get::<_, String>(4)?,
-                            r.get::<_, String>(5)?,
-                            r.get::<_, i64>(6)?,
-                        ))
-                    })?;
-                    for v in vrows {
-                        let (rev, t, c, s, by, reason, ca) = v?;
-                        versions.push(PackageVersion {
-                            revision: rev,
-                            title: self.dec(&t)?,
-                            content: self.dec(&c)?,
-                            summary: self.dec(&s)?,
-                            changed_by: by,
-                            change_reason: reason,
-                            created_at: ca,
-                        });
-                    }
-                }
-                let mut attachments = Vec::new();
-                {
-                    let mut astmt = conn.prepare(
-                        "SELECT id,filename_enc,mime,size,sha256,storage_name,created_at
-                         FROM attachments WHERE memory_id=?1 ORDER BY created_at, id",
-                    )?;
-                    let arows = astmt.query_map([&id], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, i64>(3)?,
-                            r.get::<_, String>(4)?,
-                            r.get::<_, String>(5)?,
-                            r.get::<_, i64>(6)?,
-                        ))
-                    })?;
-                    for a in arows {
-                        let (aid, fn_enc, mime, size, sha, storage_name, ca) = a?;
-                        attachments.push(PackageAttachment {
-                            id: aid.clone(),
-                            filename: self.dec(&fn_enc)?,
-                            mime,
-                            size,
-                            sha256: sha.clone(),
-                            created_at: ca,
-                            path: format!("attachments/{aid}"),
-                        });
-                        attachment_refs.push(ExportAttachmentRef {
-                            id: aid,
-                            storage_name,
-                            sha256: sha,
-                            size,
-                        });
-                    }
-                }
-                memories.push(PackageMemory {
-                    id,
-                    kind,
-                    layer,
-                    title: self.dec(&title_enc)?,
-                    content: self.dec(&content_enc)?,
-                    summary: self.dec(&summary_enc)?,
-                    source_type,
-                    source_ref: self.dec(&source_ref_enc)?,
-                    folder: self.dec(&folder_enc)?,
-                    project_id: Some(project_id.to_string()),
-                    status,
-                    sensitivity,
-                    locked: locked != 0,
-                    pinned: pinned != 0,
-                    importance,
-                    confidence,
-                    created_at,
-                    updated_at,
-                    revision,
-                    deleted_at,
-                    tags,
-                    entities,
-                    versions,
-                    attachments,
-                });
-            }
-        }
-        let mut relationships = Vec::new();
-        {
-            let mut stmt = conn.prepare(
-                "SELECT r.id,r.from_id,r.to_id,r.relation,r.confidence,r.confirmed,r.origin,
-                        r.evidence_enc,r.created_at
-                 FROM relationships r
-                 JOIN memories mf ON mf.id=r.from_id
-                 JOIN memories mt ON mt.id=r.to_id
-                 WHERE mf.project_id=?1 AND mt.project_id=?1
-                 ORDER BY r.created_at, r.id",
-            )?;
-            let rows = stmt.query_map([project_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, f64>(4)?,
-                    r.get::<_, i64>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, i64>(8)?,
-                ))
-            })?;
-            for row in rows {
-                let (id, from_id, to_id, relation, confidence, confirmed, origin, evidence_enc, ca) =
-                    row?;
-                relationships.push(PackageRelationship {
-                    id,
-                    from_id,
-                    to_id,
-                    relation,
-                    confidence,
-                    confirmed: confirmed != 0,
-                    origin,
-                    evidence: self.dec(&evidence_enc)?,
+            for v in vrows {
+                let (rev, t, c, s, by, reason, ca) = v?;
+                versions.push(PackageVersion {
+                    revision: rev,
+                    title: self.dec(&t)?,
+                    content: self.dec(&c)?,
+                    summary: self.dec(&s)?,
+                    changed_by: by,
+                    change_reason: reason,
                     created_at: ca,
                 });
             }
         }
-        Ok(ExportSnapshot {
-            project,
-            memories,
-            relationships,
-            attachments: attachment_refs,
+        let mut attachments = Vec::new();
+        {
+            let mut astmt = conn.prepare(
+                "SELECT id,filename_enc,mime,size,sha256,storage_name,created_at
+                 FROM attachments WHERE memory_id=?1 ORDER BY created_at, id",
+            )?;
+            let arows = astmt.query_map([&raw.id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, i64>(6)?,
+                ))
+            })?;
+            for a in arows {
+                let (aid, fn_enc, mime, size, sha, _storage_name, ca) = a?;
+                attachments.push(PackageAttachment {
+                    id: aid.clone(),
+                    filename: self.dec(&fn_enc)?,
+                    mime,
+                    size,
+                    sha256: sha,
+                    created_at: ca,
+                    path: format!("attachments/{aid}"),
+                });
+            }
+        }
+        Ok(PackageMemory {
+            id: raw.id,
+            kind: raw.kind,
+            layer: raw.layer,
+            title: self.dec(&raw.title_enc)?,
+            content: self.dec(&raw.content_enc)?,
+            summary: self.dec(&raw.summary_enc)?,
+            source_type: raw.source_type,
+            source_ref: self.dec(&raw.source_ref_enc)?,
+            folder: self.dec(&raw.folder_enc)?,
+            project_id: Some(project_id.to_string()),
+            status: raw.status,
+            sensitivity: raw.sensitivity,
+            locked: raw.locked != 0,
+            pinned: raw.pinned != 0,
+            importance: raw.importance,
+            confidence: raw.confidence,
+            created_at: raw.created_at,
+            updated_at: raw.updated_at,
+            revision: raw.revision,
+            deleted_at: raw.deleted_at,
+            tags,
+            entities,
+            versions,
+            attachments,
         })
     }
 }
@@ -1076,9 +1227,6 @@ fn verify_manifest_files(
     manifest: &PackageManifest,
     entries: &[ZipEntryMeta],
 ) -> Result<()> {
-    if manifest.files.len() > MAX_ENTRIES {
-        return Err(SvError::invalid("package manifest lists too many files"));
-    }
     let entry_map: HashMap<&str, &ZipEntryMeta> = entries
         .iter()
         .filter(|e| !e.is_dir)
@@ -1094,11 +1242,6 @@ fn verify_manifest_files(
         if !(f.path.starts_with("data/") || f.path.starts_with("attachments/")) {
             return Err(SvError::invalid(
                 "package contains an unexpected file outside data/ or attachments/",
-            ));
-        }
-        if f.size > MAX_SINGLE_ENTRY {
-            return Err(SvError::invalid(
-                "package file exceeds single-file size limit",
             ));
         }
         if f.sha256.len() != 64 || !f.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -1144,7 +1287,7 @@ fn verify_manifest_files(
                 break;
             }
             total += n as u64;
-            if total > meta.size || total > MAX_SINGLE_ENTRY {
+            if total > meta.size {
                 return Err(SvError::invalid(format!(
                     "package file size mismatch for {}",
                     f.path
@@ -1177,7 +1320,7 @@ fn open_package_manifest(path: &Path) -> Result<Option<PackageManifest>> {
         return Ok(None);
     }
     drop(archive);
-    let bytes = read_zip_file(path, "manifest.json", MAX_SINGLE_ENTRY)?;
+    let bytes = read_zip_file(path, "manifest.json")?;
     let raw = String::from_utf8_lossy(&bytes);
     let parsed: std::result::Result<serde_json::Value, _> = serde_json::from_slice(&bytes);
     match parsed {
@@ -1209,10 +1352,11 @@ fn open_package_manifest(path: &Path) -> Result<Option<PackageManifest>> {
 struct ParsedSecretVaultPackage {
     manifest: PackageManifest,
     project: PackageProject,
-    memories: Vec<PackageMemory>,
-    relationships: Vec<PackageRelationship>,
+    memory_ids: HashSet<String>,
+    attachment_ids: HashSet<String>,
+    relationship_ids: HashSet<String>,
+    counts: ProjectPackageCounts,
     preferences: GraphPreferences,
-    attachment_paths: HashMap<String, PackageFileRef>,
     unsupported_files: Vec<String>,
 }
 
@@ -1241,7 +1385,7 @@ fn parse_secretvault_package(
             ),
         ));
     }
-    if manifest.package_id.trim().is_empty() || manifest.package_id.len() > 128 {
+    if manifest.package_id.trim().is_empty() {
         return Err(SvError::invalid("package_id is missing or invalid"));
     }
     if !valid_logical_id(&manifest.project_id) {
@@ -1261,23 +1405,7 @@ fn parse_secretvault_package(
     }
     let file = File::open(path).map_err(SvError::io)?;
     let mut archive = ZipArchive::new(file).map_err(zip_err)?;
-    let project_bytes = read_entry_with_limit(&mut archive, "data/project.json", MAX_SINGLE_ENTRY)?;
-    let memories_bytes =
-        read_entry_with_limit(&mut archive, "data/memories.json", MAX_SINGLE_ENTRY)?;
-    let relationships_bytes = if has_entry("data/relationships.json") {
-        read_entry_with_limit(&mut archive, "data/relationships.json", MAX_SINGLE_ENTRY)?
-    } else {
-        Vec::new()
-    };
-    let preferences_bytes = if has_entry("data/graph-preferences.json") {
-        read_entry_with_limit(
-            &mut archive,
-            "data/graph-preferences.json",
-            MAX_SINGLE_ENTRY,
-        )?
-    } else {
-        Vec::new()
-    };
+    let project_bytes = read_entry(&mut archive, "data/project.json")?;
     let project: PackageProject = serde_json::from_slice(&project_bytes)
         .map_err(|e| SvError::invalid(format!("invalid package project metadata: {e}")))?;
     if project.id != manifest.project_id || !valid_logical_id(&project.id) {
@@ -1285,33 +1413,20 @@ fn parse_secretvault_package(
             "package project metadata does not match manifest project_id",
         ));
     }
-    let memories: Vec<PackageMemory> = serde_json::from_slice(&memories_bytes)
-        .map_err(|e| SvError::invalid(format!("invalid package memories: {e}")))?;
-    if memories.len() > MAX_PACKAGE_MEMORIES {
-        return Err(SvError::invalid("package contains too many memories"));
-    }
-    let relationships: Vec<PackageRelationship> = if relationships_bytes.is_empty() {
-        Vec::new()
-    } else {
-        serde_json::from_slice(&relationships_bytes)
-            .map_err(|e| SvError::invalid(format!("invalid package relationships: {e}")))?
-    };
-    if relationships.len() > MAX_PACKAGE_RELATIONSHIPS {
-        return Err(SvError::invalid("package contains too many relationships"));
-    }
-    let preferences: GraphPreferences = if preferences_bytes.is_empty() {
-        GraphPreferences::default()
-    } else {
-        serde_json::from_slice(&preferences_bytes)
+    let preferences: GraphPreferences = if has_entry("data/graph-preferences.json") {
+        let mut entry = archive
+            .by_name("data/graph-preferences.json")
+            .map_err(zip_err)?;
+        serde_json::from_reader(&mut entry)
             .map_err(|e| SvError::invalid(format!("invalid package graph preferences: {e}")))?
+    } else {
+        GraphPreferences::default()
     };
     let mut memory_ids = HashSet::new();
-    let mut attachment_total = 0usize;
-    let mut version_total = 0usize;
-    let mut attachment_paths = HashMap::new();
-    let memory_by_id: HashMap<&str, &PackageMemory> =
-        memories.iter().map(|m| (m.id.as_str(), m)).collect();
-    for m in &memories {
+    let mut attachment_ids = HashSet::new();
+    let mut folders = HashSet::new();
+    let mut counts = ProjectPackageCounts::default();
+    stream_zip_json_array::<PackageMemory>(&mut archive, "data/memories.json", |m| {
         if !valid_logical_id(&m.id) || !memory_ids.insert(m.id.clone()) {
             return Err(SvError::invalid(
                 "package contains an invalid or duplicate memory id",
@@ -1324,20 +1439,15 @@ fn parse_secretvault_package(
                 ));
             }
         }
-        version_total += m.versions.len();
-        if version_total > MAX_PACKAGE_VERSIONS {
-            return Err(SvError::invalid(
-                "package contains too many memory versions",
-            ));
+        if !m.folder.is_empty() {
+            folders.insert(m.folder.clone());
         }
+        counts.memories += 1;
+        counts.versions += m.versions.len();
         for a in &m.attachments {
-            attachment_total += 1;
-            if attachment_total > MAX_PACKAGE_ATTACHMENTS {
-                return Err(SvError::invalid("package contains too many attachments"));
-            }
-            if !valid_logical_id(&a.id) {
+            if !valid_logical_id(&a.id) || !attachment_ids.insert(a.id.clone()) {
                 return Err(SvError::invalid(
-                    "package contains an invalid attachment id",
+                    "package contains an invalid or duplicate attachment id",
                 ));
             }
             let expected_path = format!("attachments/{}", a.id);
@@ -1353,7 +1463,6 @@ fn parse_secretvault_package(
                     a.id
                 )));
             };
-            let fref = fref.clone();
             if a.size < 0
                 || a.size as u64 != fref.size
                 || a.sha256.to_lowercase() != fref.sha256.to_lowercase()
@@ -1363,43 +1472,50 @@ fn parse_secretvault_package(
                     a.id
                 )));
             }
-            if a.size as u64 > MAX_ATTACHMENT_BYTES as u64 {
-                return Err(SvError::invalid(
-                    "package attachment exceeds the 25 MB local attachment limit",
-                ));
-            }
-            if attachment_paths
-                .insert(a.path.clone(), fref.clone())
-                .is_some()
-            {
-                return Err(SvError::invalid("package has duplicate attachment ids"));
-            }
         }
+        Ok(())
+    })?;
+    counts.attachments = attachment_ids.len();
+    counts.folders = folders.len();
+    let mut relationship_ids = HashSet::new();
+    if has_entry("data/relationships.json") {
+        stream_zip_json_array::<PackageRelationship>(
+            &mut archive,
+            "data/relationships.json",
+            |r| {
+                if r.from_id == r.to_id
+                    || !memory_ids.contains(&r.from_id)
+                    || !memory_ids.contains(&r.to_id)
+                {
+                    return Err(SvError::invalid(
+                        "package relationship references missing or invalid memory ids",
+                    ));
+                }
+                if !r.id.is_empty() && !relationship_ids.insert(r.id.clone()) {
+                    return Err(SvError::invalid(
+                        "package contains a duplicate relationship id",
+                    ));
+                }
+                counts.relationships += 1;
+                Ok(())
+            },
+        )?;
     }
-    // Validate relationship metadata early.
-    for r in &relationships {
-        if r.from_id == r.to_id
-            || !memory_by_id.contains_key(r.from_id.as_str())
-            || !memory_by_id.contains_key(r.to_id.as_str())
-        {
-            return Err(SvError::invalid(
-                "package relationship references missing or invalid memory ids",
-            ));
-        }
-    }
-    // Validate optional data/graph.json if present (snapshot format sanity).
+    // Validate optional data/graph.json if present (snapshot format sanity)
+    // without materializing a potentially large snapshot.
     if has_entry("data/graph.json") {
-        let graph_bytes = read_entry_with_limit(&mut archive, "data/graph.json", MAX_SINGLE_ENTRY)?;
-        let _: serde_json::Value = serde_json::from_slice(&graph_bytes)
+        let entry = archive.by_name("data/graph.json").map_err(zip_err)?;
+        let _: serde::de::IgnoredAny = serde_json::from_reader(BufReader::new(entry))
             .map_err(|e| SvError::invalid(format!("invalid package graph snapshot: {e}")))?;
     }
     Ok(ParsedSecretVaultPackage {
         manifest: manifest.clone(),
         project,
-        memories,
-        relationships,
+        memory_ids,
+        attachment_ids,
+        relationship_ids,
+        counts,
         preferences,
-        attachment_paths,
         unsupported_files: Vec::new(),
     })
 }
@@ -1490,15 +1606,14 @@ fn inspect_generic_entries(
             if !folder.is_empty() {
                 let mut parts: Vec<String> = Vec::new();
                 for seg in folder.split('/') {
-                    let clean = tokenize::sanitize_text(seg, 120);
+                    let clean = tokenize::sanitize_text(seg, usize::MAX);
                     let clean = clean.trim();
                     if !clean.is_empty() {
                         parts.push(clean.to_string());
                     }
                 }
                 if !parts.is_empty() {
-                    let joined = parts.join("/");
-                    folders.insert(joined.chars().take(MAX_FOLDER_CHARS).collect());
+                    folders.insert(parts.join("/"));
                 }
             }
         }
@@ -1616,19 +1731,7 @@ impl Vault {
                 name: parsed.project.name,
                 description: parsed.project.description,
                 color: parsed.project.color,
-                counts: ProjectPackageCounts {
-                    memories: parsed.memories.len(),
-                    attachments: parsed.attachment_paths.len(),
-                    relationships: parsed.relationships.len(),
-                    folders: parsed
-                        .memories
-                        .iter()
-                        .map(|m| m.folder.clone())
-                        .filter(|f| !f.is_empty())
-                        .collect::<HashSet<_>>()
-                        .len(),
-                    versions: parsed.memories.iter().map(|m| m.versions.len()).sum(),
-                },
+                counts: parsed.counts.clone(),
                 id_conflict,
                 name_conflict,
                 unsupported_files: parsed.unsupported_files,
@@ -1667,8 +1770,20 @@ impl Vault {
         path: &Path,
         opts: &ProjectImportOptions,
     ) -> Result<ProjectImportResult> {
+        self.import_project_package_with_op(path, opts, None)
+    }
+
+    pub fn import_project_package_with_op(
+        &self,
+        path: &Path,
+        opts: &ProjectImportOptions,
+        op: Option<&OperationGuard>,
+    ) -> Result<ProjectImportResult> {
         let mode = conflict_mode(opts)?;
-        check_cancel(opts.cancel_file.as_deref())?;
+        if let Some(op) = op {
+            op.set_stage("scanning", "Validating archive safety and checksums");
+        }
+        check_cancel(op, opts.cancel_file.as_deref())?;
         let filename = opts
             .source_filename
             .clone()
@@ -1682,9 +1797,9 @@ impl Vault {
         let entries = scan_zip(path, true)?;
         let manifest = open_package_manifest(path)?;
         if let Some(manifest) = manifest {
-            self.import_secretvault_package(path, &manifest, &entries, opts, &mode, &filename)
+            self.import_secretvault_package(path, &manifest, &entries, opts, &mode, &filename, op)
         } else {
-            self.import_generic_archive(path, &entries, opts, &mode, &filename)
+            self.import_generic_archive(path, &entries, opts, &mode, &filename, op)
         }
     }
 }
@@ -1692,6 +1807,7 @@ impl Vault {
 // ---------------- SecretVault package import ----------------
 
 impl Vault {
+    #[allow(clippy::too_many_arguments)]
     fn import_secretvault_package(
         &self,
         path: &Path,
@@ -1700,9 +1816,14 @@ impl Vault {
         opts: &ProjectImportOptions,
         mode: &str,
         filename: &str,
+        op: Option<&OperationGuard>,
     ) -> Result<ProjectImportResult> {
+        if let Some(op) = op {
+            op.set_stage("validating", "Validating package manifest and records");
+        }
+        check_cancel(op, opts.cancel_file.as_deref())?;
         let parsed = parse_secretvault_package(path, manifest, entries)?;
-        check_cancel(opts.cancel_file.as_deref())?;
+        check_cancel(op, opts.cancel_file.as_deref())?;
         let desired_name_raw = opts
             .name
             .as_deref()
@@ -1712,8 +1833,10 @@ impl Vault {
         let desired_desc = opts
             .description
             .as_deref()
-            .map(|s| tokenize::sanitize_text(s.trim(), 2000))
-            .unwrap_or_else(|| tokenize::sanitize_text(parsed.project.description.trim(), 2000));
+            .map(|s| tokenize::sanitize_text(s.trim(), usize::MAX))
+            .unwrap_or_else(|| {
+                tokenize::sanitize_text(parsed.project.description.trim(), usize::MAX)
+            });
         let desired_color = opts
             .color
             .as_deref()
@@ -1739,8 +1862,8 @@ impl Vault {
         let mut id_collision = false;
         {
             let mut mstmt = conn.prepare("SELECT EXISTS(SELECT 1 FROM memories WHERE id=?1)")?;
-            for m in &parsed.memories {
-                if mstmt.query_row([&m.id], |r| r.get::<_, bool>(0))? {
+            for id in &parsed.memory_ids {
+                if mstmt.query_row([id], |r| r.get::<_, bool>(0))? {
                     id_collision = true;
                     break;
                 }
@@ -1748,14 +1871,9 @@ impl Vault {
             if !id_collision {
                 let mut astmt =
                     conn.prepare("SELECT EXISTS(SELECT 1 FROM attachments WHERE id=?1)")?;
-                for m in &parsed.memories {
-                    for a in &m.attachments {
-                        if astmt.query_row([&a.id], |r| r.get::<_, bool>(0))? {
-                            id_collision = true;
-                            break;
-                        }
-                    }
-                    if id_collision {
+                for id in &parsed.attachment_ids {
+                    if astmt.query_row([id], |r| r.get::<_, bool>(0))? {
+                        id_collision = true;
                         break;
                     }
                 }
@@ -1763,8 +1881,8 @@ impl Vault {
             if !id_collision {
                 let mut rstmt =
                     conn.prepare("SELECT EXISTS(SELECT 1 FROM relationships WHERE id=?1)")?;
-                for r in &parsed.relationships {
-                    if !r.id.is_empty() && rstmt.query_row([&r.id], |r| r.get::<_, bool>(0))? {
+                for id in &parsed.relationship_ids {
+                    if rstmt.query_row([id], |r| r.get::<_, bool>(0))? {
                         id_collision = true;
                         break;
                     }
@@ -1794,17 +1912,17 @@ impl Vault {
         } else {
             desired_name.clone()
         };
-        let mut memory_id_map: HashMap<String, String> = HashMap::new();
-        let mut attachment_id_map: HashMap<String, String> = HashMap::new();
-        for m in &parsed.memories {
-            let new_mid = if remap { new_id() } else { m.id.clone() };
-            memory_id_map.insert(m.id.clone(), new_mid);
-            for a in &m.attachments {
-                let new_aid = if remap { new_id() } else { a.id.clone() };
-                attachment_id_map.insert(a.id.clone(), new_aid);
-            }
-        }
-        check_cancel(opts.cancel_file.as_deref())?;
+        let memory_id_map: HashMap<String, String> = parsed
+            .memory_ids
+            .iter()
+            .map(|id| (id.clone(), if remap { new_id() } else { id.clone() }))
+            .collect();
+        let attachment_id_map: HashMap<String, String> = parsed
+            .attachment_ids
+            .iter()
+            .map(|id| (id.clone(), if remap { new_id() } else { id.clone() }))
+            .collect();
+        check_cancel(op, opts.cancel_file.as_deref())?;
         let tx = conn.unchecked_transaction()?;
         let mut written_storage: Vec<String> = Vec::new();
         let state: Result<(usize, usize, usize, Vec<String>)> = (|| {
@@ -1830,11 +1948,26 @@ impl Vault {
                 ],
             )?;
             let mut attachments_imported = 0usize;
+            let mut imported_bytes: u64 = 0;
+            let total_memories = parsed.counts.memories as u64;
             let mut folders: HashSet<String> = HashSet::new();
-            let file = File::open(path).map_err(SvError::io)?;
-            let mut archive = ZipArchive::new(file).map_err(zip_err)?;
-            for (idx, m) in parsed.memories.iter().enumerate() {
-                check_cancel(opts.cancel_file.as_deref())?;
+            if let Some(op) = op {
+                op.set_stage("restoring", "Restoring encrypted memories and files");
+                op.set_progress(0, total_memories);
+                op.set_bytes(0, None);
+            }
+            let mem_file = File::open(path).map_err(SvError::io)?;
+            let mut mem_archive = ZipArchive::new(mem_file).map_err(zip_err)?;
+            // A second ZIP reader lets the memory stream stay open while
+            // attachment blobs are read record by record from the same file.
+            let att_file = File::open(path).map_err(SvError::io)?;
+            let mut attachment_archive = ZipArchive::new(att_file).map_err(zip_err)?;
+            let mut idx = 0usize;
+            stream_zip_json_array::<PackageMemory>(&mut mem_archive, "data/memories.json", |m| {
+                check_cancel(op, opts.cancel_file.as_deref())?;
+                if let Some(op) = op {
+                    op.set_progress(idx as u64, total_memories);
+                }
                 let old_mid = &m.id;
                 let new_mid = memory_id_map
                     .get(old_mid)
@@ -1875,7 +2008,7 @@ impl Vault {
                 let source_type = if m.source_type.trim().is_empty() {
                     "import".into()
                 } else {
-                    tokenize::sanitize_text(&m.source_type, 40)
+                    tokenize::sanitize_text(&m.source_type, usize::MAX)
                 };
                 let source_ref = tokenize::sanitize_text(&m.source_ref, MAX_SOURCE_REF_CHARS);
                 let folder = normalize_folder(&m.folder).unwrap_or_default();
@@ -1930,8 +2063,8 @@ impl Vault {
                     let vt = tokenize::sanitize_text(&v.title, MAX_TITLE_CHARS);
                     let vc = tokenize::sanitize_text(&v.content, MAX_CONTENT_CHARS);
                     let vs = tokenize::sanitize_text(&v.summary, MAX_SUMMARY_CHARS);
-                    let by = tokenize::sanitize_text(&v.changed_by, 80);
-                    let reason = tokenize::sanitize_text(&v.change_reason, 200);
+                    let by = tokenize::sanitize_text(&v.changed_by, usize::MAX);
+                    let reason = tokenize::sanitize_text(&v.change_reason, usize::MAX);
                     tx.execute(
                         "INSERT INTO memory_versions(memory_id,revision,title_enc,content_enc,summary_enc,changed_by,change_reason,created_at)
                          VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
@@ -1948,101 +2081,111 @@ impl Vault {
                     )?;
                 }
                 for a in &m.attachments {
-                    check_cancel(opts.cancel_file.as_deref())?;
+                    check_cancel(op, opts.cancel_file.as_deref())?;
                     let new_aid = attachment_id_map
                         .get(&a.id)
                         .cloned()
                         .unwrap_or_else(|| a.id.clone());
-                    let bytes = {
-                        let mut entry = archive.by_name(&a.path).map_err(zip_err)?;
-                        if entry.size() as usize > MAX_ATTACHMENT_BYTES {
-                            return Err(SvError::invalid("attachment exceeds local limit"));
-                        }
-                        let mut buf = Vec::with_capacity(entry.size() as usize);
-                        entry.read_to_end(&mut buf).map_err(zip_err)?;
-                        buf
-                    };
-                    if bytes.len() > MAX_ATTACHMENT_BYTES {
-                        return Err(SvError::invalid("attachment exceeds local limit"));
-                    }
-                    if sha256_hex(&bytes).to_lowercase() != a.sha256.to_lowercase() {
-                        return Err(SvError::invalid(format!(
-                            "attachment checksum mismatch for {}",
-                            a.id
-                        )));
-                    }
-                    self.add_attachment_bytes_with_id_conn(
+                    let mut entry = attachment_archive.by_name(&a.path).map_err(zip_err)?;
+                    let expected_size = u64::try_from(a.size)
+                        .map_err(|_| SvError::invalid("attachment size is invalid"))?;
+                    self.add_attachment_reader_with_id_checked_conn(
                         &tx,
                         &new_aid,
                         &new_mid,
                         &a.filename,
                         &a.mime,
-                        &bytes,
+                        &mut entry,
+                        Some(expected_size),
+                        Some(expected_size),
+                        Some(&a.sha256),
                         clamp_ts(a.created_at, 0, 4_102_444_800_000),
                         "import",
                         &mut written_storage,
+                        op,
                     )?;
+                    drop(entry);
                     attachments_imported += 1;
+                    imported_bytes = imported_bytes.saturating_add(expected_size);
+                    if let Some(op) = op {
+                        op.set_bytes(imported_bytes, None);
+                    }
                 }
+                idx += 1;
+                Ok(())
+            })?;
+            if let Some(op) = op {
+                op.set_progress(total_memories, total_memories);
+                op.set_stage("relationships", "Restoring relationships");
             }
             let mut relationships_imported = 0usize;
-            for r in &parsed.relationships {
-                check_cancel(opts.cancel_file.as_deref())?;
-                let from = memory_id_map
-                    .get(&r.from_id)
-                    .cloned()
-                    .ok_or_else(|| SvError::invalid("invalid relationship source"))?;
-                let to = memory_id_map
-                    .get(&r.to_id)
-                    .cloned()
-                    .ok_or_else(|| SvError::invalid("invalid relationship target"))?;
-                if from == to {
-                    continue;
-                }
-                let relation: String = r
-                    .relation
-                    .trim()
-                    .to_lowercase()
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-                    .take(40)
-                    .collect();
-                if relation.len() < 2 {
-                    return Err(SvError::invalid(
-                        "package contains an invalid relationship name",
-                    ));
-                }
-                let origin = match r.origin.as_str() {
-                    "user" | "ai" | "inference" | "extraction" | "import" => r.origin.clone(),
-                    _ => "import".to_string(),
-                };
-                let confidence = if r.confidence.is_finite() {
-                    r.confidence.clamp(0.0, 1.0)
-                } else {
-                    0.5
-                };
-                let new_rid = if remap || !valid_logical_id(&r.id) {
-                    new_id()
-                } else {
-                    r.id.clone()
-                };
-                tx.execute(
-                    "INSERT INTO relationships(id,from_id,to_id,relation,confidence,confirmed,origin,evidence_enc,created_at,project_id)
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-                    params![
-                        new_rid,
-                        from,
-                        to,
-                        relation,
-                        confidence,
-                        r.confirmed as i64,
-                        origin,
-                        self.enc(&tokenize::sanitize_text(&r.evidence, 500))?,
-                        clamp_ts(r.created_at, 0, 4_102_444_800_000),
-                        target_project_id
-                    ],
+            let rel_file = File::open(path).map_err(SvError::io)?;
+            let mut rel_archive = ZipArchive::new(rel_file).map_err(zip_err)?;
+            if rel_archive.by_name("data/relationships.json").is_ok() {
+                stream_zip_json_array::<PackageRelationship>(
+                    &mut rel_archive,
+                    "data/relationships.json",
+                    |r| {
+                        check_cancel(op, opts.cancel_file.as_deref())?;
+                        let from = memory_id_map
+                            .get(&r.from_id)
+                            .cloned()
+                            .ok_or_else(|| SvError::invalid("invalid relationship source"))?;
+                        let to = memory_id_map
+                            .get(&r.to_id)
+                            .cloned()
+                            .ok_or_else(|| SvError::invalid("invalid relationship target"))?;
+                        if from == to {
+                            return Ok(());
+                        }
+                        let relation: String = r
+                            .relation
+                            .trim()
+                            .to_lowercase()
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                            .collect();
+                        if relation.len() < 2 {
+                            return Err(SvError::invalid(
+                                "package contains an invalid relationship name",
+                            ));
+                        }
+                        let origin = match r.origin.as_str() {
+                            "user" | "ai" | "inference" | "extraction" | "import" => {
+                                r.origin.clone()
+                            }
+                            _ => "import".to_string(),
+                        };
+                        let confidence = if r.confidence.is_finite() {
+                            r.confidence.clamp(0.0, 1.0)
+                        } else {
+                            0.5
+                        };
+                        let new_rid = if remap || !valid_logical_id(&r.id) {
+                            new_id()
+                        } else {
+                            r.id.clone()
+                        };
+                        tx.execute(
+                            "INSERT INTO relationships(id,from_id,to_id,relation,confidence,confirmed,origin,evidence_enc,created_at,project_id)
+                             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                            params![
+                                new_rid,
+                                from,
+                                to,
+                                relation,
+                                confidence,
+                                r.confirmed as i64,
+                                origin,
+                                self.enc(&tokenize::sanitize_text(&r.evidence, usize::MAX))?,
+                                clamp_ts(r.created_at, 0, 4_102_444_800_000),
+                                target_project_id
+                            ],
+                        )?;
+                        relationships_imported += 1;
+                        Ok(())
+                    },
                 )?;
-                relationships_imported += 1;
             }
             // Restore project graph preferences (validated through the same
             // normalizer used by the live API).
@@ -2061,14 +2204,10 @@ impl Vault {
                 &target_project_id,
                 &format!(
                     "package={};memories={};attachments={};relationships={};remapped={}",
-                    manifest.package_id,
-                    parsed.memories.len(),
-                    attachments_imported,
-                    relationships_imported,
-                    remap
+                    manifest.package_id, idx, attachments_imported, relationships_imported, remap
                 ),
             )?;
-            let memory_count = parsed.memories.len();
+            let memory_count = idx;
             let mut folder_list: Vec<String> = folders.into_iter().collect();
             folder_list.sort();
             Ok((
@@ -2400,7 +2539,7 @@ fn extract_note_links(content: &str, path: &str) -> Vec<String> {
             .next()
             .unwrap_or(raw);
         let target = target.trim();
-        if !target.is_empty() && targets.len() < 100 {
+        if !target.is_empty() {
             targets.push(format!("wiki:{target}"));
         }
         rest = &after[end + 2..];
@@ -2414,13 +2553,27 @@ fn extract_note_links(content: &str, path: &str) -> Vec<String> {
         };
         let raw = after[..close].trim();
         if let Some(resolved) = resolve_relative_archive_path(path, raw) {
-            if targets.len() < 200 {
-                targets.push(format!("path:{resolved}"));
-            }
+            targets.push(format!("path:{resolved}"));
         }
         rest = &after[close + 1..];
     }
     targets
+}
+
+fn read_entry_prefix(
+    archive: &mut ZipArchive<File>,
+    index: usize,
+    limit: u64,
+) -> Result<(Vec<u8>, bool)> {
+    let entry = archive.by_index(index).map_err(zip_err)?;
+    let mut buf = Vec::new();
+    let mut take = entry.take(limit.saturating_add(1));
+    take.read_to_end(&mut buf).map_err(zip_err)?;
+    let truncated = buf.len() as u64 > limit;
+    if truncated {
+        buf.truncate(limit as usize);
+    }
+    Ok((buf, truncated))
 }
 
 impl Vault {
@@ -2431,6 +2584,7 @@ impl Vault {
         opts: &ProjectImportOptions,
         mode: &str,
         filename: &str,
+        op: Option<&OperationGuard>,
     ) -> Result<ProjectImportResult> {
         let (default_name, counts, unsupported, warnings) =
             inspect_generic_entries(entries, filename);
@@ -2446,7 +2600,7 @@ impl Vault {
         let desired_desc = opts
             .description
             .as_deref()
-            .map(|s| tokenize::sanitize_text(s.trim(), 2000))
+            .map(|s| tokenize::sanitize_text(s.trim(), usize::MAX))
             .unwrap_or_else(|| format!("Imported from {}", sanitize_project_name(filename)));
         let color = opts
             .color
@@ -2490,6 +2644,21 @@ impl Vault {
             let mut pending_links: Vec<(String, String, String)> = Vec::new();
             let mut memory_folders: HashMap<String, String> = HashMap::new();
             let mut merged_warnings = warnings;
+            let importable_total = entries
+                .iter()
+                .filter(|e| {
+                    !e.is_dir
+                        && !(e.name.starts_with("__MACOSX/")
+                            || e.name.rsplit('/').next() == Some(".DS_Store"))
+                })
+                .count() as u64;
+            let mut processed_entries: u64 = 0;
+            let mut processed_bytes: u64 = 0;
+            if let Some(op) = op {
+                op.set_stage("importing", "Encrypting archive files");
+                op.set_progress(0, importable_total);
+                op.set_bytes(0, None);
+            }
 
             for meta in entries {
                 if meta.is_dir {
@@ -2500,20 +2669,7 @@ impl Vault {
                 {
                     continue;
                 }
-                check_cancel(opts.cancel_file.as_deref())?;
-                let bytes = {
-                    let mut entry = archive.by_index(meta.index).map_err(zip_err)?;
-                    let mut buf = Vec::with_capacity(meta.size.min(8 * 1024 * 1024) as usize);
-                    let mut take = (&mut entry).take(MAX_SINGLE_ENTRY + 1);
-                    take.read_to_end(&mut buf).map_err(zip_err)?;
-                    if buf.len() as u64 > MAX_SINGLE_ENTRY {
-                        return Err(SvError::invalid(format!(
-                            "archive entry is too large: {}",
-                            meta.name
-                        )));
-                    }
-                    buf
-                };
+                check_cancel(op, opts.cancel_file.as_deref())?;
                 let ext = extension_of(&meta.name);
                 let kind_class = classify_extension(&ext);
                 let filename_only = meta
@@ -2534,6 +2690,12 @@ impl Vault {
                     title
                 };
                 let mime = mime_for_extension(&ext);
+                let needs_preview = matches!(kind_class, "text" | "pdf" | "docx");
+                let (bytes, truncated) = if needs_preview {
+                    read_entry_prefix(&mut archive, meta.index, GENERIC_PREVIEW_LIMIT_BYTES)?
+                } else {
+                    (Vec::new(), false)
+                };
                 let mut content: String;
                 let memory_kind: String;
                 let mut attach_original = false;
@@ -2541,6 +2703,12 @@ impl Vault {
                 match kind_class {
                     "text" => {
                         content = decode_text_bytes(&bytes);
+                        if truncated {
+                            content.push_str(
+                                "\n\n[Text preview truncated for memory safety; the complete file is stored as an encrypted attachment.]",
+                            );
+                            attach_original = true;
+                        }
                         memory_kind = if ext == "md" || ext == "markdown" || ext == "mdown" {
                             "document".into()
                         } else {
@@ -2549,24 +2717,42 @@ impl Vault {
                     }
                     "pdf" => {
                         content = extract_pdf_text(&bytes);
+                        if truncated {
+                            content.push_str(
+                                "\n\n[PDF preview truncated; the complete PDF is stored as an encrypted attachment.]",
+                            );
+                        }
                         if content.trim().is_empty() {
                             content = format!("PDF document attached: {clean_filename}");
-                            merged_warnings.push(format!(
-                                "No embedded text could be extracted from {}; the PDF is preserved as an attachment",
-                                meta.name
-                            ));
+                            if !truncated {
+                                merged_warnings.push(format!(
+                                    "No embedded text could be extracted from {}; the PDF is preserved as an attachment",
+                                    meta.name
+                                ));
+                            }
                         }
                         memory_kind = "pdf".into();
                         attach_original = true;
                     }
                     "docx" => {
-                        content = extract_docx_text(&bytes);
+                        content = if truncated {
+                            String::new()
+                        } else {
+                            extract_docx_text(&bytes)
+                        };
+                        if truncated {
+                            content = format!(
+                                "DOCX document attached (preview skipped for large file): {clean_filename}"
+                            );
+                        }
                         if content.trim().is_empty() {
                             content = format!("DOCX document attached: {clean_filename}");
-                            merged_warnings.push(format!(
-                                "No text could be extracted from {}; the DOCX file is preserved as an attachment",
-                                meta.name
-                            ));
+                            if !truncated {
+                                merged_warnings.push(format!(
+                                    "No text could be extracted from {}; the DOCX file is preserved as an attachment",
+                                    meta.name
+                                ));
+                            }
                         }
                         memory_kind = "document".into();
                         attach_original = true;
@@ -2634,34 +2820,37 @@ impl Vault {
                     }
                 }
                 if attach_original {
-                    if bytes.len() > MAX_ATTACHMENT_BYTES {
-                        return Err(SvError::invalid(format!(
-                            "{} exceeds the 25 MB attachment limit",
-                            meta.name
-                        )));
-                    }
                     let aid = new_id();
-                    self.add_attachment_bytes_with_id_conn(
+                    let mut entry = archive.by_index(meta.index).map_err(zip_err)?;
+                    self.add_attachment_reader_with_id_checked_conn(
                         &tx,
                         &aid,
                         &mid,
                         &clean_filename,
                         mime,
-                        &bytes,
+                        &mut entry,
+                        Some(meta.size),
+                        None,
+                        None,
                         now,
                         "import",
                         &mut written_storage,
+                        op,
                     )?;
+                    drop(entry);
                     attachment_count += 1;
+                }
+                processed_entries += 1;
+                processed_bytes = processed_bytes.saturating_add(meta.size);
+                if let Some(op) = op {
+                    op.set_progress(processed_entries, importable_total);
+                    op.set_bytes(processed_bytes, None);
                 }
             }
             // Resolve links between imported files.
             let mut relationships = 0usize;
             let mut seen_links: HashSet<(String, String)> = HashSet::new();
             for (from, source_path, target) in &pending_links {
-                if relationships >= MAX_GENERIC_LINKS {
-                    break;
-                }
                 let resolved = if let Some(wiki) = target.strip_prefix("wiki:") {
                     let key = wiki.trim().to_lowercase();
                     path_to_memory
@@ -2710,15 +2899,11 @@ impl Vault {
                     .or_default()
                     .push(mid.clone());
             }
-            let mut folder_links = 0usize;
             for (_, ids) in by_folder {
                 if ids.len() < 2 {
                     continue;
                 }
                 for pair in ids.windows(2) {
-                    if folder_links >= MAX_GENERIC_FOLDER_LINKS {
-                        break;
-                    }
                     if seen_links.insert((pair[0].clone(), pair[1].clone()))
                         && self
                             .ensure_relationship_conn(
@@ -2733,10 +2918,13 @@ impl Vault {
                             )?
                             .is_some()
                     {
-                        folder_links += 1;
                         relationships += 1;
                     }
                 }
+            }
+            if let Some(op) = op {
+                op.set_progress(importable_total, importable_total);
+                op.set_stage("finalizing", "Finalizing imported project");
             }
             let _ = &mut attachment_count;
             // Persist default graph preferences for the new project.
@@ -2760,7 +2948,7 @@ impl Vault {
                     relationships
                 ),
             )?;
-            // Keep only useful warnings (bounded) and report unsupported files.
+            // Deduplicate warnings and report unsupported files.
             if !unsupported_files.is_empty() {
                 merged_warnings.push(format!(
                     "{} file(s) are preserved as encrypted attachments but cannot be previewed as text",
@@ -2769,7 +2957,6 @@ impl Vault {
             }
             merged_warnings.sort();
             merged_warnings.dedup();
-            merged_warnings.truncate(30);
             unsupported_files.sort();
             let mut folder_list: Vec<String> = folders.into_iter().collect();
             folder_list.sort();

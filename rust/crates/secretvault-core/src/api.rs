@@ -56,6 +56,38 @@ pub fn dispatch(vault: &Arc<Vault>, op: &str, args: &Value) -> Value {
     }
 }
 
+/// Creates a tracked long-running operation when the caller supplies
+/// `operation_id` (or a legacy `cancel_file`). Returning an error from the run
+/// closure marks the operation failed; dropping the guard marks it interrupted.
+fn run_operation<T>(
+    vault: &Vault,
+    args: &Value,
+    kind: &str,
+    label: &str,
+    total: u64,
+    f: impl FnOnce(&crate::progress::OperationGuard) -> Result<T>,
+) -> Result<T> {
+    let requested = opt_str(args, "operation_id");
+    let cancel_file = opt_str(args, "cancel_file").map(std::path::PathBuf::from);
+    let guard = vault.begin_operation(
+        requested.as_deref(),
+        kind,
+        label,
+        total,
+        cancel_file.as_deref(),
+    )?;
+    match f(&guard) {
+        Ok(value) => {
+            guard.succeed(None);
+            Ok(value)
+        }
+        Err(e) => {
+            guard.fail(&e);
+            Err(e)
+        }
+    }
+}
+
 fn graph_scope_args(args: &Value) -> Result<(String, Option<String>, Option<String>)> {
     let mut project_id = opt_str(args, "project_id");
     let mut project = opt_str(args, "project");
@@ -110,18 +142,37 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
         })),
         "dashboard" => Ok(serde_json::to_value(vault.dashboard()?)?),
         "storage.stats" => Ok(serde_json::to_value(vault.storage_stats()?)?),
-        "storage.attachments" => Ok(serde_json::to_value(
-            vault.list_attachments(opt_i64(args, "limit"))?,
-        )?),
-        "storage.deleted" => Ok(serde_json::to_value(
-            vault.list_deleted_memories(opt_i64(args, "limit"))?,
-        )?),
-        "storage.purge_deleted" => Ok(serde_json::to_value(vault.purge_deleted_memories(actor)?)?),
+        "storage.attachments" => Ok(serde_json::to_value(vault.list_attachments_page(
+            opt_i64(args, "limit"),
+            opt_i64(args, "offset").unwrap_or(0),
+        )?)?),
+        "storage.deleted" => Ok(serde_json::to_value(vault.list_deleted_memories_page(
+            opt_i64(args, "limit"),
+            opt_i64(args, "offset").unwrap_or(0),
+        )?)?),
+        "storage.purge_deleted" => {
+            let summary = run_operation(vault, args, "purge_deleted", "Emptying trash", 0, |op| {
+                vault.purge_deleted_memories_with_op(actor, Some(op))
+            })?;
+            Ok(serde_json::to_value(summary)?)
+        }
         "audit.list" => {
-            let limit = opt_i64(args, "limit").unwrap_or(100);
-            Ok(serde_json::to_value(vault.list_audit(limit)?)?)
+            let limit = opt_i64(args, "limit").unwrap_or(0);
+            let offset = opt_i64(args, "offset").unwrap_or(0);
+            Ok(serde_json::to_value(vault.list_audit_page(limit, offset)?)?)
         }
         "tags.list" => Ok(serde_json::to_value(vault.list_tags()?)?),
+
+        // ---------- long-running operations ----------
+        "operation.status" => {
+            let id = arg_str(args, "id")?;
+            Ok(serde_json::to_value(vault.operation_status(&id)?)?)
+        }
+        "operation.list" => Ok(serde_json::to_value(vault.list_operations())?),
+        "operation.cancel" => {
+            let id = arg_str(args, "id")?;
+            Ok(serde_json::to_value(vault.cancel_operation(&id)?)?)
+        }
 
         // ---------- projects ----------
         "projects.list" => Ok(serde_json::to_value(vault.list_projects()?)?),
@@ -148,7 +199,10 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
         }
         "projects.delete" => {
             let id = arg_str(args, "id")?;
-            let summary = vault.delete_project(&id, actor)?;
+            let summary =
+                run_operation(vault, args, "project_delete", "Deleting project", 0, |op| {
+                    vault.delete_project_with_op(&id, actor, Some(op))
+                })?;
             Ok(serde_json::to_value(summary)?)
         }
 
@@ -160,7 +214,10 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
         "folders.list" => Ok(serde_json::to_value(vault.folder_overview()?)?),
         "documents.list" => {
             let limit = opt_i64(args, "limit");
-            Ok(serde_json::to_value(vault.list_documents(limit)?)?)
+            let offset = opt_i64(args, "offset").unwrap_or(0);
+            Ok(serde_json::to_value(
+                vault.list_documents_page(limit, offset)?,
+            )?)
         }
         "memories.get" => {
             let id = arg_str(args, "id")?;
@@ -192,7 +249,15 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
         }
         "memories.purge" | "storage.purge_memory" => {
             let id = arg_str(args, "id")?;
-            Ok(serde_json::to_value(vault.purge_memory(&id, actor)?)?)
+            let summary = run_operation(
+                vault,
+                args,
+                "purge_memory",
+                "Deleting memory forever",
+                0,
+                |op| vault.purge_memory_with_op(&id, actor, Some(op)),
+            )?;
+            Ok(serde_json::to_value(summary)?)
         }
         "memories.restore" => {
             let id = arg_str(args, "id")?;
@@ -233,11 +298,14 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
         // ---------- search / graph ----------
         "search" => {
             let q: SearchQuery = from_args(args)?;
-            Ok(serde_json::to_value(vault.search_memory(&q)?)?)
+            let result = run_operation(vault, args, "search", q.query.trim(), 0, |op| {
+                vault.search_memory_with_op(&q, Some(op))
+            })?;
+            Ok(serde_json::to_value(result)?)
         }
         "graph" => {
             let include_sensitive = opt_bool(args, "include_sensitive").unwrap_or(false);
-            let include_locked = opt_bool(args, "include_locked").unwrap_or(true);
+            let include_locked = opt_bool(args, "include_locked").unwrap_or(false);
             let mut project_id = opt_str(args, "project_id");
             let mut project = opt_str(args, "project");
             match opt_str(args, "scope").as_deref() {
@@ -261,12 +329,26 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
                 Some(_) => return Err(SvError::invalid("scope must be project or global")),
                 None => {}
             }
-            let g = vault.get_knowledge_graph(
-                project_id.as_deref(),
-                project.as_deref(),
-                opt_i64(args, "max_nodes").map(|v| v as usize),
-                include_sensitive,
-                include_locked,
+            let g = run_operation(
+                vault,
+                args,
+                "graph",
+                if project_id.is_some() || project.is_some() {
+                    "Project graph"
+                } else {
+                    "Global graph"
+                },
+                0,
+                |op| {
+                    vault.get_knowledge_graph_with_op(
+                        project_id.as_deref(),
+                        project.as_deref(),
+                        opt_i64(args, "max_nodes").map(|v| v as usize),
+                        include_sensitive,
+                        include_locked,
+                        Some(op),
+                    )
+                },
             )?;
             Ok(serde_json::to_value(g)?)
         }
@@ -292,18 +374,19 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
         }
         "project.context" => {
             let include_sensitive = opt_bool(args, "include_sensitive").unwrap_or(false);
-            let include_locked = opt_bool(args, "include_locked").unwrap_or(true);
-            vault.get_project_context(
+            let include_locked = opt_bool(args, "include_locked").unwrap_or(false);
+            vault.get_project_context_page(
                 opt_str(args, "project_id").as_deref(),
                 opt_str(args, "project").as_deref(),
                 opt_i64(args, "limit"),
+                opt_i64(args, "offset").unwrap_or(0),
                 include_sensitive,
                 include_locked,
             )
         }
         "relationships.find" => {
             let include_sensitive = opt_bool(args, "include_sensitive").unwrap_or(false);
-            let include_locked = opt_bool(args, "include_locked").unwrap_or(true);
+            let include_locked = opt_bool(args, "include_locked").unwrap_or(false);
             vault.find_relationships(
                 opt_str(args, "memory_id").as_deref(),
                 opt_str(args, "entity").as_deref(),
@@ -346,17 +429,21 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
                     .to_string()
             });
             let mime = opt_str(args, "mime").unwrap_or_else(|| "application/octet-stream".into());
-            let detail = vault.capture_file(
-                Path::new(&path),
-                &filename,
-                &mime,
-                opt_str(args, "title").as_deref(),
-                &opt_str(args, "description").unwrap_or_default(),
-                opt_str(args, "project").as_deref(),
-                &opt_str_vec(args, "tags"),
-                opt_str(args, "kind").as_deref(),
-                actor,
-            )?;
+            let total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let detail = run_operation(vault, args, "file_capture", &filename, total, |op| {
+                vault.capture_file_with_op(
+                    Path::new(&path),
+                    &filename,
+                    &mime,
+                    opt_str(args, "title").as_deref(),
+                    &opt_str(args, "description").unwrap_or_default(),
+                    opt_str(args, "project").as_deref(),
+                    &opt_str_vec(args, "tags"),
+                    opt_str(args, "kind").as_deref(),
+                    actor,
+                    Some(op),
+                )
+            })?;
             Ok(serde_json::to_value(detail)?)
         }
         "attachments.add" => {
@@ -370,14 +457,25 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
                     .to_string()
             });
             let mime = opt_str(args, "mime").unwrap_or_else(|| "application/octet-stream".into());
-            let att =
-                vault.add_attachment(&memory_id, Path::new(&path), &filename, &mime, actor)?;
+            let total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let att = run_operation(vault, args, "attachment_add", &filename, total, |op| {
+                vault.add_attachment_with_op(
+                    &memory_id,
+                    Path::new(&path),
+                    &filename,
+                    &mime,
+                    actor,
+                    Some(op),
+                )
+            })?;
             Ok(serde_json::to_value(att)?)
         }
         "attachments.export" => {
             let id = arg_str(args, "id")?;
             let dest = arg_str(args, "dest")?;
-            let att = vault.export_attachment(&id, Path::new(&dest))?;
+            let att = run_operation(vault, args, "attachment_export", &id, 0, |op| {
+                vault.export_attachment_with_op(&id, Path::new(&dest), Some(op))
+            })?;
             Ok(serde_json::to_value(att)?)
         }
         "attachments.delete" => {
@@ -390,13 +488,17 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
             let project_id = arg_str(args, "project_id").or_else(|_| arg_str(args, "id"))?;
             let dest = arg_str(args, "dest").or_else(|_| arg_str(args, "path"))?;
             let overwrite = opt_bool(args, "overwrite").unwrap_or(false);
-            let cancel = opt_str(args, "cancel_file").map(std::path::PathBuf::from);
-            Ok(serde_json::to_value(vault.export_project_package(
-                &project_id,
-                Path::new(&dest),
-                overwrite,
-                cancel.as_deref(),
-            )?)?)
+            let result =
+                run_operation(vault, args, "package_export", "Project package", 0, |op| {
+                    vault.export_project_package_with_op(
+                        &project_id,
+                        Path::new(&dest),
+                        overwrite,
+                        None,
+                        Some(op),
+                    )
+                })?;
+            Ok(serde_json::to_value(result)?)
         }
         "project.package.inspect" | "project_package.inspect" => {
             let path = arg_str(args, "path")?;
@@ -416,9 +518,16 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
                 cancel_file: opt_str(args, "cancel_file").map(std::path::PathBuf::from),
                 source_filename: opt_str(args, "filename"),
             };
-            Ok(serde_json::to_value(
-                vault.import_project_package(Path::new(&path), &opts)?,
-            )?)
+            let total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let result = run_operation(
+                vault,
+                args,
+                "package_import",
+                "Importing package",
+                total,
+                |op| vault.import_project_package_with_op(Path::new(&path), &opts, Some(op)),
+            )?;
+            Ok(serde_json::to_value(result)?)
         }
 
         // ---------- backup ----------
@@ -436,6 +545,39 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
             Ok(serde_json::to_value(
                 vault.import_backup(&data, passphrase.as_deref())?,
             )?)
+        }
+        "backup.export_file" | "backup.exportFile" => {
+            let dest = arg_str(args, "dest").or_else(|_| arg_str(args, "path"))?;
+            let overwrite = opt_bool(args, "overwrite").unwrap_or(false);
+            let passphrase = opt_str(args, "passphrase");
+            let include_attachments = opt_bool(args, "include_attachments").unwrap_or(true);
+            let result =
+                run_operation(vault, args, "backup_export", "Exporting backup", 0, |op| {
+                    vault.export_backup_file(
+                        Path::new(&dest),
+                        overwrite,
+                        passphrase.as_deref(),
+                        include_attachments,
+                        Some(op),
+                    )
+                })?;
+            Ok(serde_json::to_value(result)?)
+        }
+        "backup.import_file" | "backup.importFile" => {
+            let source = arg_str(args, "path")
+                .or_else(|_| arg_str(args, "source"))
+                .or_else(|_| arg_str(args, "file"))?;
+            let passphrase = opt_str(args, "passphrase");
+            let total = std::fs::metadata(&source).map(|m| m.len()).unwrap_or(0);
+            let result = run_operation(
+                vault,
+                args,
+                "backup_import",
+                "Importing backup",
+                total,
+                |op| vault.import_backup_file(Path::new(&source), passphrase.as_deref(), Some(op)),
+            )?;
+            Ok(serde_json::to_value(result)?)
         }
         "account.wipe" => Ok(serde_json::to_value(vault.delete_all_data()?)?),
 

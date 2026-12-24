@@ -30,14 +30,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.secretvault.app.data.ApiException
+import com.secretvault.app.data.OperationProgress
 import com.secretvault.app.data.VaultRepository
 import com.secretvault.app.data.str
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
-import java.io.InputStream
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -46,29 +47,65 @@ fun BackupScreen(repo: VaultRepository, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var passphrase by remember { mutableStateOf("") }
     var includeAttachments by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
     var summary by remember { mutableStateOf<JSONObject?>(null) }
+    var progress by remember { mutableStateOf<OperationProgress?>(null) }
+    var cancelling by remember { mutableStateOf(false) }
+    var activeJob by remember { mutableStateOf<Job?>(null) }
+    var activeOperationId by remember { mutableStateOf<String?>(null) }
+    var importing by remember { mutableStateOf(false) }
+
+    fun cancelActive() {
+        if (!busy || cancelling) return
+        cancelling = true
+        val opId = activeOperationId
+        if (opId != null && !opId.startsWith("copy_") && !opId.endsWith("_copy")) {
+            scope.launch {
+                val cancelled = runCatching { repo.cancelOperation(opId) }.isSuccess
+                if (!cancelled) {
+                    activeJob?.cancel()
+                }
+            }
+        } else {
+            activeJob?.cancel()
+        }
+    }
 
     fun doExport() {
+        if (busy) return
         if (passphrase.length in 1..11) {
-            error = "Use a passphrase of at least 12 characters for encrypted backups, or leave it blank for a plain JSON export."
+            error = "Use a passphrase of at least 12 characters for encrypted backups, or leave it blank for a plain export."
             return
         }
-        scope.launch {
-            loading = true; error = null; info = null
+        error = null; info = null; summary = null; cancelling = false; progress = null
+        busy = true
+        val opId = repo.newOperationId("backup_export")
+        activeOperationId = opId
+        activeJob = scope.launch {
+            var dest: File? = null
             try {
-                val res = repo.call("backup.export", JSONObject().put("passphrase", passphrase).put("include_attachments", includeAttachments))
-                val text = res.str("data")
-                val encrypted = res.optBoolean("encrypted")
-                val file = withContext(Dispatchers.IO) {
-                    val dir = File(context.cacheDir, "exported").apply { mkdirs() }
-                    val f = File(dir, "secretvault-backup-${System.currentTimeMillis()}.${if (encrypted) "svbak" else "json"}")
-                    f.writeText(text)
-                    f
+                val encrypted = passphrase.isNotEmpty()
+                val dir = File(context.cacheDir, "exported").apply { mkdirs() }
+                var file = File(dir, "secretvault-backup-${System.currentTimeMillis()}.${if (encrypted) "svbak" else "svk"}")
+                var attempts = 0
+                while (file.exists() && attempts < 20) {
+                    attempts++
+                    file = File(dir, "secretvault-backup-${System.currentTimeMillis()}_$attempts.${if (encrypted) "svbak" else "svk"}")
                 }
-                info = "Exported ${formatBytes(file.length())} to ${file.name} (${if (encrypted) "Argon2id + XChaCha20-Poly1305 encrypted" else "UNENCRYPTED plain JSON — store carefully"})."
+                dest = file
+                val res = repo.exportBackupFile(
+                    dest = file,
+                    passphrase = passphrase,
+                    includeAttachments = includeAttachments,
+                    overwrite = false,
+                    operationId = opId,
+                    onProgress = { p -> progress = p },
+                )
+                info = "Exported ${formatBytes(file.length())} to ${file.name} " +
+                    "(${res.optInt("memories")} memories, ${res.optInt("attachments")} attachments, " +
+                    "${if (encrypted) "Argon2id + XChaCha20-Poly1305 encrypted" else "UNENCRYPTED plain streaming format — store carefully"})."
                 val uri = FileProvider.getUriForFile(context, "com.secretvault.app.fileprovider", file)
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = "application/octet-stream"
@@ -76,40 +113,77 @@ fun BackupScreen(repo: VaultRepository, onBack: () -> Unit) {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 context.startActivity(Intent.createChooser(send, "Save or share backup"))
+            } catch (e: CancellationException) {
+                dest?.delete()
+                error = "Export cancelled. No file was saved."
             } catch (e: Exception) {
-                error = e.message ?: "Export failed"
+                if (e is ApiException && e.code == "cancelled") {
+                    dest?.delete()
+                    error = "Export cancelled. No file was saved."
+                } else {
+                    if (e !is ApiException || e.code != "conflict") dest?.delete()
+                    error = e.message ?: "Export failed"
+                }
             } finally {
-                loading = false
+                activeJob = null
+                activeOperationId = null
+                busy = false
+                progress = null
+                cancelling = false
+            }
+        }
+    }
+
+    fun doImport(uri: android.net.Uri) {
+        if (busy) return
+        error = null; info = null; summary = null; cancelling = false; progress = null
+        busy = true
+        importing = true
+        activeOperationId = null
+        activeJob = scope.launch {
+            var staged: File? = null
+            try {
+                staged = repo.stageUriToCache(uri, "backup_import_stage", "Reading backup file") { p ->
+                    progress = p
+                    activeOperationId = p.id
+                }
+                val opId = repo.newOperationId("backup_import")
+                activeOperationId = opId
+                val res = repo.importBackupFile(
+                    source = staged,
+                    passphrase = passphrase,
+                    operationId = opId,
+                    onProgress = { p -> progress = p },
+                )
+                summary = res
+                info = "Import complete: ${res.optInt("imported")} imported, ${res.optInt("skipped")} skipped, ${res.optInt("conflicts")} conflict(s)."
+            } catch (e: CancellationException) {
+                error = "Import cancelled. Nothing was changed."
+            } catch (e: Exception) {
+                error = if (e is ApiException && e.code == "cancelled") {
+                    "Import cancelled. Nothing was changed."
+                } else {
+                    e.message ?: "Import failed"
+                }
+            } finally {
+                staged?.delete()
+                activeJob = null
+                activeOperationId = null
+                busy = false
+                importing = false
+                progress = null
+                cancelling = false
             }
         }
     }
 
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                loading = true; error = null; info = null; summary = null
-                try {
-                    val text = withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            val bytes = readBounded(input, 120 * 1024 * 1024, "Backup file exceeds the 120 MiB import limit")
-                            String(bytes, Charsets.UTF_8)
-                        } ?: throw RuntimeException("Unable to read selected file")
-                    }
-                    val res = repo.call("backup.import", JSONObject().put("data", text).put("passphrase", passphrase))
-                    summary = res
-                    info = "Import complete: ${res.optInt("imported")} imported, ${res.optInt("skipped")} skipped, ${res.optInt("conflicts")} conflict(s)."
-                } catch (e: Exception) {
-                    error = e.message ?: "Import failed"
-                } finally {
-                    loading = false
-                }
-            }
-        }
+        if (uri != null) doImport(uri)
     }
 
     SvScaffold(
         title = "Backup & restore",
-        subtitle = "Portable encrypted export",
+        subtitle = "Portable streaming encrypted export",
         onBack = onBack,
     ) { padding ->
         Column(
@@ -123,6 +197,15 @@ fun BackupScreen(repo: VaultRepository, onBack: () -> Unit) {
                         Text(info!!, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+            }
+            if (progress != null) {
+                OperationProgressCard(
+                    progress = progress,
+                    title = if (importing) "Importing backup" else "Exporting backup",
+                    onCancel = { cancelActive() },
+                    cancelling = cancelling,
+                )
                 Spacer(Modifier.height(10.dp))
             }
 
@@ -159,10 +242,10 @@ fun BackupScreen(repo: VaultRepository, onBack: () -> Unit) {
                 tint = Violet,
                 accent = Violet,
                 title = "Sealed export",
-                subtitle = "One file you save and move yourself",
+                subtitle = "One streaming file you save and move yourself",
             ) {
                 Text(
-                    "Use a 12+ character passphrase to encrypt this export. Blank exports are plain, readable JSON.",
+                    "Use a 12+ character passphrase to encrypt this export (chunked Argon2id + XChaCha20-Poly1305). Blank exports are unencrypted streaming files.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -173,32 +256,34 @@ fun BackupScreen(repo: VaultRepository, onBack: () -> Unit) {
                     label = "Backup passphrase (optional for plain export)",
                     leadingIcon = SvIcons.key,
                     visualTransformation = PasswordVisualTransformation(),
+                    enabled = !busy,
                 )
                 Spacer(Modifier.height(4.dp))
-                ToggleRow("Include attachment bytes", "Base64-encodes decrypted attachments into the backup; larger files", includeAttachments) { includeAttachments = it }
+                ToggleRow("Include attachment bytes", "Streams each encrypted attachment into the backup and verifies size + SHA-256; supports large files", includeAttachments) { includeAttachments = it }
                 Spacer(Modifier.height(8.dp))
                 PrimaryButton(
                     text = when {
-                        loading -> "Working…"
-                        passphrase.isBlank() -> "Export plain JSON backup"
+                        busy && !importing -> "Exporting…"
+                        passphrase.isBlank() -> "Export plain backup"
                         else -> "Export encrypted backup"
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    loading = loading,
+                    enabled = !busy,
+                    loading = busy && !importing,
                     onClick = { doExport() },
                 )
                 Spacer(Modifier.height(8.dp))
                 SecondaryButton(
-                    "Import backup file",
+                    if (busy && importing) "Importing…" else "Import backup file",
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = !loading,
+                    enabled = !busy,
                 ) { importer.launch(arrayOf("application/json", "application/octet-stream", "*/*")) }
                 if (passphrase.isBlank()) {
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SvIcon(SvIcons.warning, null, Modifier.size(16.dp), tint = Amber)
                         Text(
-                            "No passphrase set: the exported JSON will be unencrypted.",
+                            "No passphrase set: the backup will be unencrypted.",
                             style = MaterialTheme.typography.labelSmall,
                             color = Amber,
                         )
@@ -206,6 +291,20 @@ fun BackupScreen(repo: VaultRepository, onBack: () -> Unit) {
                 }
             }
 
+            Spacer(Modifier.height(10.dp))
+            CollapsibleCard(
+                title = "Large backups & safe cancellation",
+                subtitle = "Streamed files, rollback, legacy compatibility",
+                icon = SvIcons.info,
+                iconTint = Cyan,
+                initiallyExpanded = false,
+            ) {
+                Text(
+                    "Exports write to a temporary file and rename atomically; imports stage attachment bytes in encrypted chunks and roll back both database rows and files on error, checksum mismatch or cancellation. Memory use stays bounded per chunk. Older JSON-string backups are still accepted. Cancelling an export deletes its temporary file.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Spacer(Modifier.height(10.dp))
             CollapsibleCard(
                 title = "How import handles conflicts",
@@ -245,18 +344,4 @@ private fun CardWithHeader(
         Spacer(Modifier.height(12.dp))
         content()
     }
-}
-
-private fun readBounded(input: InputStream, maxBytes: Int, message: String): ByteArray {
-    val out = java.io.ByteArrayOutputStream()
-    val buf = ByteArray(32 * 1024)
-    var total = 0
-    while (true) {
-        val n = input.read(buf)
-        if (n < 0) break
-        total += n
-        if (total > maxBytes) throw IllegalStateException(message)
-        out.write(buf, 0, n)
-    }
-    return out.toByteArray()
 }

@@ -4,6 +4,7 @@
 pub mod api;
 pub mod attachments;
 pub mod auth;
+pub mod backup;
 pub mod crypto;
 pub mod db;
 pub mod error;
@@ -13,6 +14,7 @@ pub mod mcp;
 pub mod models;
 pub mod packages;
 pub mod processing;
+pub mod progress;
 pub mod tokenize;
 pub mod vault;
 pub mod vault_clients;

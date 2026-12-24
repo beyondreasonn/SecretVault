@@ -64,7 +64,7 @@ impl Vault {
             }
             _ => sql.push_str(" ORDER BY m.pinned DESC, m.updated_at DESC, m.id DESC"),
         }
-        let limit = filter.limit.unwrap_or(50).clamp(1, 500);
+        let limit = filter.limit.filter(|l| *l > 0).unwrap_or(-1);
         let offset = filter.offset.unwrap_or(0).max(0);
         let query_filter = filter
             .query
@@ -77,18 +77,14 @@ impl Vault {
             .map(str::trim)
             .filter(|f| !f.is_empty());
         let needs_scan = query_filter.is_some() || folder_filter.is_some();
-        if needs_scan {
-            // Folder is encrypted, and free-text query needs decrypted content.
-            // Cap the scan window for predictable latency on large vaults.
-            sql.push_str(" LIMIT 2000");
-        } else {
+        if !needs_scan {
             sql.push_str(" LIMIT ? OFFSET ?");
             vals.push(SqlValue::Integer(limit));
             vals.push(SqlValue::Integer(offset));
         }
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(vals.iter()), RawMemory::from_row)?;
-        let wanted_end = if needs_scan {
+        let wanted_end = if needs_scan && limit > 0 {
             offset.max(0) as usize + limit as usize
         } else {
             usize::MAX
@@ -131,7 +127,11 @@ impl Vault {
         drop(stmt);
         if needs_scan {
             let start = offset.max(0) as usize;
-            let end = (start + limit as usize).min(out.len());
+            let end = if limit > 0 {
+                (start + limit as usize).min(out.len())
+            } else {
+                out.len()
+            };
             if start >= out.len() {
                 out.clear();
             } else {
@@ -204,16 +204,25 @@ impl Vault {
     /// and filter hundreds of unrelated memories in Kotlin. Ordering matches
     /// the previous viewer (most recently updated first).
     pub fn list_documents(&self, limit: Option<i64>) -> Result<Vec<MemorySummary>> {
-        let limit = limit.unwrap_or(500).clamp(1, 500);
+        self.list_documents_page(limit, 0)
+    }
+
+    pub fn list_documents_page(
+        &self,
+        limit: Option<i64>,
+        offset: i64,
+    ) -> Result<Vec<MemorySummary>> {
+        let limit = limit.filter(|l| *l > 0).unwrap_or(-1);
+        let offset = offset.max(0);
         let conn = self
             .conn
             .lock()
             .map_err(|_| SvError::storage("database lock poisoned"))?;
         let sql = format!(
-            "{MEMORY_SELECT} WHERE m.deleted_at IS NULL AND (m.kind IN ('document','pdf','image','screenshot','audio','voice','url') OR m.source_type='import' OR EXISTS (SELECT 1 FROM attachments a WHERE a.memory_id=m.id)) ORDER BY m.updated_at DESC, m.id DESC LIMIT ?1"
+            "{MEMORY_SELECT} WHERE m.deleted_at IS NULL AND (m.kind IN ('document','pdf','image','screenshot','audio','voice','url') OR m.source_type='import' OR EXISTS (SELECT 1 FROM attachments a WHERE a.memory_id=m.id)) ORDER BY m.updated_at DESC, m.id DESC LIMIT ?1 OFFSET ?2"
         );
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map([limit], RawMemory::from_row)?;
+        let rows = stmt.query_map([limit, offset], RawMemory::from_row)?;
         let mut out = Vec::new();
         for row in rows {
             let raw = row?;
@@ -229,7 +238,7 @@ impl Vault {
             .map_err(|_| SvError::storage("database lock poisoned"))?;
         let mut stmt = conn.prepare(
             "SELECT t.name_enc, COUNT(mt.memory_id) AS c FROM tags t JOIN memory_tags mt ON mt.tag_id=t.id
-             JOIN memories m ON m.id=mt.memory_id WHERE m.deleted_at IS NULL GROUP BY t.id ORDER BY c DESC, t.id ASC LIMIT 100",
+             JOIN memories m ON m.id=mt.memory_id WHERE m.deleted_at IS NULL GROUP BY t.id ORDER BY c DESC, t.id ASC",
         )?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         let mut out = Vec::new();
@@ -347,8 +356,7 @@ impl Vault {
         };
         let title = self.dec(&raw.title_enc)?;
         let summary = self.dec(&raw.summary_enc)?;
-        let content_full = self.dec(&raw.content_enc)?;
-        let content: String = content_full.chars().take(20_000).collect();
+        let content = self.dec(&raw.content_enc)?;
         let tags = self.load_tags(conn, &raw.id)?;
         let title_l = title.to_lowercase();
         let summary_l = summary.to_lowercase();
@@ -362,10 +370,7 @@ impl Vault {
         }
         let mut tokens: Vec<String> = token_set.into_iter().collect();
         tokens.sort_unstable();
-        let vector_src = format!(
-            "{title} {summary} {}",
-            content.chars().take(6000).collect::<String>()
-        );
+        let vector_src = format!("{title} {summary} {content}");
         let vector = tokenize::vectorize(&vector_src);
         let bytes = title.capacity()
             + summary.capacity()
@@ -403,12 +408,8 @@ impl Vault {
         if let Some(old) = cache.entries.get(&raw.id) {
             cache.bytes = cache.bytes.saturating_sub(old.bytes);
         }
-        if cache.bytes.saturating_add(doc.bytes) <= crate::vault::SEARCH_CACHE_MAX_BYTES {
-            cache.entries.insert(raw.id.clone(), doc.clone());
-            cache.bytes += doc.bytes;
-        } else {
-            cache.entries.remove(&raw.id);
-        }
+        cache.entries.insert(raw.id.clone(), doc.clone());
+        cache.bytes = cache.bytes.saturating_add(doc.bytes);
         Ok(doc)
     }
 
@@ -446,8 +447,20 @@ impl Vault {
     }
 
     pub fn search_memory(&self, q: &SearchQuery) -> Result<SearchResponse> {
+        self.search_memory_with_op(q, None)
+    }
+
+    pub fn search_memory_with_op(
+        &self,
+        q: &SearchQuery,
+        op: Option<&crate::progress::OperationGuard>,
+    ) -> Result<SearchResponse> {
         let started = Instant::now();
-        let query_clean = tokenize::sanitize_text(q.query.trim(), 2000);
+        if let Some(op) = op {
+            op.set_stage("preparing", "Preparing encrypted search");
+            op.check_cancel()?;
+        }
+        let query_clean = tokenize::sanitize_text(q.query.trim(), usize::MAX);
         if query_clean.is_empty() {
             return Err(SvError::invalid("query is required"));
         }
@@ -461,7 +474,8 @@ impl Vault {
                 "mode must be keyword, semantic, or hybrid",
             ));
         }
-        let limit = q.limit.unwrap_or(10).clamp(1, 50) as usize;
+        let limit = q.limit.filter(|l| *l > 0).unwrap_or(10) as usize;
+        let offset = q.offset.unwrap_or(0).max(0) as usize;
         let conn = self
             .conn
             .lock()
@@ -500,6 +514,11 @@ impl Vault {
             use_token_filter,
         )?;
         let total_candidates = raws.len();
+        if let Some(op) = op {
+            op.set_stage("scoring", "Scoring accessible memories");
+            op.set_progress(0, total_candidates as u64);
+            op.check_cancel()?;
+        }
 
         struct Scored {
             score: f64,
@@ -509,7 +528,13 @@ impl Vault {
             updated_at: i64,
         }
         let mut scored: Vec<Scored> = Vec::new();
-        for raw in &raws {
+        for (candidate_index, raw) in raws.iter().enumerate() {
+            if let Some(op) = op {
+                if candidate_index % 8 == 0 {
+                    op.check_cancel()?;
+                }
+                op.set_progress(candidate_index as u64, total_candidates as u64);
+            }
             let doc = self.doc_features(&conn, raw)?;
             let matched = q_set
                 .iter()
@@ -571,6 +596,11 @@ impl Vault {
                 updated_at: raw.updated_at,
             });
         }
+        if let Some(op) = op {
+            op.set_progress(total_candidates as u64, total_candidates as u64);
+            op.set_stage("ranking", "Ranking results");
+            op.check_cancel()?;
+        }
         scored.sort_by(|a, b| {
             b.score
                 .partial_cmp(&a.score)
@@ -578,10 +608,10 @@ impl Vault {
                 .then_with(|| b.updated_at.cmp(&a.updated_at))
                 .then_with(|| a.id.cmp(&b.id))
         });
-        scored.truncate(limit);
+        let page: Vec<Scored> = scored.into_iter().skip(offset).take(limit).collect();
 
-        let mut hits: Vec<SearchHit> = Vec::with_capacity(scored.len());
-        for s in scored {
+        let mut hits: Vec<SearchHit> = Vec::with_capacity(page.len());
+        for s in page {
             let raw = self.fetch_raw_memory(&conn, &s.id, false)?;
             let doc = self.doc_features(&conn, &raw)?;
             let snippet_src = if doc.content.trim().is_empty() {
@@ -683,7 +713,6 @@ impl Vault {
             .list_projects()?
             .into_iter()
             .filter(|p| !p.archived)
-            .take(4)
             .collect();
         let storage = self.storage_stats()?;
         Ok(DashboardStats {

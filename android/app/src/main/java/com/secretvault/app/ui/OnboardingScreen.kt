@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,14 +33,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.secretvault.app.data.VaultRepository
 import kotlinx.coroutines.launch
 
@@ -55,7 +57,6 @@ fun OnboardingScreen(repo: VaultRepository, onUnlocked: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val runner = remember { ActionRunner(scope) }
-    val clipboard = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -63,7 +64,21 @@ fun OnboardingScreen(repo: VaultRepository, onUnlocked: () -> Unit) {
     var recoveryKey by remember { mutableStateOf<String?>(null) }
     var initialized by remember { mutableStateOf(repo.isInitialized) }
     var copied by remember { mutableStateOf(false) }
+    var recoveryRevealed by remember { mutableStateOf(false) }
     val settings = LocalAppSettings.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                recoveryRevealed = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (copied) clearSensitiveClipboard(context)
+        }
+    }
 
     GradientBackground {
         Column(
@@ -179,6 +194,7 @@ fun OnboardingScreen(repo: VaultRepository, onUnlocked: () -> Unit) {
                             }
                             showRecovery = !showRecovery
                             copied = false
+                            recoveryRevealed = false
                         },
                     )
                 }
@@ -205,22 +221,28 @@ fun OnboardingScreen(repo: VaultRepository, onUnlocked: () -> Unit) {
                         Spacer(Modifier.height(10.dp))
                         SelectionContainer {
                             Text(
-                                recoveryKey ?: "",
+                                if (recoveryRevealed) recoveryKey ?: "" else "••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium,
                             )
                         }
                         Spacer(Modifier.height(10.dp))
-                        SecondaryButton(
-                            text = if (copied) "Copied" else "Copy recovery key",
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                recoveryKey?.let {
-                                    clipboard.setText(AnnotatedString(it))
-                                    copied = true
-                                }
-                            },
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            SecondaryButton(
+                                text = if (recoveryRevealed) "Hide key" else "Reveal key",
+                                modifier = Modifier.weight(1f),
+                            ) { recoveryRevealed = !recoveryRevealed }
+                            SecondaryButton(
+                                text = if (copied) "Copied" else "Copy recovery key",
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    recoveryKey?.let {
+                                        copySensitiveClipboard(context, "SecretVault recovery key", it)
+                                        copied = true
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }

@@ -7,18 +7,62 @@ import com.secretvault.app.McpServiceController
 import com.secretvault.app.core.NativeBridge
 import com.secretvault.app.core.VaultKeys
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicLong
 
 class ApiException(val code: String, message: String) : Exception(message)
+
+/** Snapshot of a Rust-tracked long-running operation. */
+data class OperationProgress(
+    val id: String,
+    val kind: String,
+    val label: String,
+    val stage: String,
+    val status: String,
+    val current: Long,
+    val total: Long,
+    val percent: Double?,
+    val bytesDone: Long,
+    val bytesTotal: Long,
+    val message: String,
+    val error: String?,
+) {
+    val isTerminal: Boolean get() = status != "running" && status != "queued"
+    val fraction: Float?
+        get() = when {
+            percent != null -> (percent / 100.0).toFloat().coerceIn(0f, 1f)
+            bytesTotal > 0 -> (bytesDone.toFloat() / bytesTotal.toFloat()).coerceIn(0f, 1f)
+            total > 0 -> (current.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+            else -> null
+        }
+}
+
+private fun parseOperation(j: JSONObject): OperationProgress = OperationProgress(
+    id = j.str("id"),
+    kind = j.str("kind"),
+    label = j.str("label"),
+    stage = j.str("stage"),
+    status = j.str("status", "running"),
+    current = j.optLong("current"),
+    total = j.optLong("total"),
+    percent = if (j.isNull("percent")) null else j.optDouble("percent"),
+    bytesDone = j.optLong("bytes_done"),
+    bytesTotal = j.optLong("bytes_total"),
+    message = j.str("message"),
+    error = if (j.isNull("error")) null else j.optString("error"),
+)
 
 /**
  * Single gateway from Compose to the Rust core. Every call goes through the
@@ -29,6 +73,7 @@ class VaultRepository(private val context: Context) {
     private val dbPath: String = File(rootDir, "vault.db").absolutePath
     private val attachmentsDir: String = File(rootDir, "attachments").apply { mkdirs() }.absolutePath
     private val cacheDir: File = File(context.cacheDir, "exported").apply { mkdirs() }
+    private val opCounter = AtomicLong(0)
 
     init {
         cleanupStaleCache()
@@ -55,16 +100,55 @@ class VaultRepository(private val context: Context) {
         }
     }
 
-    private suspend fun copyBounded(input: InputStream, output: OutputStream, maxBytes: Long, message: String): Long {
-        val buf = ByteArray(32 * 1024)
+    /** Creates a fresh Rust-valid operation id for duplicate-operation prevention. */
+    fun newOperationId(prefix: String): String {
+        val safe = prefix.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40).ifBlank { "op" }
+        return "${safe}_${System.currentTimeMillis()}_${opCounter.incrementAndGet()}"
+    }
+
+    /** Copies a stream with no arbitrary byte cap; callers can cancel via coroutine. */
+    private suspend fun copyUnbounded(
+        input: InputStream,
+        output: OutputStream,
+        operationId: String = "",
+        label: String = "Preparing file",
+        totalBytes: Long = 0L,
+        onProgress: ((OperationProgress) -> Unit)? = null,
+    ): Long {
+        val buf = ByteArray(64 * 1024)
         var total = 0L
+        var lastReport = 0L
+        fun snapshot(): OperationProgress {
+            val pct = if (totalBytes > 0) (total.toDouble() / totalBytes.toDouble() * 100.0).coerceIn(0.0, 100.0) else null
+            return OperationProgress(
+                id = operationId,
+                kind = "stage",
+                label = label,
+                stage = "copying",
+                status = "running",
+                current = 0,
+                total = 0,
+                percent = pct,
+                bytesDone = total,
+                bytesTotal = totalBytes,
+                message = "Streaming file contents",
+                error = null,
+            )
+        }
         while (true) {
             currentCoroutineContext().ensureActive()
             val n = input.read(buf)
             if (n < 0) break
             total += n
-            if (total > maxBytes) throw ApiException("invalid_input", message)
             output.write(buf, 0, n)
+            val now = System.nanoTime()
+            if (onProgress != null && (lastReport == 0L || now - lastReport >= 120_000_000L)) {
+                lastReport = now
+                withContext(Dispatchers.Main.immediate) { onProgress(snapshot()) }
+            }
+        }
+        if (onProgress != null) {
+            withContext(Dispatchers.Main.immediate) { onProgress(snapshot()) }
         }
         return total
     }
@@ -139,11 +223,11 @@ class VaultRepository(private val context: Context) {
     }
 
     /** For operations whose `data` is a JSON array (lists). */
-    suspend fun callArray(op: String, args: JSONObject = JSONObject()): JSONArray = withContext(Dispatchers.IO) {
+    suspend fun callArray(op: String, args: JSONObject = JSONObject()): org.json.JSONArray = withContext(Dispatchers.IO) {
         if (_locked.value) throw ApiException("vault_locked", "Vault is locked")
         val res = JSONObject(NativeBridge.nativeCall(op, args.toString()))
         if (!res.optBoolean("ok", false)) throw errorFrom(res)
-        res.optJSONArray("data") ?: JSONArray()
+        res.optJSONArray("data") ?: org.json.JSONArray()
     }
 
     private fun callRaw(op: String, args: JSONObject): JSONObject {
@@ -158,6 +242,61 @@ class VaultRepository(private val context: Context) {
     }
 
     suspend fun recoveryKeyHex(): String? = withContext(Dispatchers.IO) { VaultKeys.peekRecoveryKey(context) }
+
+    // ---------- tracked long-running operations ----------
+    suspend fun operationStatus(operationId: String): OperationProgress = withContext(Dispatchers.IO) {
+        parseOperation(callRaw("operation.status", JSONObject().put("id", operationId)))
+    }
+
+    suspend fun operationList(): List<OperationProgress> = withContext(Dispatchers.IO) {
+        if (_locked.value) throw ApiException("vault_locked", "Vault is locked")
+        val res = JSONObject(NativeBridge.nativeCall("operation.list", "{}"))
+        if (!res.optBoolean("ok", false)) throw errorFrom(res)
+        val arr = res.optJSONArray("data") ?: org.json.JSONArray()
+        (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseOperation) }
+    }
+
+    suspend fun cancelOperation(operationId: String): JSONObject = call(
+        "operation.cancel",
+        JSONObject().put("id", operationId),
+    )
+
+    /**
+     * Runs a Rust operation with an `operation_id` while polling its progress
+     * from a second IO call. The JNI facade releases its handle lock before
+     * dispatch, so status and cancel calls stay responsive during blocking work.
+     */
+    suspend fun callTracked(
+        op: String,
+        args: JSONObject,
+        operationId: String,
+        onProgress: ((OperationProgress) -> Unit)? = null,
+    ): JSONObject = coroutineScope {
+        if (_locked.value) throw ApiException("vault_locked", "Vault is locked")
+        args.put("operation_id", operationId)
+        val poller = if (onProgress != null) {
+            launch {
+                while (isActive) {
+                    val status = runCatching {
+                        withContext(Dispatchers.IO) {
+                            callRaw("operation.status", JSONObject().put("id", operationId))
+                        }
+                    }.getOrNull()
+                    if (status != null) {
+                        val progress = parseOperation(status)
+                        withContext(Dispatchers.Main.immediate) { onProgress(progress) }
+                        if (progress.isTerminal) break
+                    }
+                    delay(120)
+                }
+            }
+        } else null
+        try {
+            withContext(Dispatchers.IO) { callRaw(op, args) }
+        } finally {
+            poller?.cancel()
+        }
+    }
 
     // ---------- background MCP service ----------
     suspend fun serviceStatus(): JSONObject = withContext(Dispatchers.IO) {
@@ -185,16 +324,55 @@ class VaultRepository(private val context: Context) {
         call("mcp.probe", args)
     }
 
-    /** Copies a content URI into a private temp file and imports it via the Rust dispatcher. */
-    suspend fun importUri(uri: Uri, project: String? = null): JSONObject = withContext(Dispatchers.IO) {
+    private fun contentLength(uri: Uri): Long {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
+            } ?: 0L
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+
+    /** Streams a user-selected content URI into private cache storage with progress. */
+    suspend fun stageUriToCache(
+        uri: Uri,
+        prefix: String,
+        label: String = "Reading selected file",
+        onProgress: ((OperationProgress) -> Unit)? = null,
+    ): File = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
-        val name = queryDisplayName(uri) ?: "attachment"
-        val mime = resolver.getType(uri) ?: "application/octet-stream"
-        val tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}")
+        val tmp = File(context.cacheDir, "${prefix}_${System.currentTimeMillis()}_${System.nanoTime()}")
         try {
             resolver.openInputStream(uri)?.use { input ->
                 tmp.outputStream().use { out ->
-                    copyBounded(input, out, 25L * 1024 * 1024, "File exceeds the 25 MB attachment limit")
+                    copyUnbounded(input, out, "${prefix}_copy", label, contentLength(uri), onProgress)
+                }
+            } ?: throw ApiException("io_error", "Unable to open the selected file")
+            tmp
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    /** Copies a content URI into a private temp file and imports it via the Rust dispatcher. */
+    suspend fun importUri(
+        uri: Uri,
+        project: String? = null,
+        operationId: String? = null,
+        onProgress: ((OperationProgress) -> Unit)? = null,
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val name = queryDisplayName(uri) ?: "attachment"
+        val mime = resolver.getType(uri) ?: "application/octet-stream"
+        val opId = operationId ?: newOperationId("file_capture")
+        val tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}_${System.nanoTime()}")
+        try {
+            resolver.openInputStream(uri)?.use { input ->
+                tmp.outputStream().use { out ->
+                    copyUnbounded(input, out, opId, "Reading $name", contentLength(uri), onProgress)
                 }
             } ?: throw ApiException("io_error", "Unable to open the selected file")
             val args = JSONObject()
@@ -203,42 +381,56 @@ class VaultRepository(private val context: Context) {
                 .put("mime", mime)
                 .put("title", name)
             if (!project.isNullOrBlank()) args.put("project", project)
-            call("files.capture", args)
+            callTracked("files.capture", args, opId, onProgress)
         } finally {
             tmp.delete()
         }
     }
 
-    suspend fun importUriAsAttachment(memoryId: String, uri: Uri): JSONObject = withContext(Dispatchers.IO) {
+    suspend fun importUriAsAttachment(
+        memoryId: String,
+        uri: Uri,
+        operationId: String? = null,
+        onProgress: ((OperationProgress) -> Unit)? = null,
+    ): JSONObject = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         val name = queryDisplayName(uri) ?: "attachment"
         val mime = resolver.getType(uri) ?: "application/octet-stream"
-        val tmp = File(context.cacheDir, "attach_${System.currentTimeMillis()}")
+        val opId = operationId ?: newOperationId("attachment_add")
+        val tmp = File(context.cacheDir, "attach_${System.currentTimeMillis()}_${System.nanoTime()}")
         try {
             resolver.openInputStream(uri)?.use { input ->
                 tmp.outputStream().use { out ->
-                    copyBounded(input, out, 25L * 1024 * 1024, "File exceeds the 25 MB attachment limit")
+                    copyUnbounded(input, out, opId, "Reading $name", contentLength(uri), onProgress)
                 }
             } ?: throw ApiException("io_error", "Unable to open the selected file")
-            call("attachments.add", JSONObject().put("memory_id", memoryId).put("path", tmp.absolutePath).put("filename", name).put("mime", mime))
+            callTracked(
+                "attachments.add",
+                JSONObject().put("memory_id", memoryId).put("path", tmp.absolutePath).put("filename", name).put("mime", mime),
+                opId,
+                onProgress,
+            )
         } finally {
             tmp.delete()
         }
     }
 
     /**
-     * Copies a user-selected ZIP into private cache storage with a bounded read
-     * and asks Rust to validate it without extracting anything. Callers must
-     * delete [PackageInspection.tempPath] after import or cancel.
+     * Copies a user-selected ZIP into private cache storage without an arbitrary
+     * size cap and asks Rust to validate it without extracting anything.
+     * Callers must delete [PackageInspection.tempPath] after import or cancel.
      */
-    suspend fun inspectProjectPackageUri(uri: Uri): PackageInspection = withContext(Dispatchers.IO) {
+    suspend fun inspectProjectPackageUri(
+        uri: Uri,
+        onProgress: ((OperationProgress) -> Unit)? = null,
+    ): PackageInspection = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         val name = queryDisplayName(uri) ?: "package.zip"
         val tmp = File(context.cacheDir, "package_inspect_${System.currentTimeMillis()}_${System.nanoTime()}")
         try {
             resolver.openInputStream(uri)?.use { input ->
                 tmp.outputStream().use { out ->
-                    copyBounded(input, out, MAX_PACKAGE_ARCHIVE_BYTES, "ZIP exceeds the 256 MB import limit")
+                    copyUnbounded(input, out, "package_inspect", "Reading $name", contentLength(uri), onProgress)
                 }
             } ?: throw ApiException("io_error", "Unable to open the selected archive")
             val preview = call(
@@ -259,7 +451,10 @@ class VaultRepository(private val context: Context) {
         color: String?,
         conflictMode: String,
         cancelMarker: File? = null,
+        operationId: String? = null,
+        onProgress: ((OperationProgress) -> Unit)? = null,
     ): JSONObject = withContext(Dispatchers.IO) {
+        val opId = operationId ?: newOperationId("package_import")
         val args = JSONObject()
             .put("path", inspection.tempPath)
             .put("filename", inspection.filename)
@@ -269,7 +464,7 @@ class VaultRepository(private val context: Context) {
         if (!color.isNullOrBlank()) args.put("color", color.trim())
         if (cancelMarker != null) args.put("cancel_file", cancelMarker.absolutePath)
         try {
-            val result = call("project_package.import", args)
+            val result = callTracked("project_package.import", args, opId, onProgress)
             File(inspection.tempPath).delete()
             result
         } catch (e: ApiException) {
@@ -289,6 +484,8 @@ class VaultRepository(private val context: Context) {
         projectId: String,
         suggestedName: String,
         cancelMarker: File? = null,
+        operationId: String? = null,
+        onProgress: ((OperationProgress) -> Unit)? = null,
     ): File = withContext(Dispatchers.IO) {
         val safe = suggestedName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "project" }
         cacheDir.mkdirs()
@@ -299,13 +496,14 @@ class VaultRepository(private val context: Context) {
             dest = File(cacheDir, "export_${System.currentTimeMillis()}_${attempts}_${safe}.zip")
         }
         if (dest.exists()) dest = File.createTempFile("export_", ".zip", cacheDir).also { it.delete() }
+        val opId = operationId ?: newOperationId("package_export")
         val args = JSONObject()
             .put("project_id", projectId)
             .put("dest", dest.absolutePath)
             .put("overwrite", false)
         if (cancelMarker != null) args.put("cancel_file", cancelMarker.absolutePath)
         try {
-            call("project_package.export", args)
+            callTracked("project_package.export", args, opId, onProgress)
             dest
         } catch (e: Exception) {
             dest.delete()
@@ -318,11 +516,15 @@ class VaultRepository(private val context: Context) {
         }
     }
 
-    suspend fun writeCacheFileToUri(file: File, uri: Uri): Long = withContext(Dispatchers.IO) {
+    suspend fun writeCacheFileToUri(
+        file: File,
+        uri: Uri,
+        onProgress: ((OperationProgress) -> Unit)? = null,
+    ): Long = withContext(Dispatchers.IO) {
         try {
             context.contentResolver.openOutputStream(uri)?.use { out ->
                 file.inputStream().use { input ->
-                    copyBounded(input, out, MAX_PACKAGE_ARCHIVE_BYTES, "Export exceeds the 256 MB limit")
+                    copyUnbounded(input, out, "save_file", "Saving ${file.name}", file.length(), onProgress)
                 }
             } ?: throw ApiException("io_error", "Unable to open the selected save location")
         } finally {
@@ -330,12 +532,68 @@ class VaultRepository(private val context: Context) {
         }
     }
 
-    suspend fun exportAttachment(attachmentId: String, filename: String): File = withContext(Dispatchers.IO) {
+    suspend fun exportAttachment(
+        attachmentId: String,
+        filename: String,
+        operationId: String? = null,
+        onProgress: ((OperationProgress) -> Unit)? = null,
+    ): File = withContext(Dispatchers.IO) {
         val safe = filename.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "attachment" }
         cacheDir.mkdirs()
         val dest = File(cacheDir, "${System.currentTimeMillis()}_$safe")
-        call("attachments.export", JSONObject().put("id", attachmentId).put("dest", dest.absolutePath))
-        dest
+        val opId = operationId ?: newOperationId("attachment_export")
+        try {
+            callTracked(
+                "attachments.export",
+                JSONObject().put("id", attachmentId).put("dest", dest.absolutePath),
+                opId,
+                onProgress,
+            )
+            dest
+        } catch (e: Exception) {
+            dest.delete()
+            throw e
+        }
+    }
+
+    // ---------- streaming backup files ----------
+    suspend fun exportBackupFile(
+        dest: File,
+        passphrase: String,
+        includeAttachments: Boolean,
+        overwrite: Boolean = false,
+        operationId: String? = null,
+        onProgress: ((OperationProgress) -> Unit)? = null,
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val opId = operationId ?: newOperationId("backup_export")
+        val args = JSONObject()
+            .put("dest", dest.absolutePath)
+            .put("overwrite", overwrite)
+            .put("include_attachments", includeAttachments)
+        if (passphrase.isNotEmpty()) args.put("passphrase", passphrase)
+        try {
+            callTracked("backup.export_file", args, opId, onProgress)
+        } catch (e: Exception) {
+            if (e !is ApiException || e.code != "conflict") dest.delete()
+            throw e
+        }
+    }
+
+    suspend fun importBackupFile(
+        source: File,
+        passphrase: String,
+        operationId: String? = null,
+        onProgress: ((OperationProgress) -> Unit)? = null,
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val opId = operationId ?: newOperationId("backup_import")
+        val args = JSONObject().put("path", source.absolutePath)
+        if (passphrase.isNotEmpty()) args.put("passphrase", passphrase)
+        try {
+            callTracked("backup.import_file", args, opId, onProgress)
+        } catch (e: ApiException) {
+            if (e.code == "cancelled") throw ApiException("cancelled", "Import cancelled. Nothing was changed.")
+            throw e
+        }
     }
 
     private fun queryDisplayName(uri: Uri): String? {
@@ -355,12 +613,10 @@ data class PackageInspection(
     val filename: String,
 )
 
-private const val MAX_PACKAGE_ARCHIVE_BYTES = 256L * 1024L * 1024L
-
 // ---------- small JSON helpers ----------
 
 fun JSONObject.str(key: String, fallback: String = ""): String = if (isNull(key)) fallback else optString(key, fallback)
 fun JSONObject.obj(key: String): JSONObject = optJSONObject(key) ?: JSONObject()
-fun JSONObject.arr(key: String): JSONArray = optJSONArray(key) ?: JSONArray()
-fun JSONArray.objects(): List<JSONObject> = (0 until length()).mapNotNull { optJSONObject(it) }
-fun JSONArray.strings(): List<String> = (0 until length()).mapNotNull { if (isNull(it)) null else optString(it).ifBlank { null } }
+fun JSONObject.arr(key: String): org.json.JSONArray = optJSONArray(key) ?: org.json.JSONArray()
+fun org.json.JSONArray.objects(): List<JSONObject> = (0 until length()).mapNotNull { optJSONObject(it) }
+fun org.json.JSONArray.strings(): List<String> = (0 until length()).mapNotNull { if (isNull(it)) null else optString(it).ifBlank { null } }

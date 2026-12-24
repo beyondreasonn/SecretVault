@@ -147,7 +147,6 @@ pub fn extract_tags(content: &str, explicit: &[String]) -> Vec<String> {
             out.push(tag);
         }
     }
-    out.truncate(24);
     out
 }
 
@@ -174,7 +173,7 @@ pub fn extract_entities(text: &str) -> Vec<String> {
         let after = &rest[start + 2..];
         if let Some(end) = after.find("]]") {
             let inner = after[..end].trim();
-            if inner.chars().count() >= 2 && inner.chars().count() <= 80 {
+            if inner.chars().count() >= 2 {
                 let key = inner.to_lowercase();
                 if seen.insert(key) {
                     out.push(inner.to_string());
@@ -217,7 +216,7 @@ pub fn extract_entities(text: &str) -> Vec<String> {
                         .chars()
                         .all(|c| c.is_uppercase() || !c.is_alphabetic())
                     || i > 0;
-                if accept && joined.chars().count() <= 80 {
+                if accept {
                     let key = joined.to_lowercase();
                     if seen.insert(key) {
                         out.push(joined);
@@ -229,7 +228,6 @@ pub fn extract_entities(text: &str) -> Vec<String> {
             }
         }
     }
-    out.truncate(16);
     out
 }
 
@@ -265,14 +263,10 @@ pub fn extract_decisions(text: &str) -> Vec<DecisionCandidate> {
         if !matched {
             continue;
         }
-        let content: String = line.chars().take(2000).collect();
-        let title_body: String = line.chars().take(72).collect();
-        let title = format!("Decision: {}", title_body.trim());
+        let content: String = line.to_string();
+        let title = format!("Decision: {}", line.trim());
         if !out.iter().any(|d: &DecisionCandidate| d.content == content) {
             out.push(DecisionCandidate { title, content });
-        }
-        if out.len() >= 8 {
-            break;
         }
     }
     out
@@ -291,8 +285,7 @@ pub fn has_negation(text: &str) -> bool {
 
 /// Build a human-readable snippet around the query for conflict evidence.
 pub fn evidence_line(title: &str) -> String {
-    let t: String = title.chars().take(100).collect();
-    format!("Shares concepts with: {t}")
+    format!("Shares concepts with: {title}")
 }
 
 #[cfg(test)]

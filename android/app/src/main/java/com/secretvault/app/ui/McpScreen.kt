@@ -34,9 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -67,7 +65,6 @@ fun McpScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var status by remember { mutableStateOf<JSONObject?>(null) }
     var port by remember { mutableStateOf("8765") }
@@ -80,6 +77,9 @@ fun McpScreen(
     var testToken by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<JSONObject?>(null) }
+    // Endpoint is masked by default so it never appears in screenshots or
+    // recordings; the dedicated reveal is session-only and resets on stop.
+    var endpointRevealed by remember { mutableStateOf(false) }
 
     suspend fun refresh() {
         try {
@@ -118,6 +118,9 @@ fun McpScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 scope.launch { refresh() }
             }
+            if (event == Lifecycle.Event.ON_STOP) {
+                endpointRevealed = false
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -146,8 +149,8 @@ fun McpScreen(
     }
 
     fun copy(text: String, label: String) {
-        clipboard.setText(AnnotatedString(text))
-        info = "$label copied."
+        copySensitiveClipboard(context, label, text)
+        info = "$label copied to clipboard."
     }
 
     val running = status?.optBoolean("running", false) == true
@@ -197,7 +200,8 @@ fun McpScreen(
                                 style = MaterialTheme.typography.titleLarge,
                             )
                             Text(
-                                if (running) endpoint else "Not listening yet · loops back to this phone",
+                                if (running) maskedConnection(endpoint, endpointRevealed, "Endpoint unavailable")
+                                else "Not listening yet · loops back to this phone",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2,
@@ -211,6 +215,19 @@ fun McpScreen(
                         Pill(status?.str("mode")?.ifBlank { "loopback" } ?: "loopback", VioletBright)
                         Pill("${status?.optInt("active_clients") ?: 0} active tokens", Cyan)
                         if (running) Pill("foreground service", Mint)
+                    }
+                    if (running) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            SecondaryButton(
+                                text = if (endpointRevealed) "Hide endpoint" else "Reveal endpoint",
+                                modifier = Modifier.weight(1f),
+                            ) { endpointRevealed = !endpointRevealed }
+                            SecondaryButton(
+                                text = "Copy endpoint",
+                                modifier = Modifier.weight(1f),
+                            ) { copy(endpoint, "Endpoint") }
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
@@ -264,7 +281,8 @@ fun McpScreen(
                         left = "AI client",
                         right = "Rust MCP",
                         leftDetail = "same phone / private LAN",
-                        rightDetail = if (status?.str("mode") == "lan") "0.0.0.0:$activePort (LAN)"
+                        rightDetail = if (!endpointRevealed) "[HIDDEN]"
+                        else if (status?.str("mode") == "lan") "0.0.0.0:$activePort (LAN)"
                         else "127.0.0.1:$activePort",
                     )
                     Spacer(Modifier.height(8.dp))
@@ -290,7 +308,7 @@ fun McpScreen(
                     iconTint = Cyan,
                     initiallyExpanded = !running,
                 ) {
-                    SvTextField(port, { port = it.filter { ch -> ch.isDigit() }.take(5) }, "Port (1024–65535)")
+                    SvTextField(port, { port = it.filter { ch -> ch.isDigit() }.take(5) }, "Port (1024–65535)", visualTransformation = if (privacyHidden()) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None)
                     Spacer(Modifier.height(6.dp))
                     ToggleRow(
                         "Allow same-Wi-Fi LAN access",
@@ -344,12 +362,18 @@ fun McpScreen(
                     ClientRow("OpenAI Codex CLI / ChatGPT desktop", "Direct Streamable HTTP + Bearer via shared Codex config; laptop over private LAN", Mint)
                     ClientRow("On-device terminal MCP clients", "Direct · http://127.0.0.1:<port>/mcp if your terminal can run the client", Mint)
                     ClientRow("Other desktop MCP clients", "Only with LAN mode on; HTTP + token, trusted private Wi-Fi", Amber)
-                    ClientRow("ChatGPT web / mobile", "Not direct · cloud connectors require public HTTPS", Rose)
-                    ClientRow("Claude web / mobile / cloud connectors", "Not direct · Anthropic cloud connects over public HTTPS 443", Rose)
+                    ClientRow("ChatGPT web / mobile", "Not direct · official mobile app is web-only for custom MCP; cloud connectors need public HTTPS or a vendor tunnel", Rose)
+                    ClientRow("Claude web / mobile / cloud connectors", "Not direct · Anthropic cloud connects over public HTTPS port 443 or Enterprise MCP tunnels, not phone loopback", Rose)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "See docs/AI_AGENT_SETUP.md for client support. Never expose this server publicly.",
+                        "Practical phone-only path today: share/copy text or files into SecretVault, then share results back; or use a local/private-Wi-Fi MCP client. Encrypted backup export/import moves data manually. Never expose this server publicly.",
                         style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Verified limits and source links: docs/AI_AGENT_SETUP.md.",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -364,21 +388,27 @@ fun McpScreen(
                     initiallyExpanded = false,
                 ) {
                     Text(
-                        "Replace sv_YOUR_TOKEN with a newly created token. Endpoint assumes loopback; with LAN mode use your phone's private Wi-Fi IP instead.",
+                        "Replace sv_YOUR_TOKEN with a newly created token. Endpoint is hidden by default; reveal it here or copy it directly. Never place a real token in a screenshot or shared config.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(6.dp))
-                    Snippet("Claude Code CLI", claudeCommand) { copy(claudeCommand, "Claude Code command") }
-                    Snippet("Claude Code .mcp.json / generic Streamable HTTP JSON", jsonSnippet) { copy(jsonSnippet, "JSON config") }
-                    Snippet("Codex config.toml", codexSnippet) { copy(codexSnippet, "Codex config") }
+                    Snippet("Claude Code CLI", maskedEndpointText(claudeCommand, endpoint, endpointRevealed)) { copy(claudeCommand, "Claude Code command") }
+                    Snippet("Claude Code .mcp.json / generic Streamable HTTP JSON", maskedEndpointText(jsonSnippet, endpoint, endpointRevealed)) { copy(jsonSnippet, "JSON config") }
+                    Snippet("Codex config.toml", maskedEndpointText(codexSnippet, endpoint, endpointRevealed)) { copy(codexSnippet, "Codex config") }
                     Text(
                         "Codex reads the token from SECRETVAULT_MCP_TOKEN so it does not sit in config.toml.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(6.dp))
-                    SecondaryButton("Copy endpoint", Modifier.fillMaxWidth()) { copy(endpoint, "Endpoint") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        SecondaryButton(
+                            text = if (endpointRevealed) "Hide endpoint" else "Reveal endpoint",
+                            modifier = Modifier.weight(1f),
+                        ) { endpointRevealed = !endpointRevealed }
+                        SecondaryButton("Copy endpoint", Modifier.weight(1f)) { copy(endpoint, "Endpoint") }
+                    }
                 }
             }
 
@@ -404,6 +434,7 @@ fun McpScreen(
                             label = "Port",
                             leadingIcon = SvIcons.tune,
                             modifier = Modifier.weight(1f),
+                            visualTransformation = if (privacyHidden()) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
                         )
                     }
                     Spacer(Modifier.height(4.dp))
@@ -450,7 +481,7 @@ fun McpScreen(
                             )
                             Spacer(Modifier.height(3.dp))
                             Text(
-                                r.str("message"),
+                                maskedEndpointText(r.str("message"), endpoint, endpointRevealed),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

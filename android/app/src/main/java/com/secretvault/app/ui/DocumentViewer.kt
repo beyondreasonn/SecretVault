@@ -32,6 +32,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.secretvault.app.data.ApiException
+import com.secretvault.app.data.OperationProgress
 import com.secretvault.app.data.VaultRepository
 import com.secretvault.app.data.arr
 import com.secretvault.app.data.objects
@@ -40,6 +42,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 private val DOCUMENT_KINDS = setOf("document", "pdf", "image", "screenshot", "audio", "voice", "url")
+private const val DOCUMENT_PAGE_SIZE = 100
 
 /** Screen 10 of 17: Document viewer. Lists imported material and displays documents. */
 @Composable
@@ -62,14 +65,40 @@ fun DocumentViewerScreen(
 private fun DocumentLibrary(repo: VaultRepository, onBack: () -> Unit, onOpenDocument: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val runner = remember { ActionRunner(scope) }
+    val moreRunner = remember { ActionRunner(scope) }
     var loading by remember { mutableStateOf(true) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var hasMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var docs by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var filter by remember { mutableStateOf("all") }
 
     fun load() {
+        moreRunner.cancel()
+        loadingMore = false
         runner.run({ loading = it }, { error = it }) {
-            docs = repo.callArray("documents.list", JSONObject().put("limit", 500)).objects()
+            val page = repo.callArray(
+                "documents.list",
+                JSONObject().put("limit", DOCUMENT_PAGE_SIZE).put("offset", 0),
+            ).objects()
+            docs = page
+            hasMore = page.size >= DOCUMENT_PAGE_SIZE
+        }
+    }
+
+    fun loadMore() {
+        if (loading || loadingMore || !hasMore) return
+        moreRunner.run({ loadingMore = it }, { error = it }) {
+            val page = repo.callArray(
+                "documents.list",
+                JSONObject().put("limit", DOCUMENT_PAGE_SIZE).put("offset", docs.size),
+            ).objects()
+            if (page.isEmpty()) {
+                hasMore = false
+            } else {
+                docs = docs + page
+                hasMore = page.size >= DOCUMENT_PAGE_SIZE
+            }
         }
     }
     LaunchedEffect(Unit) { load() }
@@ -85,7 +114,7 @@ private fun DocumentLibrary(repo: VaultRepository, onBack: () -> Unit, onOpenDoc
 
     SvScaffold(
         title = "Document Viewer",
-        subtitle = "${visible.size} of ${docs.size} local items",
+        subtitle = "${visible.size} shown · ${docs.size} loaded${if (hasMore) "+" else ""}",
         onBack = onBack,
         actions = {
             SvGlassIconButton(icon = SvIcons.refresh, contentDescription = "Refresh documents", onClick = { load() })
@@ -128,11 +157,20 @@ private fun DocumentLibrary(repo: VaultRepository, onBack: () -> Unit, onOpenDoc
                     icon = SvIcons.document,
                 )
             } else if (visible.isEmpty()) {
-                EmptyState(
-                    title = "Nothing in this filter",
-                    detail = "Choose All or another filter to see local documents.",
-                    icon = SvIcons.filter,
-                )
+                Column(
+                    modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    EmptyState(
+                        title = "Nothing in this filter",
+                        detail = "Choose All or another filter to see local documents.",
+                        icon = SvIcons.filter,
+                    )
+                    if (hasMore) {
+                        LoadMoreButton("Load more documents", docs.size, loadingMore) { loadMore() }
+                    }
+                    Spacer(Modifier.height(20.dp))
+                }
             } else {
                 LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(visible, key = { it.str("id") }) { d ->
@@ -143,7 +181,7 @@ private fun DocumentLibrary(repo: VaultRepository, onBack: () -> Unit, onOpenDoc
                                 IconTile(icon = kindIcon(kind), tint = accent, size = 44.dp, iconSize = 22.dp, corner = 14.dp)
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        d.str("title"),
+                                        privateTextOr(d.str("title"), "Untitled"),
                                         style = MaterialTheme.typography.titleMedium,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
@@ -151,7 +189,7 @@ private fun DocumentLibrary(repo: VaultRepository, onBack: () -> Unit, onOpenDoc
                                     val summary = d.str("summary")
                                     if (summary.isNotBlank()) {
                                         Text(
-                                            summary,
+                                            privateText(summary),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 2,
@@ -162,7 +200,7 @@ private fun DocumentLibrary(repo: VaultRepository, onBack: () -> Unit, onOpenDoc
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                         Pill(kind, Violet)
                                         if (d.optInt("attachment_count") > 0) Pill("${d.optInt("attachment_count")} file", Cyan)
-                                        if (d.str("folder").isNotBlank()) Pill(d.str("folder"), VioletBright)
+                                        if (d.str("folder").isNotBlank()) Pill(privateText(d.str("folder")), VioletBright)
                                     }
                                     Spacer(Modifier.height(3.dp))
                                     Text(
@@ -173,6 +211,11 @@ private fun DocumentLibrary(repo: VaultRepository, onBack: () -> Unit, onOpenDoc
                                 }
                                 SvIcon(SvIcons.chevron_right, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                        }
+                    }
+                    if (hasMore) {
+                        item {
+                            LoadMoreButton("Load more documents", docs.size, loadingMore) { loadMore() }
                         }
                     }
                     item { Spacer(Modifier.height(20.dp)) }
@@ -192,6 +235,9 @@ private fun DocumentDetail(repo: VaultRepository, memoryId: String, onBack: () -
     var error by remember { mutableStateOf<String?>(null) }
     var detail by remember { mutableStateOf<JSONObject?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
+    var attachmentProgress by remember { mutableStateOf<OperationProgress?>(null) }
+    var attachmentOpId by remember { mutableStateOf<String?>(null) }
+    var attachmentCancelling by remember { mutableStateOf(false) }
 
     fun load() {
         runner.run({ loading = it }, { error = it }) {
@@ -202,7 +248,7 @@ private fun DocumentDetail(repo: VaultRepository, memoryId: String, onBack: () -
 
     SvScaffold(
         title = "Document Viewer",
-        subtitle = detail?.str("title")?.take(40) ?: "Loading",
+        subtitle = if (detail == null) "Loading" else privateTextOr(detail!!.str("title"), "Untitled"),
         onBack = onBack,
         actions = {
             if (detail != null) {
@@ -236,12 +282,12 @@ private fun DocumentDetail(repo: VaultRepository, memoryId: String, onBack: () -
                     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         IconTile(icon = kindIcon(kind), tint = kindColor(kind), size = 48.dp, iconSize = 24.dp, corner = 15.dp)
                         Column(Modifier.weight(1f)) {
-                            Text(d.str("title"), style = MaterialTheme.typography.headlineSmall)
+                            Text(privateTextOr(d.str("title"), "Untitled"), style = MaterialTheme.typography.headlineSmall)
                             Spacer(Modifier.height(6.dp))
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Pill(kind, Violet)
                                 Pill(layer.replace('_', ' '), layerColor(layer))
-                                if (d.str("folder").isNotBlank()) Pill(d.str("folder"), Cyan)
+                                if (d.str("folder").isNotBlank()) Pill(privateText(d.str("folder")), Cyan)
                                 if (d.optBoolean("locked")) Pill("locked", Amber)
                             }
                         }
@@ -256,10 +302,27 @@ private fun DocumentDetail(repo: VaultRepository, memoryId: String, onBack: () -
                     Spacer(Modifier.height(7.dp))
                     SelectionContainer {
                         Text(
-                            d.str("content").ifBlank { "This document has no extracted text. See its attachments below." },
+                            if (privacyHidden()) "••••••••••••••••••••••••••••••••"
+                            else d.str("content").ifBlank { "This document has no extracted text. See its attachments below." },
                             style = MaterialTheme.typography.bodyLarge,
                         )
                     }
+                }
+                if (attachmentProgress != null) {
+                    OperationProgressCard(
+                        progress = attachmentProgress,
+                        title = "Exporting encrypted attachment",
+                        onCancel = {
+                            if (!attachmentCancelling) {
+                                attachmentCancelling = true
+                                attachmentOpId?.let { id ->
+                                    scope.launch { runCatching { repo.cancelOperation(id) } }
+                                }
+                            }
+                        },
+                        cancelling = attachmentCancelling,
+                    )
+                    Spacer(Modifier.height(8.dp))
                 }
                 val attachments = d.arr("attachments").objects()
                 if (attachments.isNotEmpty()) {
@@ -270,7 +333,7 @@ private fun DocumentDetail(repo: VaultRepository, memoryId: String, onBack: () -
                                 IconTile(icon = SvIcons.attach, tint = TileCyan, size = 38.dp, iconSize = 18.dp, corner = 12.dp)
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        a.str("filename", "attachment"),
+                                        privateTextOr(a.str("filename", "attachment"), "attachment"),
                                         style = MaterialTheme.typography.titleMedium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -284,9 +347,16 @@ private fun DocumentDetail(repo: VaultRepository, memoryId: String, onBack: () -
                                     )
                                 }
                                 SecondaryButton("Export") {
+                                    if (attachmentProgress != null) return@SecondaryButton
+                                    val opId = repo.newOperationId("attachment_export")
+                                    attachmentOpId = opId
+                                    attachmentProgress = null
+                                    attachmentCancelling = false
                                     scope.launch {
                                         try {
-                                            val file = repo.exportAttachment(a.str("id"), a.str("filename", "attachment"))
+                                            val file = repo.exportAttachment(a.str("id"), a.str("filename", "attachment"), opId) { p ->
+                                                attachmentProgress = p
+                                            }
                                             val uri = FileProvider.getUriForFile(context, "com.secretvault.app.fileprovider", file)
                                             val send = Intent(Intent.ACTION_SEND).apply {
                                                 type = a.str("mime", "application/octet-stream")
@@ -294,8 +364,15 @@ private fun DocumentDetail(repo: VaultRepository, memoryId: String, onBack: () -
                                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                             }
                                             context.startActivity(Intent.createChooser(send, "Open or share attachment"))
+                                        } catch (e: ApiException) {
+                                            if (e.code == "cancelled") error = "Attachment export cancelled."
+                                            else error = e.message ?: "Export failed"
                                         } catch (e: Exception) {
                                             error = e.message ?: "Export failed"
+                                        } finally {
+                                            attachmentProgress = null
+                                            attachmentOpId = null
+                                            attachmentCancelling = false
                                         }
                                     }
                                 }

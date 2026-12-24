@@ -32,12 +32,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.secretvault.app.data.VaultRepository
 import com.secretvault.app.data.obj
 import com.secretvault.app.data.objects
@@ -98,7 +101,7 @@ fun ConnectedClientsScreen(
 ) {
     val scope = rememberCoroutineScope()
     val runner = remember { ActionRunner(scope) }
-    val clipboard = LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf<JSONObject?>(null) }
@@ -111,6 +114,7 @@ fun ConnectedClientsScreen(
     var issuedName by remember { mutableStateOf("") }
     var issuedReason by remember { mutableStateOf("New token") }
     var copied by remember { mutableStateOf(false) }
+    var tokenRevealed by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<TokenDialog?>(null) }
 
@@ -119,13 +123,24 @@ fun ConnectedClientsScreen(
         issuedName = ""
         issuedReason = "New token"
         copied = false
+        tokenRevealed = false
         if (clearClipboard) {
-            runCatching { clipboard.setText(AnnotatedString("")) }
+            clearSensitiveClipboard(context)
         }
     }
 
-    DisposableEffect(Unit) {
-        onDispose { clearIssuedSecret(clearClipboard = false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                tokenRevealed = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            clearIssuedSecret(clearClipboard = false)
+        }
     }
 
     fun load() {
@@ -165,7 +180,7 @@ fun ConnectedClientsScreen(
                         Column(Modifier.weight(1f)) {
                             Text("Local MCP service", style = MaterialTheme.typography.titleLarge)
                             Text(
-                                if (running) "${status?.optInt("active_clients") ?: 0} active · ${status?.str("endpoint").orEmpty()}"
+                                if (running) "${status?.optInt("active_clients") ?: 0} active · endpoint ${maskedConnection(status?.str("endpoint").orEmpty(), false)}"
                                 else "Stopped — tokens stay stored, but clients cannot connect.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -207,7 +222,7 @@ fun ConnectedClientsScreen(
                             IconTile(icon = SvIcons.key, tint = Amber, size = 40.dp, iconSize = 20.dp, corner = 13.dp)
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    "$issuedReason for ${issuedName.ifBlank { "client" }}",
+                                    "$issuedReason for ${privateTextOr(issuedName, "client")}",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = Amber,
                                 )
@@ -221,7 +236,7 @@ fun ConnectedClientsScreen(
                         Spacer(Modifier.height(10.dp))
                         SelectionContainer {
                             Text(
-                                token,
+                                if (tokenRevealed) token else "••••••••••••••••••••••••••••••••",
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier
@@ -234,13 +249,18 @@ fun ConnectedClientsScreen(
                         }
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            SecondaryButton(
+                                text = if (tokenRevealed) "Hide token" else "Reveal token",
+                                modifier = Modifier.weight(1f),
+                            ) { tokenRevealed = !tokenRevealed }
                             PrimaryButton(if (copied) "Copied" else "Copy token", Modifier.weight(1f)) {
-                                clipboard.setText(AnnotatedString(token))
+                                copySensitiveClipboard(context, "SecretVault MCP token", token)
                                 copied = true
                             }
-                            SecondaryButton("Dismiss & clear", Modifier.weight(1f)) {
-                                clearIssuedSecret(clearClipboard = copied)
-                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        SecondaryButton("Dismiss & clear", Modifier.fillMaxWidth()) {
+                            clearIssuedSecret(clearClipboard = copied)
                         }
                     }
                 }
@@ -289,14 +309,14 @@ fun ConnectedClientsScreen(
                         )
                         Column(Modifier.weight(1f)) {
                             Text(
-                                c.str("name"),
+                                privateTextOr(c.str("name"), "MCP client"),
                                 style = MaterialTheme.typography.titleMedium,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 buildString {
-                                    append("Prefix ${c.str("token_prefix")}")
+                                    append("Prefix ${privateText(c.str("token_prefix"))}")
                                     append(" · created ${if (created > 0) relativeTime(created) else "unknown"}")
                                 },
                                 style = MaterialTheme.typography.labelSmall,
@@ -380,7 +400,8 @@ fun ConnectedClientsScreen(
             text = {
                 Column {
                     ErrorBanner(error) { error = null }
-                    SvTextField(newName, { newName = it }, "Client name (e.g. Claude Code)", leadingIcon = SvIcons.devices)
+                    val mask = if (privacyHidden()) PasswordVisualTransformation() else VisualTransformation.None
+                    SvTextField(newName, { newName = it }, "Client name (e.g. Claude Code)", leadingIcon = SvIcons.devices, visualTransformation = mask)
                     Spacer(Modifier.height(10.dp))
                     Text("Scopes", style = MaterialTheme.typography.labelLarge, color = VioletBright)
                     Spacer(Modifier.height(4.dp))
@@ -461,12 +482,12 @@ fun ConnectedClientsScreen(
         when (pending.kind) {
             "revoke" -> {
                 title = "Revoke token?"
-                message = "The token for ${c?.str("name").orEmpty()} stops authenticating immediately. The client row remains for audit and can be rotated later."
+                message = "The token for ${privateTextOr(c?.str("name").orEmpty(), "this client")} stops authenticating immediately. The client row remains for audit and can be rotated later."
                 confirmLabel = "Revoke"
             }
             "delete" -> {
                 title = "Delete token permanently?"
-                message = "This removes the stored credential hash for ${c?.str("name").orEmpty()} and its rate-limit records. The token is invalid immediately and deletion cannot be undone."
+                message = "This removes the stored credential hash for ${privateTextOr(c?.str("name").orEmpty(), "this client")} and its rate-limit records. The token is invalid immediately and deletion cannot be undone."
                 confirmLabel = "Delete permanently"
             }
             "revoke_all" -> {
@@ -476,7 +497,7 @@ fun ConnectedClientsScreen(
             }
             else -> {
                 title = "Rotate token?"
-                message = "A new secret is generated for ${c?.str("name").orEmpty()}. The old token stops working immediately, the client is reactivated, and the new secret is shown only once."
+                message = "A new secret is generated for ${privateTextOr(c?.str("name").orEmpty(), "this client")}. The old token stops working immediately, the client is reactivated, and the new secret is shown only once."
                 confirmLabel = "Rotate token"
             }
         }

@@ -302,6 +302,8 @@ pub struct SearchQuery {
     #[serde(default)]
     pub limit: Option<i64>,
     #[serde(default)]
+    pub offset: Option<i64>,
+    #[serde(default)]
     pub include_sensitive: bool,
     #[serde(default)]
     pub include_locked: bool,
@@ -322,6 +324,7 @@ impl Default for SearchQuery {
             layer: None,
             tag: None,
             limit: None,
+            offset: None,
             include_sensitive: false,
             include_locked: false,
         }
@@ -477,6 +480,17 @@ pub struct GraphNode {
     pub weight: f64,
     pub inferred: bool,
     pub locked: bool,
+    /// Rust-computed layout coordinate in normalized graph space [-1, 1].
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    /// Number of visible edges incident to this node.
+    #[serde(default)]
+    pub degree: usize,
+    /// Level-of-detail hint: high | medium | low.
+    #[serde(default)]
+    pub lod: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -503,6 +517,15 @@ pub struct KnowledgeGraph {
     pub total_nodes: usize,
     pub total_edges: usize,
     pub truncated: bool,
+    /// Layout mode used by the Rust layout engine (force, hierarchical, radial, cluster).
+    #[serde(default)]
+    pub layout: String,
+    /// Time spent querying + laying out the graph in Rust.
+    #[serde(default)]
+    pub layout_ms: u64,
+    /// True when coordinates are persisted per scope/layout for stable navigation.
+    #[serde(default)]
+    pub positions_persisted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -564,6 +587,18 @@ pub struct ProcessResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupExportSummary {
+    pub path: String,
+    pub bytes: u64,
+    pub encrypted: bool,
+    pub projects: usize,
+    pub memories: usize,
+    pub relationships: usize,
+    pub attachments: usize,
+    pub attachment_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupSummary {
     pub memories: usize,
     pub projects: usize,
@@ -582,8 +617,9 @@ pub struct DeleteSummary {
 }
 
 /// Per-project (or optional global) graph visualization preferences.
-/// Geometry and rendering stay in Compose; validated values are persisted by
-/// Rust so they survive restarts and travel inside project packages.
+/// Layout geometry is computed by Rust; styling/rendering stays in Compose.
+/// Validated values are persisted by Rust so they survive restarts and travel
+/// inside project packages.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GraphPreferences {

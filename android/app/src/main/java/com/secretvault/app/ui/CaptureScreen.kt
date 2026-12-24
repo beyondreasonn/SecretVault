@@ -24,6 +24,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.secretvault.app.data.VaultRepository
 import com.secretvault.app.data.str
@@ -101,11 +103,13 @@ fun CaptureScreen(repo: VaultRepository, initialContent: String = "", onSaved: (
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                SvTextField(title, { title = it }, "Title (optional)")
+                val mask = if (privacyHidden()) PasswordVisualTransformation() else VisualTransformation.None
+                SvTextField(title, { title = it }, "Title (optional)", visualTransformation = mask)
                 Spacer(Modifier.height(8.dp))
                 SvTextField(
                     content, { content = it }, "Write a note, paste a link, record a thought…",
                     singleLine = false, minLines = 6, maxLines = 16,
+                    visualTransformation = mask,
                 )
             }
 
@@ -123,9 +127,10 @@ fun CaptureScreen(repo: VaultRepository, initialContent: String = "", onSaved: (
                 accent = Amber,
                 initiallyExpanded = project.isNotBlank() || tags.isNotBlank() || locked || pinned || sensitivity != "normal",
             ) {
-                SvTextField(project, { project = it }, "Project (optional, created if new)", leadingIcon = SvIcons.folder_managed)
+                val mask = if (privacyHidden()) PasswordVisualTransformation() else VisualTransformation.None
+                SvTextField(project, { project = it }, "Project (optional, created if new)", leadingIcon = SvIcons.folder_managed, visualTransformation = mask)
                 Spacer(Modifier.height(8.dp))
-                SvTextField(tags, { tags = it }, "Tags, comma separated", leadingIcon = SvIcons.tag)
+                SvTextField(tags, { tags = it }, "Tags, comma separated", leadingIcon = SvIcons.tag, visualTransformation = mask)
                 Spacer(Modifier.height(10.dp))
                 Text("Sensitivity", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(6.dp))

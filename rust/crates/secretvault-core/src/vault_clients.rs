@@ -21,7 +21,7 @@ impl Vault {
         actor: &str,
     ) -> Result<CreatedClient> {
         let name = {
-            let clean = tokenize::sanitize_text(name.trim(), 80);
+            let clean = tokenize::sanitize_text(name.trim(), usize::MAX);
             if clean.is_empty() {
                 "MCP client".to_string()
             } else {

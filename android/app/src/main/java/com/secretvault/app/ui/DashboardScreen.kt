@@ -162,7 +162,7 @@ fun DashboardScreen(
                                     style = MaterialTheme.typography.titleMedium,
                                 )
                                 Text(
-                                    if (running) "${m?.str("endpoint").orEmpty()} · ${m?.str("mode", "loopback")}"
+                                    if (running) "Endpoint [HIDDEN] · ${m?.str("mode", "loopback")}"
                                     else "Phone-hosted MCP · scoped tokens · loopback by default",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -193,7 +193,7 @@ fun DashboardScreen(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 IconTile(icon = SvIcons.folder_managed, tint = accent, size = 42.dp, iconSize = 21.dp, corner = 13.dp)
                                 Column(Modifier.weight(1f)) {
-                                    Text(p.str("name", "Project"), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(privateTextOr(p.str("name", "Project"), "Project"), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     Text(
                                         "${p.optInt("memory_count")} memories · ${p.optInt("decision_count")} decisions",
                                         style = MaterialTheme.typography.bodySmall,
@@ -486,7 +486,7 @@ fun MemoryCard(m: JSONObject, onClick: () -> Unit) {
             IconTile(icon = kindIcon(kind), tint = accent, size = 44.dp, iconSize = 22.dp, corner = 14.dp)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    m.str("title", "Untitled"),
+                    privateTextOr(m.str("title"), "Untitled"),
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -495,7 +495,7 @@ fun MemoryCard(m: JSONObject, onClick: () -> Unit) {
                 if (summary.isNotBlank()) {
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        summary,
+                        privateText(summary),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,

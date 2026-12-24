@@ -32,10 +32,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.secretvault.app.data.ApiException
+import com.secretvault.app.data.OperationProgress
 import com.secretvault.app.data.VaultRepository
 import com.secretvault.app.data.arr
 import com.secretvault.app.data.objects
@@ -44,6 +48,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 private val FILTER_LAYERS = listOf("all", "raw", "processed", "long_term", "decision")
+private const val MEMORY_PAGE_SIZE = 100
 
 /** Screen 4 of 17: Memories. Calm filterable list of encrypted records. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -57,21 +62,50 @@ fun MemoriesScreen(
 ) {
     val scope = rememberCoroutineScope()
     val runner = remember { ActionRunner(scope) }
+    val moreRunner = remember { ActionRunner(scope) }
     var layer by remember { mutableStateOf("all") }
     var folder by remember { mutableStateOf(initialFolder) }
     var queryText by remember { mutableStateOf("") }
     var showFilters by remember { mutableStateOf(initialFolder.isNotBlank()) }
     var loading by remember { mutableStateOf(true) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var hasMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var items by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var activeFilter by remember { mutableStateOf<JSONObject?>(null) }
 
     fun load() {
+        moreRunner.cancel()
+        loadingMore = false
         runner.run({ loading = it }, { error = it }) {
-            val args = JSONObject().put("limit", 200)
-            if (layer != "all") args.put("layer", layer)
-            if (folder.isNotBlank()) args.put("folder", folder.trim())
-            if (queryText.isNotBlank()) args.put("query", queryText.trim())
-            items = repo.callArray("memories.list", args).objects()
+            val filter = JSONObject()
+            if (layer != "all") filter.put("layer", layer)
+            if (folder.isNotBlank()) filter.put("folder", folder.trim())
+            if (queryText.isNotBlank()) filter.put("query", queryText.trim())
+            activeFilter = filter
+            val page = repo.callArray(
+                "memories.list",
+                JSONObject(filter.toString()).put("limit", MEMORY_PAGE_SIZE).put("offset", 0),
+            ).objects()
+            items = page
+            hasMore = page.size >= MEMORY_PAGE_SIZE
+        }
+    }
+
+    fun loadMore() {
+        val filter = activeFilter ?: return
+        if (loading || loadingMore || !hasMore) return
+        moreRunner.run({ loadingMore = it }, { error = it }) {
+            val page = repo.callArray(
+                "memories.list",
+                JSONObject(filter.toString()).put("limit", MEMORY_PAGE_SIZE).put("offset", items.size),
+            ).objects()
+            if (page.isEmpty()) {
+                hasMore = false
+            } else {
+                items = items + page
+                hasMore = page.size >= MEMORY_PAGE_SIZE
+            }
         }
     }
     var appliedFolder by remember { mutableStateOf(initialFolder) }
@@ -86,7 +120,7 @@ fun MemoriesScreen(
 
     SvScaffold(
         title = "Memories",
-        subtitle = "${items.size} shown${if (folder.isNotBlank()) " · $folder" else ""}",
+        subtitle = "${items.size} loaded${if (hasMore) " · more available" else ""}${if (folder.isNotBlank()) " · ${privateText(folder)}" else ""}",
         onBack = onBack,
         actions = {
             SvGlassIconButton(icon = SvIcons.note_add, contentDescription = "Capture memory", onClick = onGoCapture)
@@ -98,6 +132,7 @@ fun MemoriesScreen(
                 onValueChange = { queryText = it },
                 placeholder = "Filter this list",
                 onSearch = { load() },
+                visualTransformation = if (privacyHidden()) PasswordVisualTransformation() else VisualTransformation.None,
             )
             Spacer(Modifier.height(8.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -113,7 +148,7 @@ fun MemoriesScreen(
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SvFilterChip(
-                    text = if (folder.isBlank()) "All folders" else "Folder · ${folder.take(18)}",
+                    text = if (folder.isBlank()) "All folders" else "Folder · ${privateText(folder).take(18)}",
                     selected = showFilters || folder.isNotBlank(),
                     color = Cyan,
                     onClick = { showFilters = !showFilters },
@@ -124,7 +159,8 @@ fun MemoriesScreen(
             if (showFilters) {
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SvTextField(folder, { folder = it }, "Folder path", modifier = Modifier.weight(1f))
+                    val mask = if (privacyHidden()) PasswordVisualTransformation() else VisualTransformation.None
+                    SvTextField(folder, { folder = it }, "Folder path", modifier = Modifier.weight(1f), visualTransformation = mask)
                     SecondaryButton("Apply", onClick = { load() })
                 }
             }
@@ -146,6 +182,11 @@ fun MemoriesScreen(
                 LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(items, key = { it.str("id") }) { m ->
                         MemoryCard(m, onClick = { onOpenMemory(m.str("id")) })
+                    }
+                    if (hasMore) {
+                        item {
+                            LoadMoreButton("Load more memories", items.size, loadingMore) { loadMore() }
+                        }
                     }
                     item { Spacer(Modifier.height(20.dp)) }
                 }
@@ -172,6 +213,17 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
     var editFolder by remember { mutableStateOf("") }
     var showDelete by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var attachmentProgress by remember { mutableStateOf<OperationProgress?>(null) }
+    var attachmentOpId by remember { mutableStateOf<String?>(null) }
+    var attachmentCancelling by remember { mutableStateOf(false) }
+
+    fun cancelAttachment() {
+        if (attachmentCancelling) return
+        attachmentCancelling = true
+        attachmentOpId?.let { id ->
+            scope.launch { runCatching { repo.cancelOperation(id) } }
+        }
+    }
 
     fun load() {
         runner.run({ loading = it }, { error = it }) {
@@ -181,10 +233,34 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
     LaunchedEffect(memoryId) { load() }
 
     val attachLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            runner.run({ busy = it }, { error = it }) {
-                repo.importUriAsAttachment(memoryId, uri)
-                load()
+        if (uri != null && !busy) {
+            val opId = repo.newOperationId("attachment_add")
+            attachmentOpId = opId
+            attachmentProgress = null
+            attachmentCancelling = false
+            runner.run(
+                { busy = it },
+                { err ->
+                    error = err
+                    attachmentProgress = null
+                    attachmentOpId = null
+                    attachmentCancelling = false
+                },
+            ) {
+                try {
+                    repo.importUriAsAttachment(memoryId, uri, opId) { p -> attachmentProgress = p }
+                    load()
+                } catch (e: ApiException) {
+                    if (e.code == "cancelled") {
+                        error = "Attachment import cancelled. Nothing was added."
+                    } else {
+                        throw e
+                    }
+                } finally {
+                    attachmentProgress = null
+                    attachmentOpId = null
+                    attachmentCancelling = false
+                }
             }
         }
     }
@@ -235,7 +311,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                         IconTile(icon = kindIcon(kind), tint = kindColor(kind), size = 48.dp, iconSize = 24.dp, corner = 15.dp)
                         Column(Modifier.weight(1f)) {
                             if (!editing) {
-                                Text(d.str("title"), style = MaterialTheme.typography.headlineSmall)
+                                Text(privateTextOr(d.str("title"), "Untitled"), style = MaterialTheme.typography.headlineSmall)
                             } else {
                                 Text("Editing memory", style = MaterialTheme.typography.headlineSmall)
                             }
@@ -252,7 +328,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                     SvIcon(SvIcons.folder, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Text(
-                                        d.str("folder"),
+                                        privateText(d.str("folder")),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -267,8 +343,8 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                     if (tags.length() > 0 || entities.length() > 0) {
                         Spacer(Modifier.height(10.dp))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for (i in 0 until minOf(tags.length(), 8)) Pill(tags.optString(i), Cyan)
-                            for (i in 0 until minOf(entities.length(), 6)) Pill(entities.optString(i), Mint)
+                            for (i in 0 until minOf(tags.length(), 8)) Pill(privateText(tags.optString(i)), Cyan)
+                            for (i in 0 until minOf(entities.length(), 6)) Pill(privateText(entities.optString(i)), Mint)
                         }
                     }
                 }
@@ -283,7 +359,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                             }
                             Spacer(Modifier.height(5.dp))
                             SelectionContainer {
-                                Text(d.str("summary"), style = MaterialTheme.typography.bodyLarge)
+                                Text(privateText(d.str("summary")), style = MaterialTheme.typography.bodyLarge)
                             }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -296,20 +372,22 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                         Spacer(Modifier.height(7.dp))
                         SelectionContainer {
                             Text(
-                                d.str("content").ifBlank { "(no text content — see attachments)" },
+                                if (privacyHidden()) "••••••••••••••••••••••••••••••••"
+                                else d.str("content").ifBlank { "(no text content — see attachments)" },
                                 style = MaterialTheme.typography.bodyLarge,
                             )
                         }
                     }
                 } else {
                     GlassCard(accent = Violet, padding = 14.dp) {
-                        SvTextField(editTitle, { editTitle = it }, "Title")
+                        val mask = if (privacyHidden()) PasswordVisualTransformation() else VisualTransformation.None
+                        SvTextField(editTitle, { editTitle = it }, "Title", visualTransformation = mask)
                         Spacer(Modifier.height(8.dp))
-                        SvTextField(editContent, { editContent = it }, "Content", singleLine = false, minLines = 6, maxLines = 16)
+                        SvTextField(editContent, { editContent = it }, "Content", singleLine = false, minLines = 6, maxLines = 16, visualTransformation = mask)
                         Spacer(Modifier.height(8.dp))
-                        SvTextField(editTags, { editTags = it }, "Tags, comma separated")
+                        SvTextField(editTags, { editTags = it }, "Tags, comma separated", visualTransformation = mask)
                         Spacer(Modifier.height(8.dp))
-                        SvTextField(editFolder, { editFolder = it }, "Folder path")
+                        SvTextField(editFolder, { editFolder = it }, "Folder path", visualTransformation = mask)
                         Spacer(Modifier.height(10.dp))
                         PrimaryButton("Save changes", modifier = Modifier.fillMaxWidth(), loading = busy, onClick = {
                             runner.run({ busy = it }, { error = it }) {
@@ -354,13 +432,22 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    SecondaryButton("Attach file", modifier = Modifier.weight(1f), onClick = { attachLauncher.launch(arrayOf("*/*")) })
-                    SecondaryButton("Process again", modifier = Modifier.weight(1f), onClick = {
+                    SecondaryButton("Attach file", modifier = Modifier.weight(1f), enabled = !busy, onClick = { attachLauncher.launch(arrayOf("*/*")) })
+                    SecondaryButton("Process again", modifier = Modifier.weight(1f), enabled = !busy, onClick = {
                         runner.run({ busy = it }, { error = it }) {
                             repo.call("memories.process", JSONObject().put("id", memoryId))
                             load()
                         }
                     })
+                }
+                if (attachmentProgress != null) {
+                    Spacer(Modifier.height(8.dp))
+                    OperationProgressCard(
+                        progress = attachmentProgress,
+                        title = "Encrypting attachment",
+                        onCancel = { cancelAttachment() },
+                        cancelling = attachmentCancelling,
+                    )
                 }
                 Spacer(Modifier.height(8.dp))
                 SecondaryButton("Delete memory", modifier = Modifier.fillMaxWidth(), onClick = { showDelete = true })
@@ -381,7 +468,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     IconTile(icon = SvIcons.document, tint = TileCyan, size = 38.dp, iconSize = 18.dp, corner = 12.dp)
                                     Column(Modifier.weight(1f)) {
-                                        Text(att.str("filename"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(privateTextOr(att.str("filename"), "attachment"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
                                             "${att.str("mime")} · ${formatBytes(att.optLong("size"))}",
                                             style = MaterialTheme.typography.labelSmall,
@@ -392,15 +479,41 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                                     }
                                 }
                                 Spacer(Modifier.height(8.dp))
-                                SecondaryButton("Decrypt & open", modifier = Modifier.fillMaxWidth(), onClick = {
-                                    runner.run({ busy = it }, { error = it }) {
-                                        val file = repo.exportAttachment(att.str("id"), att.str("filename"))
-                                        val uri = FileProvider.getUriForFile(context, "com.secretvault.app.fileprovider", file)
-                                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                                            setDataAndType(uri, att.str("mime", "application/octet-stream"))
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                SecondaryButton("Decrypt & open", modifier = Modifier.fillMaxWidth(), enabled = !busy, onClick = {
+                                    val opId = repo.newOperationId("attachment_export")
+                                    attachmentOpId = opId
+                                    attachmentProgress = null
+                                    attachmentCancelling = false
+                                    runner.run(
+                                        { busy = it },
+                                        { err ->
+                                            error = err
+                                            attachmentProgress = null
+                                            attachmentOpId = null
+                                            attachmentCancelling = false
+                                        },
+                                    ) {
+                                        try {
+                                            val file = repo.exportAttachment(att.str("id"), att.str("filename"), opId) { p ->
+                                                attachmentProgress = p
+                                            }
+                                            val uri = FileProvider.getUriForFile(context, "com.secretvault.app.fileprovider", file)
+                                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                setDataAndType(uri, att.str("mime", "application/octet-stream"))
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(intent, "Open decrypted attachment"))
+                                        } catch (e: ApiException) {
+                                            if (e.code == "cancelled") {
+                                                error = "Attachment export cancelled."
+                                            } else {
+                                                throw e
+                                            }
+                                        } finally {
+                                            attachmentProgress = null
+                                            attachmentOpId = null
+                                            attachmentCancelling = false
                                         }
-                                        context.startActivity(Intent.createChooser(intent, "Open decrypted attachment"))
                                     }
                                 })
                             }
@@ -436,10 +549,10 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                             }
                             Spacer(Modifier.height(6.dp))
                             val other = if (rel.str("from_id") == memoryId) rel.str("to_label") else rel.str("from_label")
-                            Text(other.ifBlank { rel.str("to_id") }, style = MaterialTheme.typography.titleMedium)
+                            Text(privateText(other.ifBlank { rel.str("to_id") }), style = MaterialTheme.typography.titleMedium)
                             if (rel.str("evidence").isNotBlank()) {
                                 Text(
-                                    rel.str("evidence"),
+                                    privateText(rel.str("evidence")),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -470,7 +583,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 IconTile(icon = SvIcons.timeline, tint = TileYellow, size = 34.dp, iconSize = 17.dp, corner = 11.dp)
                                 Column(Modifier.weight(1f)) {
-                                    Text("Rev ${v.optInt("revision")} · ${v.str("change_reason", "update")}", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("Rev ${v.optInt("revision")} · ${privateText(v.str("change_reason", "update"))}", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
                                         "${v.str("changed_by")} · ${relativeTime(v.optLong("created_at"))}",
                                         style = MaterialTheme.typography.labelSmall,
@@ -478,7 +591,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                                     )
                                     if (v.str("summary").isNotBlank()) {
                                         Text(
-                                            v.str("summary").take(120),
+                                            privateText(v.str("summary").take(120)),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 2,
@@ -506,8 +619,8 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                     initiallyExpanded = false,
                 ) {
                     MetaRow("Source type", d.str("source_type"))
-                    MetaRow("Source ref", d.str("source_ref").ifBlank { "—" })
-                    MetaRow("Project", d.str("project_name", "—"))
+                    MetaRow("Source ref", privateTextOr(d.str("source_ref"), "—"))
+                    MetaRow("Project", privateTextOr(d.str("project_name"), "—"))
                     MetaRow("Created", relativeTime(d.optLong("created_at")))
                     MetaRow("Updated", relativeTime(d.optLong("updated_at")))
                     MetaRow("Importance", "%.2f".format(d.optDouble("importance")))

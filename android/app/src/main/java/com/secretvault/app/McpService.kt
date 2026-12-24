@@ -90,11 +90,12 @@ class McpService : Service() {
                 .putBoolean("lan", data.optBoolean("lan_enabled", lan))
                 .apply()
             val modeLabel = if (lan) "private LAN mode" else "loopback only"
-            val endpoint = data.optString("endpoint").ifBlank { "http://127.0.0.1:${data.optInt("port", port)}/mcp" }
+            // Never put the endpoint, host, port or tokens in notifications;
+            // lock-screen and notification shade previews must stay non-sensitive.
             val manager = getSystemService(NotificationManager::class.java)
             manager?.notify(
                 NOTIFICATION_ID,
-                buildNotification("SecretVault MCP is running", "$endpoint · $modeLabel", true)
+                buildNotification("SecretVault MCP is running", "Endpoint hidden · $modeLabel", true)
             )
         } catch (e: Exception) {
             if (!stopping) {

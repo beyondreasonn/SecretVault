@@ -44,6 +44,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -77,6 +78,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.secretvault.app.data.OperationProgress
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -403,6 +405,23 @@ fun SecondaryButton(
     }
 }
 
+/** Explicit pagination control so large lists stay reachable without loading everything at once. */
+@Composable
+fun LoadMoreButton(
+    label: String,
+    loadedCount: Int,
+    loading: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    SecondaryButton(
+        text = if (loading) "Loading…" else "$label · $loadedCount loaded",
+        modifier = modifier.fillMaxWidth(),
+        enabled = !loading,
+        onClick = onClick,
+    )
+}
+
 @Composable
 fun Pill(text: String, color: Color = Violet, modifier: Modifier = Modifier) {
     Box(
@@ -688,6 +707,9 @@ fun DestructiveConfirmDialog(
     confirmLabel: String = "Delete",
     ackLabel: String? = null,
     busy: Boolean = false,
+    progress: OperationProgress? = null,
+    onCancelProgress: (() -> Unit)? = null,
+    cancelling: Boolean = false,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -721,6 +743,13 @@ fun DestructiveConfirmDialog(
                         )
                         Text(ackLabel, style = MaterialTheme.typography.bodySmall)
                     }
+                }
+                if (progress != null) {
+                    OperationProgressCard(
+                        progress = progress,
+                        onCancel = onCancelProgress,
+                        cancelling = cancelling,
+                    )
                 }
             }
         },
@@ -797,6 +826,7 @@ fun SvSearchField(
     placeholder: String,
     modifier: Modifier = Modifier,
     onSearch: () -> Unit = {},
+    visualTransformation: VisualTransformation = VisualTransformation.None,
 ) {
     val colors = MaterialTheme.colorScheme
     OutlinedTextField(
@@ -804,6 +834,7 @@ fun SvSearchField(
         onValueChange = onValueChange,
         modifier = modifier.fillMaxWidth(),
         singleLine = true,
+        visualTransformation = visualTransformation,
         placeholder = { Text(placeholder, color = colors.onSurfaceVariant.copy(alpha = 0.8f), style = MaterialTheme.typography.bodyMedium) },
         leadingIcon = { SvIcon(SvIcons.search, null, Modifier.size(22.dp), tint = colors.onSurfaceVariant) },
         trailingIcon = {
@@ -1137,7 +1168,18 @@ fun SvScaffold(
                             )
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) { actions() }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val privacySettings = LocalAppSettings.current
+                        val privacyActions = LocalPrivacyActions.current
+                        if (privacySettings.privacyMode && privacyActions != null) {
+                            SvGlassIconButton(
+                                icon = if (privacyActions.revealed) SvIcons.eye_off else SvIcons.eye,
+                                contentDescription = if (privacyActions.revealed) "Hide private content" else "Reveal private content",
+                                onClick = { privacyActions.onRevealChange(!privacyActions.revealed) },
+                            )
+                        }
+                        actions()
+                    }
                 }
             },
             content = content,
@@ -1154,5 +1196,73 @@ fun SmallActionLabel(text: String, color: Color = VioletBright, onClick: () -> U
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
         Text(text, style = MaterialTheme.typography.labelLarge, color = color)
+    }
+}
+
+
+/** Minimal measurable progress panel used by long-running Rust operations. */
+@Composable
+fun OperationProgressCard(
+    progress: OperationProgress?,
+    title: String? = null,
+    onCancel: (() -> Unit)? = null,
+    cancelling: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    if (progress == null) return
+    GlassCard(modifier = modifier, accent = Violet, padding = 14.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = VioletBright)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title ?: progress.label.ifBlank { "Working…" },
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    buildString {
+                        val stageText = progress.message.ifBlank { progress.stage.replace('_', ' ') }
+                        if (stageText.isNotBlank()) append(stageText)
+                        val pct = progress.fraction
+                        if (pct != null) {
+                            if (isNotEmpty()) append(" · ")
+                            append("${(pct * 100).toInt().coerceIn(0, 100)}%")
+                        } else if (progress.bytesDone > 0) {
+                            if (isNotEmpty()) append(" · ")
+                            append(formatBytes(progress.bytesDone))
+                            if (progress.bytesTotal > 0) append(" / ${formatBytes(progress.bytesTotal)}")
+                        }
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (onCancel != null) {
+                SecondaryButton(
+                    text = if (cancelling) "Cancelling…" else "Cancel",
+                    enabled = !cancelling,
+                    onClick = onCancel,
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        val fraction = progress.fraction
+        if (fraction != null) {
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)),
+                color = VioletBright,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+            )
+        } else {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)),
+                color = VioletBright,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+            )
+        }
     }
 }

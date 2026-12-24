@@ -54,7 +54,7 @@ pub fn hashtags(text: &str) -> Vec<String> {
             raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '#' && c != '_' && c != '-');
         if let Some(tag) = cleaned.strip_prefix('#') {
             let norm = normalize_tag(tag);
-            if norm.len() >= 2 && norm.len() <= 40 && seen.insert(norm.clone()) {
+            if norm.len() >= 2 && seen.insert(norm.clone()) {
                 out.push(norm);
             }
         }
@@ -72,7 +72,7 @@ pub fn normalize_tag(tag: &str) -> String {
             out.push('-');
         }
     }
-    out.trim_matches('-').chars().take(40).collect()
+    out.trim_matches('-').to_string()
 }
 
 const FNV_OFFSET: u32 = 0x811c9dc5;
@@ -196,9 +196,6 @@ pub fn sanitize_text(input: &str, max_chars: usize) -> String {
 /// Plain-text extraction for text-like imported files; binary formats are
 /// represented by metadata and optional user- or client-provided text.
 pub fn extract_text_from_plain_file(bytes: &[u8]) -> Option<String> {
-    if bytes.len() > 8 * 1024 * 1024 {
-        return None;
-    }
     let text = std::str::from_utf8(bytes).ok()?;
     // Reject files with a high ratio of control bytes (binary disguised as text).
     let control = text
@@ -208,7 +205,7 @@ pub fn extract_text_from_plain_file(bytes: &[u8]) -> Option<String> {
     if control > text.len() / 50 {
         return None;
     }
-    Some(sanitize_text(text, 2_000_000))
+    Some(sanitize_text(text, usize::MAX))
 }
 
 #[cfg(test)]

@@ -15,14 +15,18 @@ use crate::error::{Result, SvError};
 use crate::models::*;
 use crate::now_ms;
 use crate::processing;
+use crate::progress::{check_cancel, OperationGuard};
 use crate::tokenize;
 
-pub const MAX_TITLE_CHARS: usize = 240;
-pub const MAX_CONTENT_CHARS: usize = 2_000_000;
-pub const MAX_SUMMARY_CHARS: usize = 1200;
-pub const MAX_SOURCE_REF_CHARS: usize = 4096;
-pub const MAX_FOLDER_CHARS: usize = 512;
-pub const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
+/// Retained for API compatibility with older callers. SecretVault no longer
+/// imposes arbitrary title/content/summary/source/folder/attachment caps; the
+/// only bounds are device storage and SQLite/technical format constraints.
+pub const MAX_TITLE_CHARS: usize = usize::MAX;
+pub const MAX_CONTENT_CHARS: usize = usize::MAX;
+pub const MAX_SUMMARY_CHARS: usize = usize::MAX;
+pub const MAX_SOURCE_REF_CHARS: usize = usize::MAX;
+pub const MAX_FOLDER_CHARS: usize = usize::MAX;
+pub const MAX_ATTACHMENT_BYTES: usize = usize::MAX;
 
 pub const MEMORY_STATUSES: &[&str] = &[
     "active",
@@ -31,8 +35,6 @@ pub const MEMORY_STATUSES: &[&str] = &[
     "archived",
     "superseded",
 ];
-
-pub(crate) const SEARCH_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// Pre-decrypted, per-document retrieval features. Keeping these in memory
 /// avoids re-decrypting and re-tokenizing the whole vault for every search;
@@ -64,6 +66,7 @@ pub struct Vault {
     pub(crate) conn: Mutex<Connection>,
     pub(crate) http_server: Mutex<Option<crate::http::HttpServerHandle>>,
     pub(crate) search_cache: Mutex<SearchCache>,
+    pub(crate) operations: crate::progress::OperationRegistry,
 }
 
 #[derive(Debug, Clone)]
@@ -177,17 +180,13 @@ pub(crate) fn normalize_folder(raw: &str) -> Result<String> {
         if seg == ".." {
             return Err(SvError::invalid("folder path cannot contain '..'"));
         }
-        let clean = tokenize::sanitize_text(seg, 120);
+        let clean = tokenize::sanitize_text(seg, usize::MAX);
         let clean = clean.trim();
         if !clean.is_empty() {
             parts.push(clean.to_string());
         }
     }
-    let out = parts.join("/");
-    if out.chars().count() > MAX_FOLDER_CHARS {
-        return Err(SvError::invalid("folder path is too long"));
-    }
-    Ok(out)
+    Ok(parts.join("/"))
 }
 
 pub(crate) fn clean_title(title: &str, content: &str) -> String {
@@ -200,7 +199,7 @@ pub(crate) fn clean_title(title: &str, content: &str) -> String {
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or("");
-    let fallback: String = first_line.chars().take(80).collect();
+    let fallback = tokenize::sanitize_text(first_line, usize::MAX);
     if fallback.is_empty() {
         "Untitled".to_string()
     } else {
@@ -234,6 +233,7 @@ impl Vault {
             conn: Mutex::new(conn),
             http_server: Mutex::new(None),
             search_cache: Mutex::new(SearchCache::default()),
+            operations: crate::progress::OperationRegistry::new(),
         };
         {
             let conn = vault
@@ -327,7 +327,7 @@ impl Vault {
         detail: &str,
     ) -> Result<()> {
         // Never store memory content, titles, or query text in audit details.
-        let safe = tokenize::sanitize_text(detail, 400);
+        let safe = tokenize::sanitize_text(detail, usize::MAX);
         let detail_enc = self.enc(&safe)?;
         conn.execute(
             "INSERT INTO audit_log(actor,action,resource_type,resource_id,detail_enc,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
@@ -337,15 +337,20 @@ impl Vault {
     }
 
     pub fn list_audit(&self, limit: i64) -> Result<Vec<AuditEntry>> {
+        self.list_audit_page(limit, 0)
+    }
+
+    pub fn list_audit_page(&self, limit: i64, offset: i64) -> Result<Vec<AuditEntry>> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| SvError::storage("database lock poisoned"))?;
-        let limit = limit.clamp(1, 500);
+        let limit = if limit > 0 { limit } else { -1 };
+        let offset = offset.max(0);
         let mut stmt = conn.prepare(
-            "SELECT id,actor,action,resource_type,resource_id,detail_enc,created_at FROM audit_log ORDER BY id DESC LIMIT ?1",
+            "SELECT id,actor,action,resource_type,resource_id,detail_enc,created_at FROM audit_log ORDER BY id DESC LIMIT ?1 OFFSET ?2",
         )?;
-        let rows = stmt.query_map([limit], |r| {
+        let rows = stmt.query_map(rusqlite::params![limit, offset], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -457,7 +462,7 @@ impl Vault {
         let mut kept = Vec::new();
         let mut seen = HashSet::new();
         for entity in entities {
-            let name = tokenize::sanitize_text(entity.trim(), 80);
+            let name = tokenize::sanitize_text(entity.trim(), usize::MAX);
             if name.chars().count() < 2 {
                 continue;
             }
@@ -486,9 +491,6 @@ impl Vault {
                 params![memory_id, entity_id],
             )?;
             kept.push(name);
-            if kept.len() >= 24 {
-                break;
-            }
         }
         Ok(kept)
     }
@@ -514,15 +516,10 @@ impl Vault {
         combined.push(' ');
         combined.push_str(&tags.join(" "));
         combined.push(' ');
-        // Index a bounded prefix for very large documents; the body remains searchable
-        // via local similarity scan for smaller vaults.
-        combined.push_str(&content.chars().take(500_000).collect::<String>());
+        combined.push_str(content);
         let mut stmt = conn
             .prepare("INSERT OR IGNORE INTO memory_tokens(memory_id,token_hash) VALUES(?1,?2)")?;
-        for (idx, token) in tokenize::unique_tokens(&combined).into_iter().enumerate() {
-            if idx >= 12_000 {
-                break;
-            }
+        for token in tokenize::unique_tokens(&combined) {
             let hash = self.crypto.blind_token(&token);
             stmt.execute(params![memory_id, hash])?;
         }
@@ -591,12 +588,12 @@ impl Vault {
         description: &str,
         color: &str,
     ) -> Result<Project> {
-        let name = tokenize::sanitize_text(name.trim(), 120);
+        let name = tokenize::sanitize_text(name.trim(), usize::MAX);
         if name.is_empty() {
             return Err(SvError::invalid("project name is required"));
         }
         let color = validate_color(color)?;
-        let desc = tokenize::sanitize_text(description.trim(), 2000);
+        let desc = tokenize::sanitize_text(description.trim(), usize::MAX);
         let now = now_ms();
         let id = crate::crypto::new_id();
         conn.execute(
@@ -661,7 +658,7 @@ impl Vault {
         let mut new_color = row.2.clone();
         let mut new_archived = row.3;
         if let Some(n) = name {
-            let clean = tokenize::sanitize_text(n.trim(), 120);
+            let clean = tokenize::sanitize_text(n.trim(), usize::MAX);
             if clean.is_empty() {
                 return Err(SvError::invalid("project name is required"));
             }
@@ -673,7 +670,7 @@ impl Vault {
             new_name = clean;
         }
         if let Some(d) = description {
-            new_desc = tokenize::sanitize_text(d.trim(), 2000);
+            new_desc = tokenize::sanitize_text(d.trim(), usize::MAX);
         }
         if let Some(c) = color {
             new_color = validate_color(c)?;
@@ -701,10 +698,23 @@ impl Vault {
     }
 
     pub fn delete_project(&self, id: &str, actor: &str) -> Result<ProjectDeleteSummary> {
+        self.delete_project_with_op(id, actor, None)
+    }
+
+    pub fn delete_project_with_op(
+        &self,
+        id: &str,
+        actor: &str,
+        op: Option<&OperationGuard>,
+    ) -> Result<ProjectDeleteSummary> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| SvError::storage("database lock poisoned"))?;
+        if let Some(op) = op {
+            op.set_stage("checking", "Checking project graph");
+            check_cancel(Some(op), None)?;
+        }
         let exists: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
             [id],
@@ -736,6 +746,13 @@ impl Vault {
             |r| r.get::<_, i64>(0),
         )? as usize;
 
+        if let Some(op) = op {
+            op.set_stage("deleting", "Unlinking project graph");
+            let total =
+                (relationships_removed + preferences_removed + memories_unassigned + 1) as u64;
+            op.set_progress(0, total.max(1));
+            check_cancel(Some(op), None)?;
+        }
         let tx = conn.unchecked_transaction()?;
         // The project graph is removed with its project, while memories and
         // their attachments are preserved as unassigned vault content. The
@@ -758,7 +775,17 @@ impl Vault {
                 "unassigned={memories_unassigned};attachments={attachments_preserved};relationships_removed={relationships_removed};preferences_removed={preferences_removed}"
             ),
         )?;
+        if let Some(op) = op {
+            check_cancel(Some(op), None)?;
+            // Once the commit starts the graph change is atomic and must finish.
+            op.set_cancellable(false);
+        }
         tx.commit()?;
+        if let Some(op) = op {
+            let total =
+                (relationships_removed + preferences_removed + memories_unassigned + 1) as u64;
+            op.set_progress(total, total);
+        }
         Ok(ProjectDeleteSummary {
             deleted: true,
             id: id.to_string(),
@@ -898,7 +925,7 @@ impl Vault {
     ) -> Result<Vec<Relationship>> {
         let mut stmt = conn.prepare(
             "SELECT id,from_id,to_id,relation,confidence,confirmed,origin,evidence_enc,created_at
-             FROM relationships WHERE from_id=?1 OR to_id=?1 ORDER BY created_at DESC LIMIT 100",
+             FROM relationships WHERE from_id=?1 OR to_id=?1 ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map([memory_id], |r| {
             Ok((
@@ -1101,7 +1128,7 @@ impl Vault {
         reason: &str,
         created_at: i64,
     ) -> Result<()> {
-        let reason = tokenize::sanitize_text(reason, 200);
+        let reason = tokenize::sanitize_text(reason, usize::MAX);
         conn.execute(
             "INSERT INTO memory_versions(memory_id,revision,title_enc,content_enc,summary_enc,changed_by,change_reason,created_at)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",

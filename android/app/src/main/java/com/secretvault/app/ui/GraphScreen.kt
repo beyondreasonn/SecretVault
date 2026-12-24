@@ -66,11 +66,16 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.launch
+import com.secretvault.app.data.ApiException
+import com.secretvault.app.data.OperationProgress
 import com.secretvault.app.data.VaultRepository
 import com.secretvault.app.data.arr
 import com.secretvault.app.data.obj
@@ -176,6 +181,10 @@ private data class GNode(
     val openable: Boolean,
     val memory: Boolean,
     val search: String,
+    val x: Float,
+    val y: Float,
+    val degree: Int,
+    val lod: String,
 )
 
 private data class GEdge(
@@ -192,6 +201,7 @@ private data class GGraph(
     val edges: List<GEdge>,
     val truncated: Boolean,
     val totalNodes: Int,
+    val layout: String,
 )
 
 private fun parseGraph(g: JSONObject): GGraph {
@@ -222,6 +232,10 @@ private fun parseGraph(g: JSONObject): GGraph {
                 openable = isMemory && !layer.isNullOrBlank(),
                 memory = isMemory,
                 search = "$label $type $kind".lowercase(),
+                x = o.optDouble("x", 0.0).toFloat().coerceIn(-1f, 1f),
+                y = o.optDouble("y", 0.0).toFloat().coerceIn(-1f, 1f),
+                degree = o.optInt("degree", 0),
+                lod = o.str("lod", "medium").ifBlank { "medium" },
             ),
         )
     }
@@ -249,6 +263,7 @@ private fun parseGraph(g: JSONObject): GGraph {
         edges = edges,
         truncated = g.optBoolean("truncated", false),
         totalNodes = g.optInt("total_nodes", nodes.size),
+        layout = g.str("layout", "force").ifBlank { "force" },
     )
 }
 
@@ -293,6 +308,9 @@ fun GraphScreen(
     var showSearch by remember { mutableStateOf(false) }
     var showAppearance by remember { mutableStateOf(false) }
     var focusSelected by remember { mutableStateOf(false) }
+    var renderedLayout by remember { mutableStateOf("force") }
+    var progress by remember { mutableStateOf<OperationProgress?>(null) }
+    var activeOpId by remember { mutableStateOf<String?>(null) }
 
     val baseArgs = remember(projectId) {
         JSONObject().apply {
@@ -305,19 +323,33 @@ fun GraphScreen(
     }
 
     fun load() {
+        if (activeOpId != null) return
         runner.run({ loading = it }, { error = it }) {
             prefsReady = false
+            val opId = repo.newOperationId("graph")
+            activeOpId = opId
             val graphArgs = JSONObject(baseArgs.toString())
-                .put("max_nodes", 500)
                 .put("include_sensitive", false)
                 .put("include_locked", false)
-            val loadedGraph = repo.call("graph", graphArgs)
-            val prefRes = repo.call("graph.preferences.get", JSONObject(baseArgs.toString()))
-            val loadedPrefs = GraphPrefs.fromJson(prefRes.obj("preferences"))
-            persistedPrefs = loadedPrefs
-            prefs = loadedPrefs
-            graph = loadedGraph
-            prefsReady = true
+            try {
+                val loadedGraph = repo.callTracked("graph", graphArgs, opId) { p -> progress = p }
+                val prefRes = repo.call("graph.preferences.get", JSONObject(baseArgs.toString()))
+                val loadedPrefs = GraphPrefs.fromJson(prefRes.obj("preferences"))
+                persistedPrefs = loadedPrefs
+                prefs = loadedPrefs
+                graph = loadedGraph
+                renderedLayout = loadedGraph.str("layout", loadedPrefs.layout)
+                prefsReady = true
+            } catch (e: ApiException) {
+                if (e.code == "cancelled") {
+                    error = "Graph generation cancelled."
+                } else {
+                    throw e
+                }
+            } finally {
+                progress = null
+                activeOpId = null
+            }
         }
     }
 
@@ -344,6 +376,9 @@ fun GraphScreen(
             repo.call("graph.preferences.save", saveArgs)
             persistedPrefs = prefs
             prefError = null
+            if (prefs.layout != renderedLayout) {
+                load()
+            }
         } catch (e: Exception) {
             prefError = e.message ?: "Could not save graph preferences"
         }
@@ -353,7 +388,7 @@ fun GraphScreen(
     val isProjectScope = !projectId.isNullOrBlank()
 
     val typeFiltered = remember(parsed, prefs.hiddenTypes) {
-        val source = parsed ?: GGraph("", emptyList(), emptyList(), false, 0)
+        val source = parsed ?: GGraph("", emptyList(), emptyList(), false, 0, "force")
         val nodes = source.nodes.filter { it.type !in prefs.hiddenTypes }
         val ids = HashSet<String>(nodes.size * 2)
         nodes.forEach { ids.add(it.id) }
@@ -398,8 +433,12 @@ fun GraphScreen(
                 (!focus || e.from == sel || e.to == sel)
         }
     }
-    val positions = remember(visibleNodes, visibleEdges, prefs.layout) {
-        layoutNodes(visibleNodes, visibleEdges, prefs.layout)
+    // Coordinates are computed and persisted by Rust; filters only select a
+    // subset, so nodes never jump when searching or toggling types.
+    val positions = remember(visibleNodes) {
+        val map = HashMap<String, Offset>(visibleNodes.size * 2)
+        visibleNodes.forEach { n -> map[n.id] = Offset(n.x, n.y) }
+        map
     }
     val typeColors = remember(parsed, prefs) {
         val types = LinkedHashSet<String>()
@@ -413,7 +452,7 @@ fun GraphScreen(
     }
 
     val title = if (isProjectScope) {
-        parsed?.projectName?.ifBlank { "Project graph" } ?: "Project graph"
+        privateTextOr(parsed?.projectName.orEmpty(), "Project graph")
     } else {
         "Knowledge graph"
     }
@@ -461,8 +500,19 @@ fun GraphScreen(
                     prefError = null
                 }
                 if (parsed == null && loading) {
-                    SkeletonList(3)
-                    LoadingRow("Building graph…")
+                    OperationProgressCard(
+                        progress = progress,
+                        title = "Building knowledge graph",
+                        onCancel = {
+                            activeOpId?.let { id ->
+                                scope.launch { runCatching { repo.cancelOperation(id) } }
+                            }
+                        },
+                    )
+                    if (progress == null) {
+                        Spacer(Modifier.height(6.dp))
+                        LoadingRow("Building graph…")
+                    }
                 } else if (parsed == null && error != null) {
                     Spacer(Modifier.height(4.dp))
                     PrimaryButton("Try again", Modifier.fillMaxWidth(), onClick = { load() })
@@ -487,6 +537,7 @@ fun GraphScreen(
                                 onValueChange = { query = it },
                                 label = "Search graph",
                                 leadingIcon = SvIcons.search,
+                                visualTransformation = if (privacyHidden()) PasswordVisualTransformation() else VisualTransformation.None,
                                 trailingIcon = if (query.isNotBlank()) {
                                     { SmallActionLabel("Clear", color = VioletBright) { query = "" } }
                                 } else null,
@@ -640,6 +691,7 @@ private fun GraphCanvas(
     val density = LocalDensity.current
     val hitSlop = with(density) { 20.dp.toPx() }
     val currentOnSelect by rememberUpdatedState(onSelect)
+    val hideLabels = privacyHidden()
     val effectiveAnimate = prefs.animate && !LocalAppSettings.current.reduceMotion && selectedId != null
     val pulseState = rememberPulseState(effectiveAnimate)
     val edgeBaseColor = edgeColor(prefs)
@@ -775,6 +827,13 @@ private fun GraphCanvas(
                 val p = positions[id] ?: return null
                 return Offset(center.x + p.x * baseR, center.y + p.y * baseR)
             }
+            val cullPad = 72.dp.toPx()
+            val viewLeft = -cullPad
+            val viewTop = -cullPad
+            val viewRight = w + cullPad
+            val viewBottom = h + cullPad
+            fun inView(p: Offset): Boolean =
+                p.x >= viewLeft && p.x <= viewRight && p.y >= viewTop && p.y <= viewBottom
 
             // Edges first so nodes stay crisp above them.
             val curved = prefs.edgeStyle != "straight" && !heavy
@@ -782,6 +841,7 @@ private fun GraphCanvas(
             for (e in edges) {
                 val a = point(e.from) ?: continue
                 val b = point(e.to) ?: continue
+                if (dense && !inView(a) && !inView(b)) continue
                 val incident = sel != null && (e.from == sel || e.to == sel)
                 val dim = sel != null && !incident
                 val color = if (e.inferred) Amber else edgeBaseColor
@@ -813,7 +873,7 @@ private fun GraphCanvas(
                         color = color.copy(alpha = alpha),
                         style = Stroke(width = width, cap = StrokeCap.Round),
                     )
-                    if (prefs.showEdgeLabels && !dense && !dim && e.relationLabel.isNotBlank()) {
+                    if (!hideLabels && prefs.showEdgeLabels && !dense && !dim && e.relationLabel.isNotBlank()) {
                         edgeLabelPaint.textSize = 8.5.dp.toPx()
                         edgeLabelPaint.alpha = 170
                         val lx = 0.25f * a.x + 0.5f * mx + 0.25f * b.x
@@ -828,7 +888,7 @@ private fun GraphCanvas(
                         strokeWidth = width,
                         cap = StrokeCap.Round,
                     )
-                    if (prefs.showEdgeLabels && !heavy && !dense && !dim && e.relationLabel.isNotBlank()) {
+                    if (!hideLabels && prefs.showEdgeLabels && !heavy && !dense && !dim && e.relationLabel.isNotBlank()) {
                         edgeLabelPaint.textSize = 8.5.dp.toPx()
                         edgeLabelPaint.alpha = 170
                         drawContext.canvas.nativeCanvas.drawText(
@@ -847,11 +907,22 @@ private fun GraphCanvas(
             val nodeTextPaint = labelPaint
             for (n in nodes) {
                 val p = point(n.id) ?: continue
+                val isSelected = n.id == sel
+                if (dense && !isSelected && !inView(p)) continue
                 val color = typeColors[n.type] ?: VioletBright
                 val radius = (if (n.type == "project") 10.5f else 5.2f + n.weight * 2.4f).dp.toPx() * prefs.nodeSize
-                val isSelected = n.id == sel
                 val related = sel == null || n.id in relatedIds
                 val nodeAlpha = if (related) 1f else 0.25f
+                // Level-of-detail: distant low-degree nodes collapse to a
+                // simple dot when the viewport is zoomed out.
+                if (dense && !isSelected && n.lod == "low" && zoom < 0.9f) {
+                    drawCircle(
+                        color = color.copy(alpha = nodeAlpha * 0.9f),
+                        radius = max(1.2.dp.toPx(), radius * 0.62f),
+                        center = p,
+                    )
+                    continue
+                }
                 if (!dense || isSelected) {
                     drawCircle(
                         color = color.copy(alpha = 0.14f * nodeAlpha),
@@ -900,9 +971,11 @@ private fun GraphCanvas(
                 val showLabel = isSelected ||
                     (prefs.showLabels && n.type == "project") ||
                     (prefs.showLabels && !dense && n.type == "decision") ||
-                    (prefs.showLabels && !dense && nodes.size <= 28)
+                    (prefs.showLabels && !dense && nodes.size <= 28) ||
+                    (prefs.showLabels && dense && n.lod == "high" &&
+                        (zoom >= 1.15f || n.degree >= 16))
                 if (showLabel) {
-                    val label = if (isSelected) n.labelLong else n.labelShort
+                    val label = if (hideLabels) "••••" else if (isSelected) n.labelLong else n.labelShort
                     if (label.isNotBlank()) {
                         nodeTextPaint.textSize = if (isSelected) selectedTextPx else baseTextPx
                         val tw = nodeTextPaint.measureText(label)
@@ -1077,7 +1150,7 @@ private fun SelectedNodeCard(
             )
             Column(Modifier.weight(1f)) {
                 Text(
-                    node.label,
+                    privateTextOr(node.label, "Untitled"),
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -1133,7 +1206,7 @@ private fun MemoryNodeRow(
             )
             Column(Modifier.weight(1f)) {
                 Text(
-                    node.label,
+                    privateTextOr(node.label, "Untitled"),
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1349,245 +1422,4 @@ private fun graphBackground(prefs: GraphPrefs): Brush {
         else -> listOf(Color(0xFF2A1760), Color(0xFF120B28), Color(0xFF090614))
     }
     return Brush.radialGradient(colors)
-}
-
-/**
- * Deterministic layouts for the four supported modes. Coordinates are
- * normalized roughly to [-1, 1] so the Compose canvas can map them directly.
- */
-private fun layoutNodes(nodes: List<GNode>, edges: List<GEdge>, layout: String): Map<String, Offset> {
-    if (nodes.isEmpty()) return emptyMap()
-    return when (layout) {
-        "hierarchical" -> hierarchicalLayout(nodes)
-        "radial" -> radialLayout(nodes)
-        "cluster" -> clusterLayout(nodes)
-        else -> forceLayout(nodes, edges)
-    }
-}
-
-private fun radialLayout(items: List<GNode>): Map<String, Offset> {
-    val map = HashMap<String, Offset>(items.size * 2)
-    val projects = items.filter { it.type == "project" }
-    val rest = items.filter { it.type != "project" }
-    projects.forEachIndexed { i, n ->
-        val angle = (i.toDouble() / projects.size.coerceAtLeast(1)) * PI * 2 - PI / 2
-        val r = if (projects.size <= 1) 0.0 else 0.34
-        map[n.id] = Offset((cos(angle) * r).toFloat(), (sin(angle) * r).toFloat())
-    }
-    val inner = ArrayList<GNode>()
-    val outer = ArrayList<GNode>()
-    for (n in rest) {
-        if (n.layer == "decision" || n.layer == "long_term" || n.type == "concept") inner.add(n) else outer.add(n)
-    }
-    inner.forEachIndexed { i, n ->
-        val angle = (i.toDouble() / inner.size.coerceAtLeast(1)) * PI * 2 + 0.4
-        val ring = if (projects.size <= 1) 0.5 else 0.62
-        map[n.id] = Offset((cos(angle) * ring).toFloat(), (sin(angle) * ring).toFloat())
-    }
-    val outerRings = ((outer.size + 21) / 22).coerceIn(1, 3)
-    if (outer.isNotEmpty()) {
-        val counts = IntArray(outerRings) { ring ->
-            outer.size / outerRings + if (ring < outer.size % outerRings) 1 else 0
-        }
-        val positionsInRing = IntArray(outerRings)
-        outer.forEachIndexed { i, n ->
-            val ring = i % outerRings
-            val indexInRing = positionsInRing[ring]++
-            val count = counts[ring].coerceAtLeast(1)
-            val angle = (indexInRing.toDouble() / count) * PI * 2 - 0.2 + ring * 0.35
-            val radius = if (outerRings == 1) 0.92 else 0.70 + ring * (0.25 / (outerRings - 1))
-            map[n.id] = Offset((cos(angle) * radius).toFloat(), (sin(angle) * radius).toFloat())
-        }
-    }
-    return map
-}
-
-private fun hierarchicalLayout(items: List<GNode>): Map<String, Offset> {
-    val map = HashMap<String, Offset>(items.size * 2)
-    fun levelOf(n: GNode): Int = when {
-        n.type == "project" -> 0
-        n.type == "decision" -> 1
-        n.type == "document" || n.layer == "long_term" -> 2
-        n.type == "concept" || n.type == "person" -> 3
-        else -> 2
-    }
-    val groups = items.groupBy { levelOf(it) }
-    for (level in 0..3) {
-        val group = groups[level] ?: continue
-        val columns = ceil(sqrt(group.size.toDouble() * 1.3)).toInt().coerceIn(1, 9)
-        val rows = (group.size + columns - 1) / columns
-        val rowGap = if (rows <= 1) 0f else (0.40f / (rows - 1)).coerceAtMost(0.34f)
-        group.forEachIndexed { i, n ->
-            val col = i % columns
-            val row = i / columns
-            val x = if (columns == 1) 0f else -0.90f + 1.80f * (col.toFloat() / (columns - 1))
-            val y = -0.78f + level * 0.52f + (row.toFloat() - (rows - 1) / 2f) * rowGap
-            map[n.id] = Offset(x, y.coerceIn(-0.96f, 0.96f))
-        }
-    }
-    return map
-}
-
-private fun clusterLayout(items: List<GNode>): Map<String, Offset> {
-    val map = HashMap<String, Offset>(items.size * 2)
-    val groups = items.groupBy { it.type }.toList().sortedBy { it.first }
-    val centers = groups.mapIndexed { i, (type, _) ->
-        val angle = (i.toDouble() / groups.size.coerceAtLeast(1)) * PI * 2 - PI / 2
-        val centerRadius = if (groups.size <= 1) 0.0 else 0.54
-        type to Offset((cos(angle) * centerRadius).toFloat(), (sin(angle) * centerRadius).toFloat())
-    }.toMap()
-    for ((type, group) in groups) {
-        val center = centers[type] ?: Offset.Zero
-        if (group.size == 1) {
-            map[group[0].id] = center
-        } else {
-            val maxR = min(0.38f, 0.10f + sqrt(group.size.toFloat()) * 0.035f)
-            group.forEachIndexed { i, n ->
-                val angle = i * 2.3999632f
-                val r = maxR * sqrt((i + 0.5f) / group.size)
-                map[n.id] = Offset(
-                    center.x + cos(angle) * r,
-                    center.y + sin(angle) * r,
-                )
-            }
-        }
-    }
-    return map
-}
-
-/**
- * Scalable force layout. Repulsion between cells uses a spatial-grid
- * approximation while exact pairwise repulsion is kept inside each small
- * cell, avoiding an O(n^2) all-pairs pass for large graphs.
- */
-private fun forceLayout(items: List<GNode>, edges: List<GEdge>): Map<String, Offset> {
-    val n = items.size
-    if (n == 0) return emptyMap()
-    val base = radialLayout(items)
-    val xs = FloatArray(n)
-    val ys = FloatArray(n)
-    items.forEachIndexed { i, node ->
-        val p = base[node.id] ?: Offset.Zero
-        xs[i] = (p.x + ((i * 37 % 13) / 13f - 0.5f) * 0.08f).coerceIn(-0.96f, 0.96f)
-        ys[i] = (p.y + ((i * 53 % 17) / 17f - 0.5f) * 0.08f).coerceIn(-0.96f, 0.96f)
-    }
-    val indexById = HashMap<String, Int>(n * 2)
-    items.forEachIndexed { i, node -> indexById[node.id] = i }
-    val edgePairs = ArrayList<Pair<Int, Int>>()
-    val seenPairs = HashSet<Long>()
-    for (e in edges) {
-        val a = indexById[e.from] ?: continue
-        val b = indexById[e.to] ?: continue
-        if (a == b) continue
-        val lo = min(a, b)
-        val hi = max(a, b)
-        val key = (lo.toLong() shl 32) or hi.toLong()
-        if (seenPairs.add(key)) edgePairs.add(lo to hi)
-    }
-    val iterations = when {
-        n <= 60 -> 42
-        n <= 120 -> 24
-        n <= 220 -> 10
-        n <= 340 -> 5
-        else -> 3
-    }
-    val repulsion = 0.016f
-    val spring = 0.026f
-    val gravity = 0.012f
-
-    val gridN = 13
-    val cellSize = 0.18f
-    val cellCountTotal = gridN * gridN
-    val cellOf = IntArray(n)
-    val cellCount = IntArray(cellCountTotal)
-    val cellSumX = FloatArray(cellCountTotal)
-    val cellSumY = FloatArray(cellCountTotal)
-    val cellHead = IntArray(cellCountTotal)
-    val cellNext = IntArray(n)
-    val fx = FloatArray(n)
-    val fy = FloatArray(n)
-
-    repeat(iterations) {
-        java.util.Arrays.fill(cellCount, 0)
-        java.util.Arrays.fill(cellSumX, 0f)
-        java.util.Arrays.fill(cellSumY, 0f)
-        java.util.Arrays.fill(cellHead, -1)
-        for (i in 0 until n) {
-            val gx = ((xs[i] + 1.1f) / cellSize).toInt().coerceIn(0, gridN - 1)
-            val gy = ((ys[i] + 1.1f) / cellSize).toInt().coerceIn(0, gridN - 1)
-            val c = gx * gridN + gy
-            cellOf[i] = c
-            cellCount[c]++
-            cellSumX[c] += xs[i]
-            cellSumY[c] += ys[i]
-            cellNext[i] = cellHead[c]
-            cellHead[c] = i
-        }
-        for (i in 0 until n) {
-            var axisX = 0f
-            var axisY = 0f
-            val own = cellOf[i]
-            // Exact repulsion for the few nodes sharing this grid cell.
-            var j = cellHead[own]
-            while (j != -1) {
-                if (j != i) {
-                    var dx = xs[i] - xs[j]
-                    var dy = ys[i] - ys[j]
-                    var d2 = dx * dx + dy * dy
-                    if (d2 < 0.0004f) {
-                        dx += ((i + j) % 7 - 3) * 0.01f
-                        dy += ((i * 3 + j) % 7 - 3) * 0.01f
-                        d2 = dx * dx + dy * dy + 0.0004f
-                    }
-                    val inv = repulsion / d2
-                    val d = sqrt(d2)
-                    axisX += dx / d * inv
-                    axisY += dy / d * inv
-                }
-                j = cellNext[j]
-            }
-            // Approximate every other cell by its centroid and node count.
-            for (c in 0 until cellCountTotal) {
-                val cnt = cellCount[c]
-                if (c == own || cnt == 0) continue
-                val cx = cellSumX[c] / cnt
-                val cy = cellSumY[c] / cnt
-                var dx = xs[i] - cx
-                var dy = ys[i] - cy
-                var d2 = dx * dx + dy * dy
-                if (d2 < 0.0016f) {
-                    dx += ((i + c) % 7 - 3) * 0.008f
-                    dy += ((i * 3 + c) % 7 - 3) * 0.008f
-                    d2 = dx * dx + dy * dy + 0.0016f
-                }
-                val inv = repulsion * cnt / d2
-                val d = sqrt(d2)
-                axisX += dx / d * inv
-                axisY += dy / d * inv
-            }
-            fx[i] = axisX
-            fy[i] = axisY
-        }
-        for ((a, b) in edgePairs) {
-            val dx = xs[b] - xs[a]
-            val dy = ys[b] - ys[a]
-            val dist = sqrt(dx * dx + dy * dy).coerceAtLeast(0.001f)
-            val pull = (dist - 0.42f) * spring
-            val ux = dx / dist
-            val uy = dy / dist
-            fx[a] += ux * pull
-            fy[a] += uy * pull
-            fx[b] -= ux * pull
-            fy[b] -= uy * pull
-        }
-        for (i in 0 until n) {
-            fx[i] -= xs[i] * gravity
-            fy[i] -= ys[i] * gravity
-            xs[i] = (xs[i] + fx[i].coerceIn(-0.08f, 0.08f)).coerceIn(-0.96f, 0.96f)
-            ys[i] = (ys[i] + fy[i].coerceIn(-0.08f, 0.08f)).coerceIn(-0.96f, 0.96f)
-        }
-    }
-    val map = HashMap<String, Offset>(n * 2)
-    items.forEachIndexed { i, node -> map[node.id] = Offset(xs[i], ys[i]) }
-    return map
 }

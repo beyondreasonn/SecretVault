@@ -6,7 +6,7 @@ use rusqlite::Connection;
 
 use crate::error::Result;
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -363,6 +363,30 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
         ",
     )?;
 
+    // v6: persisted Rust-owned graph coordinates keyed by scope and layout so
+    // repeated navigation/search/filtering never re-runs layout or moves nodes.
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS graph_layout (
+            scope_key TEXT NOT NULL,
+            layout TEXT NOT NULL,
+            node_id TEXT NOT NULL,
+            x REAL NOT NULL,
+            y REAL NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (scope_key, layout, node_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_graph_layout_scope
+            ON graph_layout(scope_key, layout);
+        DROP TRIGGER IF EXISTS projects_delete_graph_layout;
+        CREATE TRIGGER projects_delete_graph_layout
+        AFTER DELETE ON projects
+        BEGIN
+            DELETE FROM graph_layout WHERE scope_key = OLD.id;
+        END;
+        ",
+    )?;
+
     let current: Option<String> = conn
         .query_row(
             "SELECT value FROM meta WHERE key='schema_version'",
@@ -413,6 +437,70 @@ mod tests {
             params![id, project],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn schema_v6_migration_is_additive_and_preserves_existing_data() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn).unwrap();
+        seed_project(&conn, "v5-project");
+        seed_memory(&conn, "v5-memory", Some("v5-project"));
+        conn.execute(
+            "INSERT INTO graph_preferences(project_id,prefs_enc,updated_at) VALUES('v5-project','prefs',1)",
+            [],
+        )
+        .unwrap();
+        // Simulate a live v5 database reopened by v6 code: remove only the
+        // new table/trigger and lower the stored schema version.
+        conn.execute_batch(
+            "DROP TRIGGER projects_delete_graph_layout; DROP TABLE graph_layout; UPDATE meta SET value='5' WHERE key='schema_version';",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let version: String = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION.to_string());
+        let project_name: String = conn
+            .query_row(
+                "SELECT name_enc FROM projects WHERE id='v5-project'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(project_name, "n");
+        let memory_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memories WHERE id='v5-memory'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(memory_count, 1);
+        let prefs: String = conn
+            .query_row(
+                "SELECT prefs_enc FROM graph_preferences WHERE project_id='v5-project'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(prefs, "prefs");
+        // New layout rows persist and are cleaned up with project deletion.
+        conn.execute(
+            "INSERT INTO graph_layout(scope_key,layout,node_id,x,y,updated_at) VALUES('v5-project','force','v5-memory',0.25,-0.5,1)",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM projects WHERE id='v5-project'", [])
+            .unwrap();
+        let layouts: i64 = conn
+            .query_row("SELECT COUNT(*) FROM graph_layout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(layouts, 0);
     }
 
     #[test]
