@@ -3761,6 +3761,404 @@ fn streaming_large_attachments_backup_files_and_rollback() {
 }
 
 #[test]
+fn graph_scene_filters_privacy_cache_invalidation_and_cancellation() {
+    let dir = TempDir::new().unwrap();
+    let vault = Arc::new(open_vault(dir.path()));
+    let project = vault
+        .create_project("Scene Project", "scene tests", "#8B5CF6", "user")
+        .unwrap();
+    let mut memory_ids = Vec::new();
+    for i in 0..40 {
+        let detail = vault
+            .capture_memory(
+                &CaptureInput {
+                    title: format!("Scene note {i} alpha"),
+                    content: format!("scene body {i} beta gamma"),
+                    project_id: Some(project.id.clone()),
+                    run_processing: Some(false),
+                    ..Default::default()
+                },
+                "user",
+            )
+            .unwrap();
+        memory_ids.push(detail.summary.id);
+    }
+    let normal = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Normal readable".into(),
+                content: "Visible default note".into(),
+                project_id: Some(project.id.clone()),
+                run_processing: Some(false),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    let locked = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Locked private".into(),
+                content: "Locked default exclusion".into(),
+                project_id: Some(project.id.clone()),
+                locked: true,
+                run_processing: Some(false),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    let sensitive = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Sensitive private".into(),
+                content: "Sensitive default exclusion".into(),
+                project_id: Some(project.id.clone()),
+                sensitivity: Some("sensitive".into()),
+                run_processing: Some(false),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    vault
+        .add_relationship(
+            &normal.summary.id,
+            &locked.summary.id,
+            "relates_to",
+            "locked link",
+            true,
+            "user",
+        )
+        .unwrap();
+    vault
+        .add_relationship(
+            &normal.summary.id,
+            &sensitive.summary.id,
+            "relates_to",
+            "sensitive link",
+            true,
+            "user",
+        )
+        .unwrap();
+
+    let base = json!({"scope": "project", "project_id": project.id});
+    let first = dispatch(&vault, "graph.scene", &base);
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["data"]["cache_hit"], false);
+    let first_revision = first["data"]["revision"].as_u64().unwrap();
+    let first_ids: std::collections::HashSet<&str> = first["data"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert!(first_ids.contains(normal.summary.id.as_str()));
+    assert!(!first_ids.contains(locked.summary.id.as_str()));
+    assert!(!first_ids.contains(sensitive.summary.id.as_str()));
+    for edge in first["data"]["edges"].as_array().unwrap() {
+        assert_ne!(edge["to"], locked.summary.id.as_str());
+        assert_ne!(edge["to"], sensitive.summary.id.as_str());
+    }
+    let second = dispatch(
+        &vault,
+        "graph.scene",
+        &json!({"scope": "project", "project_id": project.id, "query": "scene note 1"}),
+    );
+    assert_eq!(second["ok"], true, "{second}");
+    assert_eq!(second["data"]["cache_hit"], true);
+    assert_eq!(second["data"]["revision"].as_u64().unwrap(), first_revision);
+
+    // Paginated node list follows the same private-by-default flags.
+    let page_default = dispatch(
+        &vault,
+        "graph.nodes",
+        &json!({"scope": "project", "project_id": project.id, "limit": 100}),
+    );
+    assert_eq!(page_default["ok"], true, "{page_default}");
+    assert_eq!(page_default["data"]["total"].as_u64().unwrap(), 41);
+    let page_ids: std::collections::HashSet<&str> = page_default["data"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert!(page_ids.contains(normal.summary.id.as_str()));
+    assert!(!page_ids.contains(locked.summary.id.as_str()));
+    assert!(!page_ids.contains(sensitive.summary.id.as_str()));
+
+    let with_sensitive = dispatch(
+        &vault,
+        "graph.scene",
+        &json!({"scope": "project", "project_id": project.id, "include_sensitive": true}),
+    );
+    assert_eq!(with_sensitive["ok"], true, "{with_sensitive}");
+    let sens_ids: std::collections::HashSet<&str> = with_sensitive["data"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert!(sens_ids.contains(sensitive.summary.id.as_str()));
+    assert!(!sens_ids.contains(locked.summary.id.as_str()));
+    let with_locked = dispatch(
+        &vault,
+        "graph.nodes",
+        &json!({"scope": "project", "project_id": project.id, "include_locked": true, "limit": 100}),
+    );
+    assert_eq!(with_locked["ok"], true, "{with_locked}");
+    assert_eq!(with_locked["data"]["total"].as_u64().unwrap(), 42);
+
+    // The single retained snapshot follows the latest scope/filter flags.
+    let warm = dispatch(&vault, "graph.scene", &base);
+    assert_eq!(warm["ok"], true, "{warm}");
+    assert_eq!(warm["data"]["cache_hit"], false);
+
+    // Appearance changes keep the snapshot cache; layout changes rebuild it.
+    let prefs_save = dispatch(
+        &vault,
+        "graph.preferences.save",
+        &json!({
+            "scope": "project",
+            "project_id": project.id,
+            "preferences": {"layout": "force", "node_size": 1.6}
+        }),
+    );
+    assert_eq!(prefs_save["ok"], true, "{prefs_save}");
+    let after_prefs = dispatch(&vault, "graph.scene", &base);
+    assert_eq!(after_prefs["ok"], true, "{after_prefs}");
+    assert_eq!(after_prefs["data"]["cache_hit"], true);
+    assert_eq!(
+        after_prefs["data"]["revision"].as_u64().unwrap(),
+        first_revision
+    );
+
+    let layout_save = dispatch(
+        &vault,
+        "graph.preferences.save",
+        &json!({
+            "scope": "project",
+            "project_id": project.id,
+            "preferences": {"layout": "radial", "node_size": 1.6}
+        }),
+    );
+    assert_eq!(layout_save["ok"], true, "{layout_save}");
+    let radial = dispatch(&vault, "graph.scene", &base);
+    assert_eq!(radial["ok"], true, "{radial}");
+    assert_eq!(radial["data"]["layout"], "radial");
+    assert_eq!(radial["data"]["cache_hit"], false);
+
+    // Mutating graph data invalidates the cached snapshot and updates labels.
+    vault
+        .update_memory(
+            &normal.summary.id,
+            &MemoryPatch {
+                title: Some("Renamed normal omega".into()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    let renamed = dispatch(
+        &vault,
+        "graph.scene",
+        &json!({
+            "scope": "project",
+            "project_id": project.id,
+            "query": "Renamed normal omega"
+        }),
+    );
+    assert_eq!(renamed["ok"], true, "{renamed}");
+    assert_eq!(renamed["data"]["cache_hit"], false);
+    assert!(renamed["data"]["revision"].as_u64().unwrap() != first_revision);
+    let renamed_nodes = renamed["data"]["nodes"].as_array().unwrap();
+    assert_eq!(renamed_nodes.len(), 1);
+    assert_eq!(renamed_nodes[0]["id"], normal.summary.id.as_str());
+    assert_eq!(renamed_nodes[0]["label"], "Renamed normal omega");
+
+    let page_after = dispatch(
+        &vault,
+        "graph.nodes",
+        &json!({
+            "scope": "project",
+            "project_id": project.id,
+            "query": "Renamed normal omega"
+        }),
+    );
+    assert_eq!(page_after["ok"], true, "{page_after}");
+    assert_eq!(page_after["data"]["total"], 1);
+    assert_eq!(
+        page_after["data"]["nodes"][0]["label"],
+        "Renamed normal omega"
+    );
+
+    // Relationships added later are reflected after invalidation.
+    let other = memory_ids[0].clone();
+    vault
+        .add_relationship(
+            &normal.summary.id,
+            &other,
+            "supports",
+            "new link",
+            true,
+            "user",
+        )
+        .unwrap();
+    let focus = dispatch(
+        &vault,
+        "graph.scene",
+        &json!({
+            "scope": "project",
+            "project_id": project.id,
+            "selected_id": normal.summary.id,
+            "focus_selected": true
+        }),
+    );
+    assert_eq!(focus["ok"], true, "{focus}");
+    assert_eq!(focus["data"]["cache_hit"], false);
+    let focus_ids: std::collections::HashSet<&str> = focus["data"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert!(focus_ids.contains(other.as_str()));
+    assert!(focus_ids.contains(normal.summary.id.as_str()));
+
+    // A cancelled operation is honoured before layout/query work proceeds.
+    let guard = vault
+        .begin_operation(Some("scene-cancel-test"), "graph_scene", "Scene", 0, None)
+        .unwrap();
+    vault.cancel_operation("scene-cancel-test").unwrap();
+    let query = GraphSceneQuery {
+        project_id: Some(project.id.clone()),
+        ..Default::default()
+    };
+    let cancelled = vault.get_graph_scene(&query, Some(&guard)).unwrap_err();
+    assert_eq!(cancelled.code, "cancelled");
+    drop(guard);
+    assert_eq!(
+        vault.operation_status("scene-cancel-test").unwrap().status,
+        "cancelled"
+    );
+
+    // Invalid types and scope targets fail cleanly through the dispatcher.
+    let bad = dispatch(
+        &vault,
+        "graph.nodes",
+        &json!({"scope": "project", "project_id": project.id, "hidden_types": ["unknown"]}),
+    );
+    assert_eq!(bad["ok"], false);
+    assert_eq!(bad["error"]["code"], "invalid_input");
+    let missing = dispatch(
+        &vault,
+        "graph.scene",
+        &json!({"scope": "project", "project_id": "does-not-exist"}),
+    );
+    assert_eq!(missing["ok"], false);
+    assert_eq!(missing["error"]["code"], "not_found");
+}
+
+#[test]
+fn graph_scene_stays_bounded_across_increasing_datasets_and_reloads() {
+    let dir = TempDir::new().unwrap();
+    let vault = Arc::new(open_vault(dir.path()));
+    let project = vault
+        .create_project("Growing Graph", "", "#34D399", "user")
+        .unwrap();
+    let mut captured = 0usize;
+    let mut ids = Vec::new();
+    for target in [60usize, 180, 420] {
+        while captured < target {
+            let detail = vault
+                .capture_memory(
+                    &CaptureInput {
+                        title: format!("Growing note {captured}"),
+                        content: format!("incremental graph body {captured}"),
+                        project_id: Some(project.id.clone()),
+                        run_processing: Some(false),
+                        ..Default::default()
+                    },
+                    "user",
+                )
+                .unwrap();
+            ids.push(detail.summary.id);
+            captured += 1;
+        }
+        // Repeated scene reloads alternate filters/viewports and never exceed
+        // the render budget or leak stale nodes between revisions.
+        for round in 0..6 {
+            let mut args = json!({
+                "scope": "project",
+                "project_id": project.id,
+                "max_nodes": 32,
+                "max_edges": 48
+            });
+            match round % 3 {
+                1 => {
+                    let anchor_idx = round * 7 % ids.len();
+                    args["query"] = json!(format!("Growing note {anchor_idx}"));
+                }
+                2 => {
+                    args["hidden_types"] = json!(["project"]);
+                }
+                _ => {}
+            }
+            let res = dispatch(&vault, "graph.scene", &args);
+            assert_eq!(res["ok"], true, "{res}");
+            let nodes = res["data"]["nodes"].as_array().unwrap();
+            let edges = res["data"]["edges"].as_array().unwrap();
+            assert!(
+                nodes.len() <= 32,
+                "target={target} round={round} nodes={}",
+                nodes.len()
+            );
+            assert!(
+                edges.len() <= 48,
+                "target={target} round={round} edges={}",
+                edges.len()
+            );
+            assert_eq!(
+                res["data"]["rendered_nodes"].as_u64().unwrap() as usize,
+                nodes.len()
+            );
+            let node_ids: std::collections::HashSet<&str> =
+                nodes.iter().map(|n| n["id"].as_str().unwrap()).collect();
+            assert_eq!(node_ids.len(), nodes.len());
+            for edge in edges {
+                assert!(node_ids.contains(edge["from"].as_str().unwrap()));
+                assert!(node_ids.contains(edge["to"].as_str().unwrap()));
+            }
+            if round % 3 == 2 {
+                assert!(nodes.iter().all(|n| n["type"] != "project"));
+            }
+            if target > 32 && round % 3 == 0 {
+                assert_eq!(
+                    res["data"]["visible_nodes"].as_u64().unwrap() as usize,
+                    target + 1
+                );
+                assert_eq!(res["data"]["sampled"], true);
+            }
+        }
+        let page = dispatch(
+            &vault,
+            "graph.nodes",
+            &json!({
+                "scope": "project",
+                "project_id": project.id,
+                "offset": target.saturating_sub(25),
+                "limit": 50
+            }),
+        );
+        assert_eq!(page["ok"], true, "{page}");
+        assert_eq!(page["data"]["total"].as_u64().unwrap() as usize, target);
+        let tail = page["data"]["nodes"].as_array().unwrap();
+        assert!(tail.len() <= 25);
+        assert_eq!(page["data"]["has_more"], false);
+    }
+}
+
+#[test]
 fn graph_scales_to_thousands_with_persisted_layout_and_low_overlap() {
     let dir = TempDir::new().unwrap();
     let vault = Arc::new(open_vault(dir.path()));
@@ -3882,6 +4280,232 @@ fn graph_scales_to_thousands_with_persisted_layout_and_low_overlap() {
         let (x, y) = first_pos[node.id.as_str()];
         assert_eq!((node.x, node.y), (x, y));
     }
+
+    // Bounded interactive scene packet on the same 1,200-node graph.
+    let scene_res = dispatch(
+        &vault,
+        "graph.scene",
+        &json!({
+            "scope": "project",
+            "project_id": project.id,
+            "max_nodes": 80,
+            "max_edges": 120
+        }),
+    );
+    assert_eq!(scene_res["ok"], true, "{scene_res}");
+    let data = &scene_res["data"];
+    let scene_nodes = data["nodes"].as_array().unwrap();
+    let scene_edges = data["edges"].as_array().unwrap();
+    assert!(scene_nodes.len() <= 80, "nodes={}", scene_nodes.len());
+    assert!(scene_edges.len() <= 120, "edges={}", scene_edges.len());
+    assert_eq!(
+        data["rendered_nodes"].as_u64().unwrap() as usize,
+        scene_nodes.len()
+    );
+    assert!(data["visible_nodes"].as_u64().unwrap() as usize > scene_nodes.len());
+    assert_eq!(data["sampled"], true);
+    assert_eq!(data["detail"], "overview");
+    assert_eq!(data["cache_hit"], true, "{scene_res}");
+    assert!(data["revision"].as_u64().unwrap() > 0);
+    let scene_ids: std::collections::HashSet<&str> = scene_nodes
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(scene_ids.len(), scene_nodes.len());
+    for edge in scene_edges {
+        assert!(scene_ids.contains(edge["from"].as_str().unwrap()));
+        assert!(scene_ids.contains(edge["to"].as_str().unwrap()));
+    }
+    let bounds = data["bounds"].as_array().unwrap();
+    assert_eq!(bounds.len(), 4);
+    let (bx0, by0, bx1, by1) = (
+        bounds[0].as_f64().unwrap(),
+        bounds[1].as_f64().unwrap(),
+        bounds[2].as_f64().unwrap(),
+        bounds[3].as_f64().unwrap(),
+    );
+    assert!(bx0 <= bx1 && by0 <= by1);
+    for node in scene_nodes {
+        let x = node["x"].as_f64().unwrap();
+        let y = node["y"].as_f64().unwrap();
+        assert!(x.is_finite() && y.is_finite());
+        assert!((-1.0..=1.0).contains(&x) && (-1.0..=1.0).contains(&y));
+        assert!(x >= bx0 && x <= bx1 && y >= by0 && y <= by1);
+        assert!(!node["lod"].as_str().unwrap().is_empty());
+        assert!(node["memory"].is_boolean());
+    }
+    // Default interactive budget stays bounded even without explicit limits.
+    let default_scene = dispatch(
+        &vault,
+        "graph.scene",
+        &json!({"scope": "project", "project_id": project.id}),
+    );
+    assert_eq!(default_scene["ok"], true, "{default_scene}");
+    let default_nodes = default_scene["data"]["nodes"].as_array().unwrap();
+    let default_edges = default_scene["data"]["edges"].as_array().unwrap();
+    assert!(
+        default_nodes.len() <= 700,
+        "default nodes={}",
+        default_nodes.len()
+    );
+    assert!(
+        default_edges.len() <= 1400,
+        "default edges={}",
+        default_edges.len()
+    );
+    assert_eq!(default_scene["data"]["sampled"], true);
+
+    // Search is server-side and still bounded.
+    let search_scene = dispatch(
+        &vault,
+        "graph.scene",
+        &json!({
+            "scope": "project",
+            "project_id": project.id,
+            "query": "Scale note 1199"
+        }),
+    );
+    assert_eq!(search_scene["ok"], true, "{search_scene}");
+    assert_eq!(search_scene["data"]["detail"], "search");
+    assert_eq!(search_scene["data"]["visible_nodes"], 1);
+    assert_eq!(search_scene["data"]["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(search_scene["data"]["nodes"][0]["id"], ids[1199].as_str());
+    assert_eq!(search_scene["data"]["sampled"], false);
+
+    // Viewport query returns only in-view nodes and honours the node budget.
+    let anchor = force_back
+        .nodes
+        .iter()
+        .find(|n| n.id == ids[500])
+        .expect("anchor node");
+    let vx0 = (anchor.x - 0.2).clamp(-1.0, 1.0);
+    let vx1 = (anchor.x + 0.2).clamp(-1.0, 1.0);
+    let vy0 = (anchor.y - 0.2).clamp(-1.0, 1.0);
+    let vy1 = (anchor.y + 0.2).clamp(-1.0, 1.0);
+    let expected_in_view = force_back
+        .nodes
+        .iter()
+        .filter(|n| n.x >= vx0 && n.x <= vx1 && n.y >= vy0 && n.y <= vy1)
+        .count();
+    assert!(expected_in_view > 0);
+    let viewport_scene = dispatch(
+        &vault,
+        "graph.scene",
+        &json!({
+            "scope": "project",
+            "project_id": project.id,
+            "viewport": [vx0, vy0, vx1, vy1],
+            "max_nodes": 50
+        }),
+    );
+    assert_eq!(viewport_scene["ok"], true, "{viewport_scene}");
+    assert_eq!(viewport_scene["data"]["detail"], "viewport");
+    assert_eq!(
+        viewport_scene["data"]["visible_nodes"].as_u64().unwrap() as usize,
+        expected_in_view
+    );
+    let viewport_nodes = viewport_scene["data"]["nodes"].as_array().unwrap();
+    assert!(!viewport_nodes.is_empty());
+    assert!(viewport_nodes.len() <= 50);
+    for node in viewport_nodes {
+        let x = node["x"].as_f64().unwrap();
+        let y = node["y"].as_f64().unwrap();
+        assert!(x >= vx0 && x <= vx1 && y >= vy0 && y <= vy1);
+    }
+
+    // Focus returns the selected node and its neighborhood only.
+    let expected_neighbors: std::collections::HashSet<&str> = force_back
+        .edges
+        .iter()
+        .filter_map(|e| {
+            if e.from == ids[500] {
+                Some(e.to.as_str())
+            } else if e.to == ids[500] {
+                Some(e.from.as_str())
+            } else {
+                None
+            }
+        })
+        .collect();
+    let focus_scene = dispatch(
+        &vault,
+        "graph.scene",
+        &json!({
+            "scope": "project",
+            "project_id": project.id,
+            "selected_id": ids[500],
+            "focus_selected": true
+        }),
+    );
+    assert_eq!(focus_scene["ok"], true, "{focus_scene}");
+    assert_eq!(focus_scene["data"]["detail"], "focus");
+    let focus_nodes = focus_scene["data"]["nodes"].as_array().unwrap();
+    let focus_ids: std::collections::HashSet<&str> = focus_nodes
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert!(focus_ids.contains(ids[500].as_str()));
+    assert_eq!(focus_ids.len(), expected_neighbors.len() + 1);
+    for nid in &expected_neighbors {
+        assert!(focus_ids.contains(nid), "missing focused neighbor {nid}");
+    }
+    for edge in focus_scene["data"]["edges"].as_array().unwrap() {
+        assert!(edge["from"] == ids[500].as_str() || edge["to"] == ids[500].as_str());
+    }
+
+    // Hidden types and unknown types are validated/reflected server-side.
+    let hidden = dispatch(
+        &vault,
+        "graph.scene",
+        &json!({"scope": "project", "project_id": project.id, "hidden_types": ["project", "memory"]}),
+    );
+    assert_eq!(hidden["ok"], true, "{hidden}");
+    assert!(hidden["data"]["nodes"].as_array().unwrap().is_empty());
+    let bad_hidden = dispatch(
+        &vault,
+        "graph.scene",
+        &json!({"scope": "project", "project_id": project.id, "hidden_types": ["bogus"]}),
+    );
+    assert_eq!(bad_hidden["ok"], false);
+    assert_eq!(bad_hidden["error"]["code"], "invalid_input");
+
+    // Accessible memory list is paged and bounded in Rust, not full-scope.
+    let page1 = dispatch(
+        &vault,
+        "graph.nodes",
+        &json!({"scope": "project", "project_id": project.id, "offset": 0, "limit": 50}),
+    );
+    assert_eq!(page1["ok"], true, "{page1}");
+    let page1_nodes = page1["data"]["nodes"].as_array().unwrap();
+    assert_eq!(page1_nodes.len(), 50);
+    assert_eq!(page1["data"]["total"].as_u64().unwrap(), 1200);
+    assert_eq!(page1["data"]["has_more"], true);
+    assert!(page1_nodes.iter().all(|n| n["memory"] == true));
+    let page_last = dispatch(
+        &vault,
+        "graph.nodes",
+        &json!({"scope": "project", "project_id": project.id, "offset": 1150, "limit": 50}),
+    );
+    assert_eq!(page_last["ok"], true, "{page_last}");
+    assert_eq!(page_last["data"]["nodes"].as_array().unwrap().len(), 50);
+    assert_eq!(page_last["data"]["has_more"], false);
+    let page_tail = dispatch(
+        &vault,
+        "graph.nodes",
+        &json!({"scope": "project", "project_id": project.id, "offset": 1190, "limit": 50}),
+    );
+    assert_eq!(page_tail["ok"], true, "{page_tail}");
+    assert_eq!(page_tail["data"]["nodes"].as_array().unwrap().len(), 10);
+    assert_eq!(page_tail["data"]["has_more"], false);
+    let page_search = dispatch(
+        &vault,
+        "graph.nodes",
+        &json!({"scope": "project", "project_id": project.id, "query": "Scale note 1199", "limit": 999}),
+    );
+    assert_eq!(page_search["ok"], true, "{page_search}");
+    assert_eq!(page_search["data"]["total"], 1);
+    assert_eq!(page_search["data"]["limit"], 100);
+    assert_eq!(page_search["data"]["nodes"][0]["id"], ids[1199].as_str());
 }
 
 #[test]
@@ -4854,4 +5478,67 @@ fn imported_package_colliding_ids_open_graph_with_unique_nodes() {
         .map(|n| n["id"].as_str().unwrap())
         .collect();
     assert_eq!(global_ids.len(), global_nodes.len());
+
+    // Bounded scene and paged node list must preserve collision-safe IDs.
+    let scene = dispatch(
+        &vault,
+        "graph.scene",
+        &json!({
+            "scope": "project",
+            "project_id": imported.project.id,
+            "max_nodes": 50
+        }),
+    );
+    assert_eq!(scene["ok"], true, "{scene}");
+    let scene_nodes = scene["data"]["nodes"].as_array().unwrap();
+    let scene_ids: std::collections::HashSet<&str> = scene_nodes
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(scene_ids.len(), scene_nodes.len());
+    assert!(scene_ids.contains("proj_collide"));
+    assert!(scene_ids.contains("graph_canvas"));
+    assert!(scene_ids.contains("selected_node"));
+    let scene_project = scene_nodes
+        .iter()
+        .find(|n| n["type"] == "project")
+        .expect("scene project node");
+    let scene_project_id = scene_project["id"].as_str().unwrap();
+    assert_ne!(scene_project_id, imported.project.id);
+    for edge in scene["data"]["edges"].as_array().unwrap() {
+        assert!(scene_ids.contains(edge["from"].as_str().unwrap()));
+        assert!(scene_ids.contains(edge["to"].as_str().unwrap()));
+    }
+    let focus_scene = dispatch(
+        &vault,
+        "graph.scene",
+        &json!({
+            "scope": "project",
+            "project_id": imported.project.id,
+            "selected_id": "selected_node",
+            "focus_selected": true
+        }),
+    );
+    assert_eq!(focus_scene["ok"], true, "{focus_scene}");
+    assert!(focus_scene["data"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["id"] == "selected_node"));
+    let page = dispatch(
+        &vault,
+        "graph.nodes",
+        &json!({"scope": "project", "project_id": imported.project.id, "limit": 50}),
+    );
+    assert_eq!(page["ok"], true, "{page}");
+    let page_ids: std::collections::HashSet<&str> = page["data"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(page_ids.len(), 3);
+    assert!(page_ids.contains("proj_collide"));
+    assert!(page_ids.contains("graph_canvas"));
+    assert!(page_ids.contains("selected_node"));
 }

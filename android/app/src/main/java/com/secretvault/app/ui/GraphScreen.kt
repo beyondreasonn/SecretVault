@@ -47,6 +47,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +72,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import com.secretvault.app.data.ApiException
 import com.secretvault.app.data.OperationProgress
@@ -214,46 +218,62 @@ private data class GGraph(
     val edges: List<GEdge>,
     val truncated: Boolean,
     val totalNodes: Int,
+    val totalEdges: Int,
+    val visibleNodes: Int,
+    val visibleEdges: Int,
+    val sampled: Boolean,
+    val detail: String,
     val layout: String,
 )
 
-private fun parseGraph(g: JSONObject): GGraph {
-    val nodes = ArrayList<GNode>()
-    val rawNodes = g.arr("nodes").objects()
-    nodes.ensureCapacity(rawNodes.size)
-    val idSet = HashSet<String>(rawNodes.size * 2)
-    for (o in rawNodes) {
-        val id = o.str("id")
-        if (id.isBlank() || !idSet.add(id)) continue
-        val type = o.str("type", "memory").ifBlank { "memory" }
-        val layer = if (o.isNull("layer")) null else o.str("layer")
-        val kind = if (o.isNull("kind")) "" else o.str("kind")
-        val label = o.str("label", "Untitled").ifBlank { "Untitled" }
-        val isMemory = (type == "memory" || type == "decision" || type == "document") &&
-            !id.startsWith("entity:") && layer != null
-        val weight = finiteFloat(o.optDouble("weight", 0.0), 0f, 0f..2f)
-        nodes.add(
-            GNode(
-                id = id,
-                label = label,
-                labelShort = label.take(16),
-                labelLong = label.take(24),
-                type = type,
-                kind = kind,
-                layer = layer,
-                weight = weight,
-                inferred = o.optBoolean("inferred", false),
-                locked = o.optBoolean("locked", false),
-                openable = isMemory && !layer.isNullOrBlank(),
-                memory = isMemory,
-                search = "$label $type $kind".lowercase(),
-                x = finiteFloat(o.optDouble("x", 0.0), 0f, -1f..1f),
-                y = finiteFloat(o.optDouble("y", 0.0), 0f, -1f..1f),
-                degree = o.optInt("degree", 0).coerceAtLeast(0),
-                lod = o.str("lod", "medium").ifBlank { "medium" },
-            ),
-        )
+private fun parseGraphNode(o: JSONObject): GNode? {
+    val id = o.str("id")
+    if (id.isBlank()) return null
+    val type = o.str("type", "memory").ifBlank { "memory" }
+    val layer = if (o.isNull("layer")) null else o.str("layer")
+    val kind = if (o.isNull("kind")) "" else o.str("kind")
+    val label = o.str("label", "Untitled").ifBlank { "Untitled" }
+    val derivedMemory = (type == "memory" || type == "decision" || type == "document") &&
+        !id.startsWith("entity:") && layer != null
+    val memory = if (o.has("memory")) o.optBoolean("memory", derivedMemory) else derivedMemory
+    val derivedOpenable = memory && !layer.isNullOrBlank()
+    val openable = if (o.has("openable")) o.optBoolean("openable", derivedOpenable) else derivedOpenable
+    val weight = finiteFloat(o.optDouble("weight", 0.0), 0f, 0f..2f)
+    return GNode(
+        id = id,
+        label = label,
+        labelShort = label.take(16),
+        labelLong = label.take(24),
+        type = type,
+        kind = kind,
+        layer = layer,
+        weight = weight,
+        inferred = o.optBoolean("inferred", false),
+        locked = o.optBoolean("locked", false),
+        openable = openable,
+        memory = memory,
+        search = "$label $type $kind".lowercase(),
+        x = finiteFloat(o.optDouble("x", 0.0), 0f, -1f..1f),
+        y = finiteFloat(o.optDouble("y", 0.0), 0f, -1f..1f),
+        degree = o.optInt("degree", 0).coerceAtLeast(0),
+        lod = o.str("lod", "medium").ifBlank { "medium" },
+    )
+}
+
+private fun parseGraphNodes(raw: JSONArray): List<GNode> {
+    val nodes = ArrayList<GNode>(raw.length())
+    val seen = HashSet<String>(raw.length() * 2)
+    for (i in 0 until raw.length()) {
+        val node = raw.optJSONObject(i)?.let(::parseGraphNode) ?: continue
+        if (seen.add(node.id)) nodes.add(node)
     }
+    return nodes
+}
+
+private fun parseGraph(g: JSONObject): GGraph {
+    val nodes = parseGraphNodes(g.arr("nodes"))
+    val idSet = HashSet<String>(nodes.size * 2)
+    nodes.forEach { idSet.add(it.id) }
     val edges = ArrayList<GEdge>()
     val edgeKeys = HashSet<String>()
     for (o in g.arr("edges").objects()) {
@@ -262,7 +282,7 @@ private fun parseGraph(g: JSONObject): GGraph {
         if (from !in idSet || to !in idSet || from == to) continue
         val relation = o.str("relation")
         val inferred = o.optBoolean("inferred", false)
-        val belongsTo = relation == "belongs_to"
+        val belongsTo = o.optBoolean("belongs_to", relation == "belongs_to")
         if (!edgeKeys.add("$from\u0000$to\u0000$relation\u0000$inferred\u0000$belongsTo")) continue
         edges.add(
             GEdge(
@@ -280,8 +300,55 @@ private fun parseGraph(g: JSONObject): GGraph {
         edges = edges,
         truncated = g.optBoolean("truncated", false),
         totalNodes = g.optInt("total_nodes", nodes.size).coerceAtLeast(0),
+        totalEdges = g.optInt("total_edges", edges.size).coerceAtLeast(0),
+        visibleNodes = g.optInt("visible_nodes", nodes.size).coerceAtLeast(0),
+        visibleEdges = g.optInt("visible_edges", edges.size).coerceAtLeast(0),
+        sampled = g.optBoolean("sampled", false),
+        detail = g.str("detail", "overview").ifBlank { "overview" },
         layout = g.str("layout", "force").takeIf { it in GRAPH_LAYOUTS } ?: "force",
     )
+}
+
+private fun graphSceneArgs(
+    baseArgs: JSONObject,
+    hiddenTypes: Set<String>,
+    search: String,
+    selectedId: String?,
+    focusSelected: Boolean,
+    viewport: List<Double>?,
+    forceRefresh: Boolean,
+): JSONObject {
+    val args = JSONObject(baseArgs.toString())
+        .put("include_sensitive", false)
+        .put("include_locked", false)
+        .put("hidden_types", JSONArray(hiddenTypes.toList()))
+        .put("query", search.trim())
+        .put("focus_selected", focusSelected)
+        .put("force_refresh", forceRefresh)
+    if (!selectedId.isNullOrBlank()) args.put("selected_id", selectedId)
+    if (viewport != null && viewport.size == 4) args.put("viewport", JSONArray(viewport))
+    return args
+}
+
+private fun graphNodePageArgs(
+    baseArgs: JSONObject,
+    hiddenTypes: Set<String>,
+    search: String,
+    selectedId: String?,
+    focusSelected: Boolean,
+    offset: Int,
+    limit: Int,
+): JSONObject {
+    val args = JSONObject(baseArgs.toString())
+        .put("include_sensitive", false)
+        .put("include_locked", false)
+        .put("hidden_types", JSONArray(hiddenTypes.toList()))
+        .put("query", search.trim())
+        .put("focus_selected", focusSelected)
+        .put("offset", offset.coerceAtLeast(0))
+        .put("limit", limit.coerceIn(1, 100))
+    if (!selectedId.isNullOrBlank()) args.put("selected_id", selectedId)
+    return args
 }
 
 /** View transform kept in one observable holder, read only in draw/pointer scopes. */
@@ -293,6 +360,29 @@ private class GraphViewState {
     fun reset() {
         zoom = 1f
         pan = Offset.Zero
+    }
+
+    /** Normalized graph-space viewport, or null for the unzoomed overview. */
+    fun viewportOrNull(): List<Double>? {
+        val size = canvasSize
+        val w = size.width.toFloat()
+        val h = size.height.toFloat()
+        if (w <= 0f || h <= 0f) return null
+        if (zoom <= 1.02f && pan.x * pan.x + pan.y * pan.y <= 144f) return null
+        val baseR = min(w, h) * 0.38f * zoom
+        if (baseR <= 0f) return null
+        val cx = w / 2f + pan.x
+        val cy = h / 2f + pan.y
+        fun q(value: Float): Double {
+            val clamped = value.toDouble().coerceIn(-1.0, 1.0)
+            return (clamped * 10000.0).roundToInt() / 10000.0
+        }
+        return listOf(
+            q((0f - cx) / baseR),
+            q((0f - cy) / baseR),
+            q((w - cx) / baseR),
+            q((h - cy) / baseR),
+        )
     }
 }
 
@@ -312,22 +402,33 @@ fun GraphScreen(
     onOpenGlobalGraph: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
-    val runner = remember { ActionRunner(scope) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var prefError by remember { mutableStateOf<String?>(null) }
-    var graph by remember { mutableStateOf<JSONObject?>(null) }
+    var memoryError by remember { mutableStateOf<String?>(null) }
+    var scene by remember { mutableStateOf<GGraph?>(null) }
+    var sceneUpdating by remember { mutableStateOf(false) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var prefs by remember { mutableStateOf(GraphPrefs()) }
     var persistedPrefs by remember { mutableStateOf(GraphPrefs()) }
     var prefsReady by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    var searchQuery by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
     var showAppearance by remember { mutableStateOf(false) }
     var focusSelected by remember { mutableStateOf(false) }
     var renderedLayout by remember { mutableStateOf("force") }
     var progress by remember { mutableStateOf<OperationProgress?>(null) }
     var activeOpId by remember { mutableStateOf<String?>(null) }
+    var viewport by remember { mutableStateOf<List<Double>?>(null) }
+    var layoutNonce by remember { mutableStateOf(0) }
+    var refreshNonce by remember { mutableStateOf(0) }
+    var retryNonce by remember { mutableStateOf(0) }
+    var appliedRefreshNonce by remember { mutableStateOf(0) }
+    var memoryNodes by remember { mutableStateOf<List<GNode>>(emptyList()) }
+    var memoryTotal by remember { mutableStateOf(0) }
+    var memoryHasMore by remember { mutableStateOf(false) }
+    var memoryLoadingMore by remember { mutableStateOf(false) }
+    val memoryToken = remember { intArrayOf(0) }
 
     val baseArgs = remember(projectId) {
         JSONObject().apply {
@@ -338,50 +439,225 @@ fun GraphScreen(
             }
         }
     }
-
-    fun load() {
-        if (activeOpId != null) return
-        runner.run({ loading = it }, { error = it }) {
-            prefsReady = false
-            val opId = repo.newOperationId("graph")
-            activeOpId = opId
-            val graphArgs = JSONObject(baseArgs.toString())
-                .put("include_sensitive", false)
-                .put("include_locked", false)
-            try {
-                val loadedGraph = repo.callTracked("graph", graphArgs, opId) { p -> progress = p }
-                val prefRes = repo.call("graph.preferences.get", JSONObject(baseArgs.toString()))
-                val loadedPrefs = GraphPrefs.fromJson(prefRes.obj("preferences"))
-                persistedPrefs = loadedPrefs
-                prefs = loadedPrefs
-                graph = loadedGraph
-                renderedLayout = loadedGraph.str("layout", loadedPrefs.layout)
-                prefsReady = true
-            } catch (e: ApiException) {
-                if (e.code == "cancelled") {
-                    error = "Graph generation cancelled."
-                } else {
-                    throw e
-                }
-            } finally {
-                progress = null
-                activeOpId = null
-            }
-        }
-    }
+    val hasScene = scene != null
+    val focusSelectionKey = if (focusSelected) selectedId else null
 
     LaunchedEffect(projectId) {
+        activeOpId?.let { repo.cancelOperationAsync(it) }
+        activeOpId = null
+        memoryToken[0]++
         selectedId = null
-        query = ""
+        searchQuery = ""
         showSearch = false
         showAppearance = false
         focusSelected = false
-        graph = null
+        scene = null
+        sceneUpdating = false
+        loading = true
         error = null
         prefError = null
+        memoryError = null
+        progress = null
         prefs = GraphPrefs()
         persistedPrefs = GraphPrefs()
-        load()
+        prefsReady = false
+        renderedLayout = "force"
+        viewport = null
+        memoryNodes = emptyList()
+        memoryTotal = 0
+        memoryHasMore = false
+        memoryLoadingMore = false
+    }
+
+    // Preferences are loaded once per scope before the first scene request so
+    // hidden types and the persisted layout are applied by Rust immediately.
+    LaunchedEffect(projectId, retryNonce) {
+        if (prefsReady) return@LaunchedEffect
+        loading = true
+        error = null
+        prefError = null
+        try {
+            val prefRes = repo.call("graph.preferences.get", JSONObject(baseArgs.toString()))
+            val loadedPrefs = GraphPrefs.fromJson(prefRes.obj("preferences"))
+            persistedPrefs = loadedPrefs
+            prefs = loadedPrefs
+            renderedLayout = loadedPrefs.layout
+            prefsReady = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.message ?: "Could not load graph preferences"
+            loading = false
+        }
+    }
+
+    // Bounded Rust scene requests: viewport/LOD/filter sampling happens in Rust
+    // and only the small render packet crosses JNI. Superseded requests cancel
+    // their Rust operation instead of silently drawing stale results.
+    LaunchedEffect(
+        projectId,
+        prefsReady,
+        prefs.hiddenTypes,
+        searchQuery,
+        focusSelected,
+        focusSelectionKey,
+        viewport,
+        layoutNonce,
+        refreshNonce,
+        retryNonce,
+    ) {
+        if (!prefsReady) return@LaunchedEffect
+        val initial = scene == null
+        if (!initial) {
+            delay(110)
+            sceneUpdating = true
+        }
+        val forceRefresh = refreshNonce != appliedRefreshNonce
+        if (forceRefresh) appliedRefreshNonce = refreshNonce
+        val opId = repo.newOperationId("graph_scene")
+        activeOpId = opId
+        if (initial) {
+            loading = true
+            error = null
+            progress = null
+        }
+        var completed = false
+        try {
+            val args = graphSceneArgs(
+                baseArgs = baseArgs,
+                hiddenTypes = prefs.hiddenTypes,
+                search = searchQuery,
+                selectedId = selectedId,
+                focusSelected = focusSelected,
+                viewport = viewport,
+                forceRefresh = forceRefresh,
+            )
+            val loaded = repo.callTracked("graph.scene", args, opId) { p ->
+                if (initial && activeOpId == opId) progress = p
+            }
+            val parsedScene = parseGraph(loaded)
+            if (activeOpId == opId) {
+                val viewportMiss = parsedScene.nodes.isEmpty() &&
+                    parsedScene.visibleNodes == 0 &&
+                    viewport != null &&
+                    scene?.nodes?.isNotEmpty() == true &&
+                    searchQuery.isBlank() &&
+                    !focusSelected &&
+                    prefs.hiddenTypes.isEmpty()
+                if (!viewportMiss) {
+                    scene = parsedScene
+                    renderedLayout = parsedScene.layout
+                    error = null
+                    if (parsedScene.nodes.isEmpty() && viewport != null) viewport = null
+                }
+            }
+            completed = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            if (activeOpId == opId) {
+                error = when {
+                    e.code == "cancelled" && initial -> "Graph generation cancelled."
+                    e.code == "cancelled" -> null
+                    else -> e.message ?: "Could not load graph"
+                }
+            }
+        } catch (e: Exception) {
+            if (activeOpId == opId) error = e.message ?: "Could not load graph"
+        } finally {
+            if (activeOpId == opId) {
+                activeOpId = null
+                sceneUpdating = false
+                if (initial) {
+                    loading = false
+                    progress = null
+                }
+            }
+            if (!completed) repo.cancelOperationAsync(opId)
+        }
+    }
+
+    // Lazily fetched first page of accessible memories under the graph.
+    LaunchedEffect(
+        hasScene,
+        projectId,
+        prefsReady,
+        prefs.hiddenTypes,
+        searchQuery,
+        focusSelected,
+        focusSelectionKey,
+        retryNonce,
+        refreshNonce,
+    ) {
+        if (!prefsReady || !hasScene) return@LaunchedEffect
+        val token = ++memoryToken[0]
+        memoryLoadingMore = false
+        memoryNodes = emptyList()
+        memoryTotal = 0
+        memoryHasMore = false
+        memoryError = null
+        if (searchQuery.isNotBlank()) delay(120)
+        try {
+            val page = repo.call(
+                "graph.nodes",
+                graphNodePageArgs(
+                    baseArgs = baseArgs,
+                    hiddenTypes = prefs.hiddenTypes,
+                    search = searchQuery,
+                    selectedId = selectedId,
+                    focusSelected = focusSelected,
+                    offset = 0,
+                    limit = 50,
+                ),
+            )
+            if (token != memoryToken[0]) return@LaunchedEffect
+            val loaded = parseGraphNodes(page.arr("nodes"))
+            memoryNodes = loaded
+            memoryTotal = page.optInt("total", loaded.size).coerceAtLeast(0)
+            memoryHasMore = page.optBoolean("has_more", loaded.size < memoryTotal)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (token == memoryToken[0]) memoryError = e.message ?: "Could not load memories"
+        }
+    }
+
+    fun loadMoreMemories() {
+        if (!memoryHasMore || memoryLoadingMore) return
+        val token = memoryToken[0]
+        val offset = memoryNodes.size
+        memoryLoadingMore = true
+        memoryError = null
+        scope.launch {
+            try {
+                val page = repo.call(
+                    "graph.nodes",
+                    graphNodePageArgs(
+                        baseArgs = baseArgs,
+                        hiddenTypes = prefs.hiddenTypes,
+                        search = searchQuery,
+                        selectedId = selectedId,
+                        focusSelected = focusSelected,
+                        offset = offset,
+                        limit = 50,
+                    ),
+                )
+                if (token != memoryToken[0]) return@launch
+                val more = parseGraphNodes(page.arr("nodes"))
+                val seen = HashSet<String>(memoryNodes.size * 2 + more.size)
+                memoryNodes.forEach { seen.add(it.id) }
+                val additions = more.filter { seen.add(it.id) }
+                memoryNodes = memoryNodes + additions
+                memoryTotal = page.optInt("total", memoryTotal).coerceAtLeast(0)
+                memoryHasMore = page.optBoolean("has_more", false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (token == memoryToken[0]) memoryError = e.message ?: "Could not load more memories"
+            } finally {
+                if (token == memoryToken[0]) memoryLoadingMore = false
+            }
+        }
     }
 
     // Persist presentation preferences through Rust after brief debounce.
@@ -394,78 +670,40 @@ fun GraphScreen(
             persistedPrefs = prefs
             prefError = null
             if (prefs.layout != renderedLayout) {
-                load()
+                layoutNonce++
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             prefError = e.message ?: "Could not save graph preferences"
         }
     }
 
-    val parsed = remember(graph) { graph?.let { parseGraph(it) } }
+    val parsed = scene
     val isProjectScope = !projectId.isNullOrBlank()
+    val filtersActive = searchQuery.isNotBlank() ||
+        prefs.hiddenTypes.isNotEmpty() ||
+        (focusSelected && selectedId != null)
 
-    val typeFiltered = remember(parsed, prefs.hiddenTypes) {
-        val source = parsed ?: GGraph("", emptyList(), emptyList(), false, 0, "force")
-        val nodes = source.nodes.filter { it.type !in prefs.hiddenTypes }
-        val ids = HashSet<String>(nodes.size * 2)
-        nodes.forEach { ids.add(it.id) }
-        val edges = source.edges.filter { it.from in ids && it.to in ids }
-        nodes to edges
-    }
-    val typeNodes = typeFiltered.first
-    val typeEdges = typeFiltered.second
-
-    val relatedIds = remember(typeEdges, selectedId) {
+    val relatedIds = remember(parsed?.edges, selectedId) {
         val sel = selectedId
         if (sel == null) {
             emptySet()
         } else {
             val out = HashSet<String>()
             out.add(sel)
-            typeEdges.forEach { e ->
+            parsed?.edges?.forEach { e ->
                 if (e.from == sel) out.add(e.to)
                 if (e.to == sel) out.add(e.from)
             }
             out
         }
     }
-
-    val visibleNodes = remember(typeNodes, query, focusSelected, selectedId, relatedIds) {
-        val q = query.trim().lowercase()
-        val focus = focusSelected && selectedId != null
-        typeNodes.filter { n ->
-            (!focus || n.id in relatedIds) && (q.isEmpty() || n.search.contains(q))
-        }
+    val typeColors = remember(prefs) {
+        GRAPH_TYPES.associateWith { nodeColor(it, prefs) }
     }
-    val visibleIds = remember(visibleNodes) {
-        val ids = HashSet<String>(visibleNodes.size * 2)
-        visibleNodes.forEach { ids.add(it.id) }
-        ids
-    }
-    val visibleEdges = remember(typeEdges, visibleIds, focusSelected, selectedId) {
-        val sel = selectedId
-        val focus = focusSelected && sel != null
-        typeEdges.filter { e ->
-            e.from in visibleIds && e.to in visibleIds &&
-                (!focus || e.from == sel || e.to == sel)
-        }
-    }
-    // Coordinates are computed and persisted by Rust; filters only select a
-    // subset, so nodes never jump when searching or toggling types.
-    val positions = remember(visibleNodes) {
-        val map = HashMap<String, Offset>(visibleNodes.size * 2)
-        visibleNodes.forEach { n -> map[n.id] = Offset(n.x, n.y) }
-        map
-    }
-    val typeColors = remember(parsed, prefs) {
-        val types = LinkedHashSet<String>()
-        types.addAll(GRAPH_TYPES)
-        parsed?.nodes?.forEach { types.add(it.type) }
-        types.associateWith { nodeColor(it, prefs) }
-    }
-    val memoryNodes = remember(visibleNodes) { visibleNodes.filter { it.memory } }
-    val selectedNode = remember(visibleNodes, selectedId) {
-        selectedId?.let { id -> visibleNodes.firstOrNull { it.id == id } }
+    val selectedNode = remember(parsed, selectedId) {
+        selectedId?.let { id -> parsed?.nodes?.firstOrNull { it.id == id } }
     }
 
     val title = if (isProjectScope) {
@@ -475,8 +713,10 @@ fun GraphScreen(
     }
     val subtitle = if (isProjectScope) "Isolated project graph" else "All projects overview"
 
-    LaunchedEffect(selectedId, visibleNodes) {
-        if (selectedId != null && visibleNodes.none { it.id == selectedId }) {
+    LaunchedEffect(scene, selectedId) {
+        val current = scene
+        val sel = selectedId
+        if (current != null && sel != null && current.nodes.none { it.id == sel }) {
             selectedId = null
             focusSelected = false
         }
@@ -494,13 +734,17 @@ fun GraphScreen(
                 contentDescription = if (showSearch) "Close graph search" else "Search graph",
                 onClick = {
                     showSearch = !showSearch
-                    if (!showSearch) query = ""
+                    if (!showSearch) searchQuery = ""
                 },
             )
             SvGlassIconButton(
                 icon = SvIcons.refresh,
                 contentDescription = "Refresh graph",
-                onClick = { load() },
+                onClick = {
+                    error = null
+                    memoryError = null
+                    refreshNonce++
+                },
             )
         },
     ) { padding ->
@@ -512,9 +756,10 @@ fun GraphScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item {
-                ErrorBanner(error ?: prefError) {
-                    if (error != null) error = null
+                ErrorBanner(error ?: prefError ?: memoryError) {
+                    error = null
                     prefError = null
+                    memoryError = null
                 }
                 if (parsed == null && loading) {
                     OperationProgressCard(
@@ -532,30 +777,49 @@ fun GraphScreen(
                     }
                 } else if (parsed == null && error != null) {
                     Spacer(Modifier.height(4.dp))
-                    PrimaryButton("Try again", Modifier.fillMaxWidth(), onClick = { load() })
+                    PrimaryButton("Try again", Modifier.fillMaxWidth(), onClick = {
+                        error = null
+                        retryNonce++
+                    })
                 }
             }
 
             if (parsed != null) {
                 if (parsed.nodes.isEmpty()) {
                     item {
-                        EmptyState(
-                            title = if (isProjectScope) "No memories in this project yet" else "Nothing to graph yet",
-                            detail = if (isProjectScope) "Assign a memory to this project to populate its isolated graph."
-                            else "Capture a memory from Home to start the graph.",
-                            icon = SvIcons.graph,
-                        )
+                        if (filtersActive) {
+                            EmptyState(
+                                title = "No matching nodes",
+                                detail = "Adjust the search or type filters to see nodes.",
+                                icon = SvIcons.graph,
+                                action = {
+                                    SecondaryButton("Clear filters") {
+                                        searchQuery = ""
+                                        focusSelected = false
+                                        viewport = null
+                                        applyPrefs(prefs.copy(hiddenTypes = emptySet()))
+                                    }
+                                },
+                            )
+                        } else {
+                            EmptyState(
+                                title = if (isProjectScope) "No memories in this project yet" else "Nothing to graph yet",
+                                detail = if (isProjectScope) "Assign a memory to this project to populate its isolated graph."
+                                else "Capture a memory from Home to start the graph.",
+                                icon = SvIcons.graph,
+                            )
+                        }
                     }
                 } else {
                     item {
                         if (showSearch) {
                             SvTextField(
-                                value = query,
-                                onValueChange = { query = it },
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
                                 label = "Search graph",
                                 leadingIcon = SvIcons.search,
-                                trailingIcon = if (query.isNotBlank()) {
-                                    { SmallActionLabel("Clear", color = VioletBright) { query = "" } }
+                                trailingIcon = if (searchQuery.isNotBlank()) {
+                                    { SmallActionLabel("Clear", color = VioletBright) { searchQuery = "" } }
                                 } else null,
                             )
                             Spacer(Modifier.height(6.dp))
@@ -581,77 +845,78 @@ fun GraphScreen(
                         }
                     }
 
-                    if (visibleNodes.isEmpty()) {
-                        item {
-                            EmptyState(
-                                title = "No matching nodes",
-                                detail = "Adjust the search or type filters to see nodes.",
-                                icon = SvIcons.graph,
-                                action = {
-                                    SecondaryButton("Clear filters") {
-                                        query = ""
-                                        focusSelected = false
-                                        applyPrefs(prefs.copy(hiddenTypes = emptySet()))
-                                    }
+                    item(key = "graph:canvas") {
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            val canvasHeight = maxWidth.coerceIn(280.dp, 440.dp)
+                            GraphCanvas(
+                                nodes = parsed.nodes,
+                                edges = parsed.edges,
+                                prefs = prefs,
+                                typeColors = typeColors,
+                                selectedId = selectedId,
+                                relatedIds = relatedIds,
+                                onSelect = { id ->
+                                    selectedId = id
+                                    if (id == null) focusSelected = false
                                 },
+                                onOpenAppearance = { showAppearance = true },
+                                onViewportChange = { viewport = it },
+                                truncated = parsed.truncated,
+                                totalNodes = parsed.totalNodes,
+                                sampled = parsed.sampled,
+                                visibleNodes = parsed.visibleNodes,
+                                visibleEdges = parsed.visibleEdges,
+                                updating = sceneUpdating,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(canvasHeight)
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(graphBackground(prefs))
+                                    .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(22.dp)),
                             )
-                        }
-                    } else {
-                        item(key = "graph:canvas") {
-                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                                val canvasHeight = maxWidth.coerceIn(280.dp, 440.dp)
-                                GraphCanvas(
-                                    nodes = visibleNodes,
-                                    edges = visibleEdges,
-                                    positions = positions,
-                                    prefs = prefs,
-                                    typeColors = typeColors,
-                                    selectedId = selectedId,
-                                    relatedIds = relatedIds,
-                                    onSelect = { id ->
-                                        selectedId = id
-                                        if (id == null) focusSelected = false
-                                    },
-                                    onOpenAppearance = { showAppearance = true },
-                                    truncated = parsed.truncated,
-                                    totalNodes = parsed.totalNodes,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(canvasHeight)
-                                        .clip(RoundedCornerShape(22.dp))
-                                        .background(graphBackground(prefs))
-                                        .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(22.dp)),
-                                )
-                            }
-                        }
-
-                        if (selectedNode != null) {
-                            item(key = "graph:selected") {
-                                SelectedNodeCard(
-                                    node = selectedNode,
-                                    accent = typeColors[selectedNode.type] ?: Violet,
-                                    onOpenMemory = onOpenMemory,
-                                    onClear = {
-                                        selectedId = null
-                                        focusSelected = false
-                                    },
-                                    focusSelected = focusSelected,
-                                    onToggleFocus = { focusSelected = !focusSelected },
-                                )
-                            }
                         }
                     }
 
-                    if (memoryNodes.isNotEmpty()) {
-                        item {
-                            SectionHeader("Memories · ${memoryNodes.size}")
-                        }
-                        items(memoryNodes, key = { "graph:memory:${it.id}" }) { n ->
-                            MemoryNodeRow(
-                                node = n,
-                                accent = typeColors[n.type] ?: Violet,
-                                onClick = { onOpenMemory(n.id) },
+                    if (selectedNode != null) {
+                        item(key = "graph:selected") {
+                            SelectedNodeCard(
+                                node = selectedNode,
+                                accent = typeColors[selectedNode.type] ?: Violet,
+                                onOpenMemory = onOpenMemory,
+                                onClear = {
+                                    selectedId = null
+                                    focusSelected = false
+                                },
+                                focusSelected = focusSelected,
+                                onToggleFocus = { focusSelected = !focusSelected },
                             )
+                        }
+                    }
+                }
+
+                if (memoryNodes.isNotEmpty() || memoryTotal > 0) {
+                    item(key = "graph:memories:header") {
+                        SectionHeader("Memories · $memoryTotal")
+                    }
+                    items(memoryNodes, key = { "graph:memory:${it.id}" }) { n ->
+                        MemoryNodeRow(
+                            node = n,
+                            accent = typeColors[n.type] ?: Violet,
+                            onClick = { onOpenMemory(n.id) },
+                        )
+                    }
+                    if (memoryHasMore || memoryLoadingMore) {
+                        item(key = "graph:memories:more") {
+                            if (memoryLoadingMore) {
+                                LoadingRow("Loading memories…")
+                            } else {
+                                LaunchedEffect(Unit) { loadMoreMemories() }
+                                SecondaryButton(
+                                    text = "Load more memories",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { loadMoreMemories() },
+                                )
+                            }
                         }
                     }
                 }
@@ -672,7 +937,10 @@ fun GraphScreen(
                         title = if (isProjectScope) "Project graph unavailable" else "Graph unavailable",
                         detail = "Refresh to reload from the encrypted vault.",
                         icon = SvIcons.graph,
-                        action = { PrimaryButton("Reload graph", onClick = { load() }) },
+                        action = { PrimaryButton("Reload graph", onClick = {
+                            error = null
+                            retryNonce++
+                        }) },
                     )
                 }
             }
@@ -692,21 +960,41 @@ fun GraphScreen(
 private fun GraphCanvas(
     nodes: List<GNode>,
     edges: List<GEdge>,
-    positions: Map<String, Offset>,
     prefs: GraphPrefs,
     typeColors: Map<String, Color>,
     selectedId: String?,
     relatedIds: Set<String>,
     onSelect: (String?) -> Unit,
     onOpenAppearance: () -> Unit,
+    onViewportChange: (List<Double>?) -> Unit,
     truncated: Boolean,
     totalNodes: Int,
+    sampled: Boolean,
+    visibleNodes: Int,
+    visibleEdges: Int,
+    updating: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val view = remember { GraphViewState() }
     val density = LocalDensity.current
     val hitSlop = with(density) { 20.dp.toPx() }
     val currentOnSelect by rememberUpdatedState(onSelect)
+    val currentOnViewportChange by rememberUpdatedState(onViewportChange)
+    val nodeById = remember(nodes) {
+        val map = HashMap<String, GNode>(nodes.size * 2)
+        nodes.forEach { map[it.id] = it }
+        map
+    }
+    // Report a debounced normalized viewport after pan/zoom settles so Rust can
+    // fetch only the visible part of large graphs without gesture-time JNI churn.
+    LaunchedEffect(view) {
+        snapshotFlow { view.viewportOrNull() }
+            .distinctUntilChanged()
+            .collectLatest { vp ->
+                delay(160)
+                currentOnViewportChange(vp)
+            }
+    }
     val effectiveAnimate = prefs.animate && !LocalAppSettings.current.reduceMotion && selectedId != null
     val pulseState = rememberPulseState(effectiveAnimate)
     val edgeBaseColor = edgeColor(prefs)
@@ -748,7 +1036,7 @@ private fun GraphCanvas(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(nodes, positions, prefs.nodeSize) {
+                .pointerInput(nodes, prefs.nodeSize) {
                     detectTapGestures { tap ->
                         val size = view.canvasSize
                         val w = size.width.toFloat()
@@ -760,9 +1048,8 @@ private fun GraphCanvas(
                             var bestId: String? = null
                             var bestDist = Float.MAX_VALUE
                             for (n in nodes) {
-                                val p = positions[n.id] ?: continue
-                                val px = cx + p.x * baseR
-                                val py = cy + p.y * baseR
+                                val px = cx + n.x * baseR
+                                val py = cy + n.y * baseR
                                 val nodeR = with(density) {
                                     ((if (n.type == "project") 10.5f else 5.2f + n.weight * 2.4f).dp * prefs.nodeSize).toPx()
                                 }
@@ -839,8 +1126,8 @@ private fun GraphCanvas(
             }
 
             fun point(id: String): Offset? {
-                val p = positions[id] ?: return null
-                return Offset(center.x + p.x * baseR, center.y + p.y * baseR)
+                val n = nodeById[id] ?: return null
+                return Offset(center.x + n.x * baseR, center.y + n.y * baseR)
             }
             val cullPad = 72.dp.toPx()
             val viewLeft = -cullPad
@@ -1017,16 +1304,29 @@ private fun GraphCanvas(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val nodeSummary = if (sampled) "${nodes.size} of $visibleNodes nodes" else "${nodes.size} nodes"
+            val edgeSummary = if (sampled && edges.size < visibleEdges) {
+                "${edges.size} of $visibleEdges links"
+            } else {
+                "${edges.size} links"
+            }
             Text(
-                "${nodes.size} nodes · ${edges.size} links",
+                "$nodeSummary · $edgeSummary",
                 style = MaterialTheme.typography.labelSmall,
                 color = labelColor,
             )
-            if (truncated && totalNodes > nodes.size) {
+            if (sampled || (truncated && totalNodes > nodes.size)) {
                 Text(
-                    "capped",
+                    if (sampled) "sampled" else "capped",
                     style = MaterialTheme.typography.labelSmall,
                     color = Amber,
+                )
+            }
+            if (updating) {
+                Text(
+                    "updating",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = labelColor.copy(alpha = 0.72f),
                 )
             }
         }

@@ -1,6 +1,7 @@
 //! Knowledge graph, project context, relationship queries and source attribution.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 use rusqlite::{params, OptionalExtension};
@@ -22,6 +23,782 @@ const GRAPH_EDGE_STYLES: &[&str] = &["curved", "straight"];
 const GRAPH_NODE_TYPES: &[&str] = &[
     "project", "decision", "document", "concept", "person", "memory",
 ];
+
+const GRAPH_CACHE_BUDGET_BYTES: usize = 24 * 1024 * 1024;
+const GRAPH_GRID_DIM: usize = 32;
+const GRAPH_SCENE_DEFAULT_NODES: usize = 700;
+const GRAPH_SCENE_MAX_NODES: usize = 1200;
+const GRAPH_SCENE_DEFAULT_EDGES: usize = 1400;
+const GRAPH_SCENE_MAX_EDGES: usize = 2400;
+const GRAPH_NODE_PAGE_DEFAULT: usize = 50;
+const GRAPH_NODE_PAGE_MAX: usize = 100;
+const GRAPH_SELECTED_NEIGHBOR_RESERVE: usize = 16;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GraphCacheKey {
+    scope_key: String,
+    layout: String,
+    revision: u64,
+    include_sensitive: bool,
+    include_locked: bool,
+    limit: Option<usize>,
+}
+
+/// Single-entry graph snapshot cache owned by the vault. The snapshot keeps
+/// only compact Rust structures; Android receives bounded scene packets.
+pub(crate) struct GraphCacheEntry {
+    key: GraphCacheKey,
+    snapshot: Arc<GraphSnapshot>,
+}
+
+#[derive(Clone, Debug)]
+struct SnapshotNode {
+    id: String,
+    label: String,
+    node_type: String,
+    layer: Option<String>,
+    kind: Option<String>,
+    project_id: Option<String>,
+    weight: f64,
+    inferred: bool,
+    locked: bool,
+    x: f64,
+    y: f64,
+    degree: usize,
+    lod: String,
+    memory: bool,
+    openable: bool,
+    /// True for every row originating from the memories table (including
+    /// entity/concept/person memory kinds), used for relationship filtering.
+    raw_memory: bool,
+}
+
+#[derive(Clone, Debug)]
+struct SnapshotEdge {
+    id: String,
+    from: u32,
+    to: u32,
+    relation: String,
+    confirmed: bool,
+    inferred: bool,
+    weight: f64,
+}
+
+struct GraphSnapshot {
+    scope: String,
+    project_id: Option<String>,
+    project_name: Option<String>,
+    layout: String,
+    nodes: Vec<SnapshotNode>,
+    edges: Vec<SnapshotEdge>,
+    /// Node id -> index. Node ids are unique after collision reservation.
+    id_index: HashMap<String, u32>,
+    adj_start: Vec<u32>,
+    adj_edges: Vec<u32>,
+    total_nodes: usize,
+    total_edges: usize,
+    truncated: bool,
+    positions_persisted: bool,
+}
+
+fn validate_hidden_types(hidden: &[String]) -> Result<()> {
+    for kind in hidden {
+        if !GRAPH_NODE_TYPES.contains(&kind.as_str()) {
+            return Err(SvError::invalid(format!("unknown graph node type: {kind}")));
+        }
+    }
+    Ok(())
+}
+
+/// Fingerprints only graph-affecting tables (not audit/preferences/layout
+/// writes), so saving appearance/filter preferences or writing persisted
+/// coordinates does not force a full snapshot rebuild. Sums of revisions and
+/// entity association counts catch edits even when timestamps share a millis.
+type GraphRevisionRow = (
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    String,
+    i64,
+    i64,
+    i64,
+);
+
+fn graph_revision_conn(conn: &rusqlite::Connection) -> Result<u64> {
+    let values: GraphRevisionRow = conn.query_row(
+        "SELECT
+                (SELECT COUNT(*) FROM memories),
+                (SELECT COALESCE(MAX(updated_at),0) FROM memories),
+                (SELECT COALESCE(SUM(revision),0) FROM memories),
+                (SELECT COUNT(*) FROM projects),
+                (SELECT COALESCE(MAX(updated_at),0) FROM projects),
+                (SELECT COALESCE(SUM(revision),0) FROM projects),
+                (SELECT COUNT(*) FROM relationships),
+                (SELECT COALESCE(MAX(created_at),0) FROM relationships),
+                (SELECT COALESCE(SUM(confirmed),0) FROM relationships),
+                (SELECT COUNT(*) FROM memory_entities),
+                (SELECT COALESCE(MAX(memory_id),'') FROM memory_entities),
+                (SELECT COALESCE(SUM(entity_id),0) FROM memory_entities),
+                (SELECT COUNT(*) FROM entities),
+                (SELECT COALESCE(MAX(id),0) FROM entities)",
+        [],
+        |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+                r.get(11)?,
+                r.get(12)?,
+                r.get(13)?,
+            ))
+        },
+    )?;
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for value in [
+        values.0, values.1, values.2, values.3, values.4, values.5, values.6, values.7, values.8,
+        values.9, values.11, values.12, values.13,
+    ] {
+        for byte in (value as u64).to_le_bytes() {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    for byte in values.10.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    Ok(hash)
+}
+
+fn graph_grid_coord(value: f64, dim: usize) -> usize {
+    let clamped = if value.is_finite() {
+        value.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    let raw = (((clamped + 1.0) * 0.5) * dim as f64).floor() as isize;
+    raw.clamp(0, dim as isize - 1) as usize
+}
+
+/// Reserves a unique node id directly in the id index. Existing valid ids are
+/// kept verbatim; colliding ids get a stable numeric suffix.
+fn reserve_node_id(base: String, id_index: &mut HashMap<String, u32>, idx: u32) -> String {
+    if !id_index.contains_key(&base) {
+        let node_id = base;
+        id_index.insert(node_id.clone(), idx);
+        return node_id;
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{base}#{n}");
+        if !id_index.contains_key(&candidate) {
+            id_index.insert(candidate.clone(), idx);
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+fn normalize_scene_viewport(viewport: Option<[f64; 4]>) -> Option<[f64; 4]> {
+    let v = viewport?;
+    if !v.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    let min_x = v[0].min(v[2]).clamp(-1.0, 1.0);
+    let max_x = v[0].max(v[2]).clamp(-1.0, 1.0);
+    let min_y = v[1].min(v[3]).clamp(-1.0, 1.0);
+    let max_y = v[1].max(v[3]).clamp(-1.0, 1.0);
+    Some([min_x, min_y, max_x, max_y])
+}
+
+impl GraphSnapshot {
+    fn estimated_bytes(&self) -> usize {
+        let mut total = std::mem::size_of::<Self>();
+        total = total.saturating_add(
+            self.nodes
+                .capacity()
+                .saturating_mul(std::mem::size_of::<SnapshotNode>()),
+        );
+        for n in &self.nodes {
+            total = total
+                .saturating_add(n.id.capacity())
+                .saturating_add(n.label.capacity())
+                .saturating_add(n.node_type.capacity())
+                .saturating_add(n.layer.as_ref().map_or(0, String::capacity))
+                .saturating_add(n.kind.as_ref().map_or(0, String::capacity))
+                .saturating_add(n.project_id.as_ref().map_or(0, String::capacity))
+                .saturating_add(n.lod.capacity());
+        }
+        total = total.saturating_add(
+            self.edges
+                .capacity()
+                .saturating_mul(std::mem::size_of::<SnapshotEdge>()),
+        );
+        for e in &self.edges {
+            total = total
+                .saturating_add(e.id.capacity())
+                .saturating_add(e.relation.capacity());
+        }
+        total = total
+            .saturating_add(
+                self.id_index
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<(String, u32)>() + 16),
+            )
+            .saturating_add(
+                self.adj_start
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<u32>()),
+            )
+            .saturating_add(
+                self.adj_edges
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<u32>()),
+            );
+        total
+    }
+
+    fn to_knowledge_graph(&self) -> KnowledgeGraph {
+        KnowledgeGraph {
+            scope: self.scope.clone(),
+            project_id: self.project_id.clone(),
+            project_name: self.project_name.clone(),
+            nodes: self
+                .nodes
+                .iter()
+                .map(|n| GraphNode {
+                    id: n.id.clone(),
+                    label: n.label.clone(),
+                    node_type: n.node_type.clone(),
+                    layer: n.layer.clone(),
+                    kind: n.kind.clone(),
+                    project_id: n.project_id.clone(),
+                    weight: n.weight,
+                    inferred: n.inferred,
+                    locked: n.locked,
+                    x: n.x,
+                    y: n.y,
+                    degree: n.degree,
+                    lod: n.lod.clone(),
+                })
+                .collect(),
+            edges: self
+                .edges
+                .iter()
+                .map(|e| GraphEdge {
+                    id: e.id.clone(),
+                    from: self.nodes[e.from as usize].id.clone(),
+                    to: self.nodes[e.to as usize].id.clone(),
+                    relation: e.relation.clone(),
+                    confirmed: e.confirmed,
+                    inferred: e.inferred,
+                    weight: e.weight,
+                })
+                .collect(),
+            total_nodes: self.total_nodes,
+            total_edges: self.total_edges,
+            truncated: self.truncated,
+            layout: self.layout.clone(),
+            layout_ms: 0,
+            positions_persisted: self.positions_persisted,
+        }
+    }
+
+    fn selected_index(&self, selected_id: Option<&str>) -> Option<u32> {
+        let id = selected_id?.trim();
+        if id.is_empty() {
+            return None;
+        }
+        self.id_index.get(id).copied()
+    }
+
+    fn neighbor_indices(&self, idx: u32) -> Vec<u32> {
+        let mut out = Vec::new();
+        let Some(&start) = self.adj_start.get(idx as usize) else {
+            return out;
+        };
+        let Some(&end) = self.adj_start.get(idx as usize + 1) else {
+            return out;
+        };
+        for &edge_idx in &self.adj_edges[start as usize..end as usize] {
+            let Some(edge) = self.edges.get(edge_idx as usize) else {
+                continue;
+            };
+            let other = if edge.from == idx { edge.to } else { edge.from };
+            if other != idx {
+                out.push(other);
+            }
+        }
+        out
+    }
+
+    fn node_passes_filter(&self, idx: u32, hidden: &[String], needle: &str) -> bool {
+        let Some(node) = self.nodes.get(idx as usize) else {
+            return false;
+        };
+        if hidden.iter().any(|kind| kind == &node.node_type) {
+            return false;
+        }
+        if needle.is_empty() {
+            return true;
+        }
+        node.label.to_lowercase().contains(needle)
+            || node.node_type.to_lowercase().contains(needle)
+            || node
+                .kind
+                .as_deref()
+                .map(|v| v.to_lowercase().contains(needle))
+                .unwrap_or(false)
+            || node
+                .layer
+                .as_deref()
+                .map(|v| v.to_lowercase().contains(needle))
+                .unwrap_or(false)
+    }
+
+    fn filtered_candidates(
+        &self,
+        hidden: &[String],
+        needle: &str,
+        selected_id: Option<&str>,
+        focus_selected: bool,
+        viewport: Option<[f64; 4]>,
+    ) -> Vec<u32> {
+        let selected_idx = self.selected_index(selected_id);
+        if focus_selected {
+            let Some(sel) = selected_idx else {
+                return Vec::new();
+            };
+            if !self.node_passes_filter(sel, hidden, needle) {
+                return Vec::new();
+            }
+            let mut out = Vec::new();
+            let mut seen = vec![false; self.nodes.len()];
+            out.push(sel);
+            seen[sel as usize] = true;
+            let mut neighbors = self.neighbor_indices(sel);
+            neighbors.sort_unstable();
+            for other in neighbors {
+                if !seen[other as usize]
+                    && (other as usize) < self.nodes.len()
+                    && self.node_passes_filter(other, hidden, needle)
+                {
+                    seen[other as usize] = true;
+                    out.push(other);
+                }
+            }
+            return out;
+        }
+        let viewport = normalize_scene_viewport(viewport);
+        let mut out = Vec::new();
+        for idx in 0..self.nodes.len() {
+            let idx_u32 = idx as u32;
+            if !self.node_passes_filter(idx_u32, hidden, needle) {
+                continue;
+            }
+            if let Some(v) = viewport {
+                let node = &self.nodes[idx];
+                let in_view = node.x >= v[0] && node.x <= v[2] && node.y >= v[1] && node.y <= v[3];
+                if !in_view && selected_idx != Some(idx_u32) {
+                    continue;
+                }
+            }
+            out.push(idx_u32);
+        }
+        out
+    }
+
+    fn node_score(&self, idx: u32, selected_idx: Option<u32>, needle: &str) -> i64 {
+        let Some(node) = self.nodes.get(idx as usize) else {
+            return 0;
+        };
+        let mut score: i64 = 0;
+        if selected_idx == Some(idx) {
+            score = score.saturating_add(1_000_000_000);
+        }
+        if node.node_type == "project" {
+            score = score.saturating_add(100_000);
+        }
+        if !needle.is_empty() {
+            let label = node.label.to_lowercase();
+            if label == needle {
+                score = score.saturating_add(500_000);
+            } else if label.starts_with(needle) {
+                score = score.saturating_add(200_000);
+            }
+        }
+        score = score.saturating_add((node.degree.min(10_000) as i64).saturating_mul(100));
+        if node.lod == "high" {
+            score = score.saturating_add(1_000);
+        }
+        if node.weight.is_finite() {
+            score = score.saturating_add((node.weight.clamp(0.0, 2.0) * 50.0) as i64);
+        }
+        if node.memory {
+            score = score.saturating_add(20);
+        }
+        score
+    }
+
+    fn edge_score(&self, edge_idx: usize, selected_idx: Option<u32>) -> i64 {
+        let Some(edge) = self.edges.get(edge_idx) else {
+            return 0;
+        };
+        let mut score: i64 = 0;
+        if selected_idx == Some(edge.from) || selected_idx == Some(edge.to) {
+            score = score.saturating_add(1_000_000_000);
+        }
+        if edge.relation == "belongs_to" {
+            score = score.saturating_add(100_000);
+        }
+        if edge.confirmed {
+            score = score.saturating_add(10_000);
+        }
+        if edge.relation != "mentions" {
+            score = score.saturating_add(5_000);
+        }
+        if edge.weight.is_finite() {
+            score = score.saturating_add((edge.weight.clamp(0.0, 2.0) * 100.0) as i64);
+        }
+        score
+    }
+
+    fn scene_query_node(&self, idx: u32) -> GraphSceneNode {
+        let node = &self.nodes[idx as usize];
+        GraphSceneNode {
+            id: node.id.clone(),
+            label: node.label.clone(),
+            node_type: node.node_type.clone(),
+            layer: node.layer.clone(),
+            kind: node.kind.clone(),
+            weight: node.weight,
+            inferred: node.inferred,
+            locked: node.locked,
+            x: node.x,
+            y: node.y,
+            degree: node.degree,
+            lod: node.lod.clone(),
+            memory: node.memory,
+            openable: node.openable,
+        }
+    }
+
+    fn scene(&self, q: &GraphSceneQuery, op: Option<&OperationGuard>) -> Result<GraphScene> {
+        let needle = q.query.trim().to_lowercase();
+        let selected_idx = self.selected_index(q.selected_id.as_deref());
+        let focus = q.focus_selected && selected_idx.is_some();
+        let candidates = self.filtered_candidates(
+            &q.hidden_types,
+            &needle,
+            q.selected_id.as_deref(),
+            q.focus_selected,
+            q.viewport,
+        );
+        let visible_nodes = candidates.len();
+        let max_nodes = q
+            .max_nodes
+            .filter(|v| *v > 0)
+            .unwrap_or(GRAPH_SCENE_DEFAULT_NODES)
+            .min(GRAPH_SCENE_MAX_NODES);
+        let max_edges = q
+            .max_edges
+            .filter(|v| *v > 0)
+            .unwrap_or(GRAPH_SCENE_DEFAULT_EDGES)
+            .min(GRAPH_SCENE_MAX_EDGES);
+        let detail = if focus {
+            "focus"
+        } else if !needle.is_empty() {
+            "search"
+        } else if q.viewport.is_some() {
+            "viewport"
+        } else {
+            "overview"
+        };
+        let n = self.nodes.len();
+        let mut chosen: Vec<u32> = Vec::with_capacity(visible_nodes.min(max_nodes));
+        if candidates.len() <= max_nodes {
+            chosen = candidates;
+        } else {
+            let candidate_mask = {
+                let mut mask = vec![false; n];
+                for &idx in &candidates {
+                    mask[idx as usize] = true;
+                }
+                mask
+            };
+            let mut chosen_mask = vec![false; n];
+            if focus || !needle.is_empty() {
+                let mut sorted = candidates;
+                sorted.sort_by(|&a, &b| {
+                    let sa = self.node_score(a, selected_idx, &needle);
+                    let sb = self.node_score(b, selected_idx, &needle);
+                    sb.cmp(&sa)
+                        .then_with(|| self.nodes[a as usize].id.cmp(&self.nodes[b as usize].id))
+                });
+                for idx in sorted.into_iter().take(max_nodes) {
+                    if !chosen_mask[idx as usize] {
+                        chosen_mask[idx as usize] = true;
+                        chosen.push(idx);
+                    }
+                }
+            } else {
+                // Keep the selected node (and a small local neighborhood) even
+                // when a large overview is spatially sampled.
+                if let Some(sel) = selected_idx {
+                    if candidate_mask[sel as usize] {
+                        chosen_mask[sel as usize] = true;
+                        chosen.push(sel);
+                    }
+                }
+                if let Some(sel) = selected_idx {
+                    let reserve =
+                        GRAPH_SELECTED_NEIGHBOR_RESERVE.min(max_nodes.saturating_sub(chosen.len()));
+                    if reserve > 0 {
+                        let mut neighbors: Vec<u32> = self
+                            .neighbor_indices(sel)
+                            .into_iter()
+                            .filter(|&idx| {
+                                candidate_mask[idx as usize] && !chosen_mask[idx as usize]
+                            })
+                            .collect();
+                        neighbors.sort_unstable();
+                        neighbors.dedup();
+                        neighbors.sort_by(|&a, &b| {
+                            let sa = self.node_score(a, selected_idx, &needle);
+                            let sb = self.node_score(b, selected_idx, &needle);
+                            sb.cmp(&sa).then_with(|| {
+                                self.nodes[a as usize].id.cmp(&self.nodes[b as usize].id)
+                            })
+                        });
+                        for idx in neighbors.into_iter().take(reserve) {
+                            chosen_mask[idx as usize] = true;
+                            chosen.push(idx);
+                        }
+                    }
+                }
+                if chosen.len() < max_nodes {
+                    let dim = GRAPH_GRID_DIM;
+                    let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); dim * dim];
+                    for &idx in &candidates {
+                        if chosen_mask[idx as usize] {
+                            continue;
+                        }
+                        let node = &self.nodes[idx as usize];
+                        let cell =
+                            graph_grid_coord(node.x, dim) * dim + graph_grid_coord(node.y, dim);
+                        buckets[cell].push(idx);
+                    }
+                    for bucket in buckets.iter_mut() {
+                        bucket.sort_by(|&a, &b| {
+                            let sa = self.node_score(a, selected_idx, &needle);
+                            let sb = self.node_score(b, selected_idx, &needle);
+                            sb.cmp(&sa).then_with(|| {
+                                self.nodes[a as usize].id.cmp(&self.nodes[b as usize].id)
+                            })
+                        });
+                    }
+                    let mut order: Vec<usize> = buckets
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, bucket)| !bucket.is_empty())
+                        .map(|(cell, _)| cell)
+                        .collect();
+                    order.sort_by(|&a, &b| {
+                        hash_unit(a as u64, 17)
+                            .partial_cmp(&hash_unit(b as u64, 17))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| a.cmp(&b))
+                    });
+                    let mut round = 0usize;
+                    while chosen.len() < max_nodes {
+                        if round.is_multiple_of(8) {
+                            if let Some(op) = op {
+                                op.check_cancel()?;
+                            }
+                        }
+                        let mut progressed = false;
+                        for &cell in &order {
+                            let Some(&idx) = buckets[cell].get(round) else {
+                                continue;
+                            };
+                            if chosen_mask[idx as usize] {
+                                continue;
+                            }
+                            progressed = true;
+                            chosen_mask[idx as usize] = true;
+                            chosen.push(idx);
+                            if chosen.len() >= max_nodes {
+                                break;
+                            }
+                        }
+                        if !progressed {
+                            break;
+                        }
+                        round += 1;
+                    }
+                }
+            }
+        }
+
+        // Map rendered snapshot node indices to local scene positions.
+        let mut local_of = vec![u32::MAX; n];
+        for (local, &idx) in chosen.iter().enumerate() {
+            local_of[idx as usize] = local as u32;
+        }
+        let mut edge_candidates: Vec<(usize, i64)> = Vec::new();
+        let mut visible_edges = 0usize;
+        for (ei, edge) in self.edges.iter().enumerate() {
+            if local_of[edge.from as usize] == u32::MAX || local_of[edge.to as usize] == u32::MAX {
+                continue;
+            }
+            if focus {
+                let Some(sel) = selected_idx else {
+                    break;
+                };
+                if edge.from != sel && edge.to != sel {
+                    continue;
+                }
+            }
+            if ei % 4096 == 0 {
+                if let Some(op) = op {
+                    op.check_cancel()?;
+                }
+            }
+            visible_edges += 1;
+            edge_candidates.push((ei, self.edge_score(ei, selected_idx)));
+        }
+        let mut edge_indices: Vec<usize> = if edge_candidates.len() <= max_edges {
+            edge_candidates.into_iter().map(|(idx, _)| idx).collect()
+        } else {
+            edge_candidates.sort_by(|a, b| {
+                b.1.cmp(&a.1)
+                    .then_with(|| self.edges[a.0].id.cmp(&self.edges[b.0].id))
+            });
+            edge_candidates.truncate(max_edges);
+            let mut indices: Vec<usize> = edge_candidates.into_iter().map(|(idx, _)| idx).collect();
+            indices.sort_unstable();
+            indices
+        };
+
+        let scene_nodes: Vec<GraphSceneNode> = chosen
+            .iter()
+            .map(|&idx| self.scene_query_node(idx))
+            .collect();
+        let scene_edges: Vec<GraphSceneEdge> = edge_indices
+            .drain(..)
+            .map(|ei| {
+                let edge = &self.edges[ei];
+                let from_snap = chosen[local_of[edge.from as usize] as usize] as usize;
+                let to_snap = chosen[local_of[edge.to as usize] as usize] as usize;
+                GraphSceneEdge {
+                    from: self.nodes[from_snap].id.clone(),
+                    to: self.nodes[to_snap].id.clone(),
+                    relation: edge.relation.clone(),
+                    inferred: edge.inferred,
+                    belongs_to: edge.relation == "belongs_to",
+                }
+            })
+            .collect();
+        let mut bounds = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for node in &scene_nodes {
+            bounds[0] = bounds[0].min(node.x);
+            bounds[1] = bounds[1].min(node.y);
+            bounds[2] = bounds[2].max(node.x);
+            bounds[3] = bounds[3].max(node.y);
+        }
+        if !bounds.iter().all(|v| v.is_finite()) {
+            bounds = [-1.0, -1.0, 1.0, 1.0];
+        }
+        let rendered_nodes = scene_nodes.len();
+        let sampled = rendered_nodes < visible_nodes || scene_edges.len() < visible_edges;
+        Ok(GraphScene {
+            scope: self.scope.clone(),
+            project_id: self.project_id.clone(),
+            project_name: self.project_name.clone(),
+            layout: self.layout.clone(),
+            total_nodes: self.total_nodes,
+            total_edges: self.total_edges,
+            visible_nodes,
+            visible_edges,
+            rendered_nodes,
+            sampled,
+            detail: detail.to_string(),
+            nodes: scene_nodes,
+            edges: scene_edges,
+            bounds,
+            revision: 0,
+            cache_hit: false,
+            layout_ms: 0,
+            positions_persisted: self.positions_persisted,
+            truncated: self.truncated,
+        })
+    }
+
+    fn node_page(
+        &self,
+        q: &GraphNodePageQuery,
+        op: Option<&OperationGuard>,
+    ) -> Result<GraphNodePage> {
+        let needle = q.query.trim().to_lowercase();
+        if let Some(op) = op {
+            op.check_cancel()?;
+        }
+        let mut memory: Vec<u32> = self
+            .filtered_candidates(
+                &q.hidden_types,
+                &needle,
+                q.selected_id.as_deref(),
+                q.focus_selected,
+                None,
+            )
+            .into_iter()
+            .filter(|&idx| self.nodes[idx as usize].memory)
+            .collect();
+        memory.sort_unstable();
+        let total = memory.len();
+        let limit = q
+            .limit
+            .filter(|v| *v > 0)
+            .unwrap_or(GRAPH_NODE_PAGE_DEFAULT)
+            .min(GRAPH_NODE_PAGE_MAX);
+        let offset = q.offset.min(total);
+        let end = offset.saturating_add(limit).min(total);
+        let nodes: Vec<GraphSceneNode> = memory[offset..end]
+            .iter()
+            .map(|&idx| self.scene_query_node(idx))
+            .collect();
+        if let Some(op) = op {
+            op.check_cancel()?;
+        }
+        Ok(GraphNodePage {
+            nodes,
+            total,
+            offset,
+            limit,
+            has_more: end < total,
+        })
+    }
+}
 
 pub(crate) fn normalize_preferences_for_store(
     input: &GraphPreferences,
@@ -189,28 +966,125 @@ impl Vault {
         op: Option<&OperationGuard>,
     ) -> Result<KnowledgeGraph> {
         let started = Instant::now();
-        if let Some(op) = op {
-            op.set_stage("loading", "Loading encrypted graph records");
-            op.check_cancel()?;
-        }
+        let limit = max_memories.filter(|n| *n > 0);
+        let (snapshot, _cache_hit, _build_ms, _revision) = self.graph_snapshot_for(
+            project_id,
+            project,
+            include_sensitive,
+            include_locked,
+            limit,
+            false,
+            op,
+        )?;
+        let mut graph = snapshot.to_knowledge_graph();
+        graph.layout_ms = started.elapsed().as_millis() as u64;
+        Ok(graph)
+    }
+
+    /// Loads or builds the compact Rust-owned graph snapshot. Only one snapshot
+    /// is retained per vault, so switching scopes drops the previous graph.
+    /// Oversized snapshots stay request-local instead of being cached.
+    #[allow(clippy::too_many_arguments)]
+    fn graph_snapshot_for(
+        &self,
+        project_id: Option<&str>,
+        project: Option<&str>,
+        include_sensitive: bool,
+        include_locked: bool,
+        limit: Option<usize>,
+        force_refresh: bool,
+        op: Option<&OperationGuard>,
+    ) -> Result<(Arc<GraphSnapshot>, bool, u64, u64)> {
+        let started = Instant::now();
         let conn = self
             .conn
             .lock()
             .map_err(|_| SvError::storage("database lock poisoned"))?;
+        let (scope_key, scoped_project) =
+            self.resolve_graph_target_conn(&conn, project_id, project)?;
+        let layout = self.graph_layout_for_scope_conn(&conn, &scope_key)?;
+        let revision_before = graph_revision_conn(&conn)?;
+        let cache_key = GraphCacheKey {
+            scope_key: scope_key.clone(),
+            layout: layout.clone(),
+            revision: revision_before,
+            include_sensitive,
+            include_locked,
+            limit,
+        };
+        if !force_refresh {
+            let cache = self.graph_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = cache.as_ref() {
+                if entry.key == cache_key {
+                    if let Some(op) = op {
+                        op.set_stage("ready", "Using cached graph");
+                        op.check_cancel()?;
+                        op.set_progress(1, 1);
+                    }
+                    return Ok((Arc::clone(&entry.snapshot), true, 0, entry.key.revision));
+                }
+            }
+        }
+        let snapshot = self.build_graph_snapshot_conn(
+            &conn,
+            &scope_key,
+            scoped_project.as_ref(),
+            include_sensitive,
+            include_locked,
+            limit,
+            &layout,
+            op,
+        )?;
+        // Persisting a newly computed layout updates this connection's
+        // total_changes counter, so fingerprint the cache key after the write.
+        let revision_after = graph_revision_conn(&conn)?;
+        let arc = Arc::new(snapshot);
+        {
+            let mut cache = self.graph_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if arc.estimated_bytes() <= GRAPH_CACHE_BUDGET_BYTES {
+                *cache = Some(GraphCacheEntry {
+                    key: GraphCacheKey {
+                        scope_key,
+                        layout,
+                        revision: revision_after,
+                        include_sensitive,
+                        include_locked,
+                        limit,
+                    },
+                    snapshot: Arc::clone(&arc),
+                });
+            } else {
+                *cache = None;
+            }
+        }
+        Ok((
+            arc,
+            false,
+            started.elapsed().as_millis() as u64,
+            revision_after,
+        ))
+    }
+
+    fn resolve_graph_target_conn(
+        &self,
+        conn: &rusqlite::Connection,
+        project_id: Option<&str>,
+        project: Option<&str>,
+    ) -> Result<(String, Option<(String, String)>)> {
         let mut pid = project_id
             .filter(|s| !s.trim().is_empty())
             .map(|s| s.trim().to_string());
         if pid.is_none() {
             if let Some(name) = project.filter(|s| !s.trim().is_empty()) {
                 pid = Some(
-                    self.find_project_id_by_name_conn(&conn, name)?
+                    self.find_project_id_by_name_conn(conn, name)?
                         .ok_or_else(|| SvError::not_found("project"))?,
                 );
             }
         }
         // A scoped graph must prove its project exists even when empty, so an
         // invalid/deleted project can never be mistaken for the global graph.
-        let scoped_project: Option<(String, String)> = if let Some(p) = pid.as_deref() {
+        let scoped = if let Some(p) = pid.as_deref() {
             let name_enc: String = conn
                 .query_row("SELECT name_enc FROM projects WHERE id=?1", [p], |r| {
                     r.get(0)
@@ -223,30 +1097,53 @@ impl Vault {
         } else {
             None
         };
-        let scope_key = scoped_project
+        let scope_key = scoped
             .as_ref()
             .map(|(id, _)| id.clone())
             .unwrap_or_else(|| GRAPH_GLOBAL_KEY.to_string());
-        // Layout is Rust-owned and uses the persisted per-scope preference.
-        let layout = {
-            let stored: Option<String> = conn
-                .query_row(
-                    "SELECT prefs_enc FROM graph_preferences WHERE project_id=?1",
-                    [&scope_key],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            stored
-                .and_then(|enc| self.dec(&enc).ok())
-                .and_then(|raw| serde_json::from_str::<GraphPreferences>(&raw).ok())
-                .map(|p| p.layout)
-                .filter(|l| GRAPH_LAYOUTS.contains(&l.as_str()))
-                .unwrap_or_else(|| "force".into())
-        };
+        Ok((scope_key, scoped))
+    }
 
+    fn graph_layout_for_scope_conn(
+        &self,
+        conn: &rusqlite::Connection,
+        scope_key: &str,
+    ) -> Result<String> {
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT prefs_enc FROM graph_preferences WHERE project_id=?1",
+                [scope_key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(stored
+            .and_then(|enc| self.dec(&enc).ok())
+            .and_then(|raw| serde_json::from_str::<GraphPreferences>(&raw).ok())
+            .map(|p| p.layout)
+            .filter(|l| GRAPH_LAYOUTS.contains(&l.as_str()))
+            .unwrap_or_else(|| "force".into()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_graph_snapshot_conn(
+        &self,
+        conn: &rusqlite::Connection,
+        scope_key: &str,
+        scoped_project: Option<&(String, String)>,
+        include_sensitive: bool,
+        include_locked: bool,
+        limit: Option<usize>,
+        layout: &str,
+        op: Option<&OperationGuard>,
+    ) -> Result<GraphSnapshot> {
+        if let Some(op) = op {
+            op.set_stage("loading", "Loading encrypted graph records");
+            op.check_cancel()?;
+        }
         // No arbitrary node cap: by default the whole eligible scope is built.
-        // A caller-supplied max is still honored for small previews.
-        let limit = max_memories.filter(|n| *n > 0);
+        // A caller-supplied max is still honored for small previews. The
+        // interactive Android path uses the bounded scene/node-page endpoints
+        // instead of this full legacy response.
         let mut where_sql = String::from(" WHERE m.deleted_at IS NULL");
         let mut vals: Vec<rusqlite::types::Value> = Vec::new();
         if !include_sensitive {
@@ -255,7 +1152,7 @@ impl Vault {
         if !include_locked {
             where_sql.push_str(" AND m.locked=0");
         }
-        if let Some((p, _)) = &scoped_project {
+        if let Some((p, _)) = scoped_project {
             where_sql.push_str(" AND m.project_id=?");
             vals.push(rusqlite::types::Value::Text(p.clone()));
         }
@@ -271,37 +1168,81 @@ impl Vault {
             sql.push_str(" LIMIT ?");
             vals.push(rusqlite::types::Value::Integer(limit as i64));
         }
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(vals.iter()), RawMemory::from_row)?;
-        let mut raws = Vec::with_capacity(total_eligible.min(4096));
-        for r in rows {
-            raws.push(r?);
+        let mut nodes: Vec<SnapshotNode> = Vec::with_capacity(total_eligible.min(4096));
+        let mut project_ids: HashSet<String> = HashSet::new();
+        if let Some((p, _)) = scoped_project {
+            project_ids.insert(p.clone());
         }
-        drop(stmt);
+        let mut id_to_idx: HashMap<String, u32> = HashMap::new();
+        let mut raw_count = 0usize;
+        {
+            let mut stmt = conn.prepare(&sql)?;
+            let rows =
+                stmt.query_map(rusqlite::params_from_iter(vals.iter()), RawMemory::from_row)?;
+            for r in rows {
+                if raw_count.is_multiple_of(256) {
+                    if let Some(op) = op {
+                        op.check_cancel()?;
+                        op.set_progress(raw_count as u64, total_eligible as u64);
+                    }
+                }
+                let raw = r?;
+                raw_count += 1;
+                if let Some(pid) = &raw.project_id {
+                    project_ids.insert(pid.clone());
+                }
+                let title = self.dec(&raw.title_enc)?;
+                let node_type = match raw.layer.as_str() {
+                    "decision" | "historical_decision" => "decision",
+                    _ => match raw.kind.as_str() {
+                        "document" | "pdf" => "document",
+                        "person" => "person",
+                        "concept" | "entity" | "topic" => "concept",
+                        "project" => "project",
+                        _ => "memory",
+                    },
+                };
+                let layer = Some(raw.layer.clone());
+                let kind = Some(raw.kind.clone());
+                let is_memory =
+                    (node_type == "memory" || node_type == "decision" || node_type == "document")
+                        && !raw.id.starts_with("entity:")
+                        && layer.is_some();
+                let openable = is_memory && !layer.as_deref().unwrap_or("").trim().is_empty();
+                let idx = nodes.len() as u32;
+                id_to_idx.insert(raw.id.clone(), idx);
+                nodes.push(SnapshotNode {
+                    id: raw.id.clone(),
+                    label: title,
+                    node_type: node_type.to_string(),
+                    layer,
+                    kind,
+                    project_id: raw.project_id.clone(),
+                    weight: 0.6 + raw.importance * 0.8,
+                    inferred: false,
+                    locked: raw.locked,
+                    x: 0.0,
+                    y: 0.0,
+                    degree: 0,
+                    lod: String::new(),
+                    memory: is_memory,
+                    openable,
+                    raw_memory: true,
+                });
+            }
+        }
+        drop(vals);
+        let memory_node_count = nodes.len();
         let truncated = limit.map(|l| total_eligible > l).unwrap_or(false);
         if let Some(op) = op {
-            op.set_progress(raws.len() as u64, total_eligible as u64);
+            op.set_progress(raw_count as u64, total_eligible as u64);
             op.set_stage("building", "Building graph relationships");
             op.check_cancel()?;
         }
 
-        let mut nodes = Vec::new();
-        let mut edges = Vec::new();
-        let mut memory_ids = HashSet::new();
-        let mut project_ids = HashSet::new();
-        if let Some((p, _)) = &scoped_project {
-            project_ids.insert(p.clone());
-        }
-        for raw in &raws {
-            memory_ids.insert(raw.id.clone());
-            if let Some(pid) = &raw.project_id {
-                project_ids.insert(pid.clone());
-            }
-        }
-
         // Fetch project metadata only for projects actually in scope.
         let mut project_meta: HashMap<String, String> = HashMap::new();
-        if let Some((p, name)) = &scoped_project {
+        if let Some((p, name)) = scoped_project {
             project_meta.insert(p.clone(), name.clone());
         }
         for p in &project_ids {
@@ -324,78 +1265,30 @@ impl Vault {
         // failing on graph_layout's (scope, layout, node_id) key.
         let mut sorted_projects: Vec<&String> = project_ids.iter().collect();
         sorted_projects.sort();
-        let mut used_node_ids: HashSet<String> = memory_ids.clone();
         let mut project_node_ids: HashMap<String, String> =
             HashMap::with_capacity(project_ids.len());
-        for pid in sorted_projects {
-            let base = if memory_ids.contains(pid) {
+        let mut project_node_idx: HashMap<String, u32> = HashMap::with_capacity(project_ids.len());
+        for pid in &sorted_projects {
+            let base = if id_to_idx.contains_key(*pid) {
                 format!("project:{pid}")
             } else {
-                pid.clone()
+                (*pid).clone()
             };
-            let node_id = reserve_graph_node_id(base, &mut used_node_ids);
-            project_node_ids.insert(pid.clone(), node_id);
-        }
-
-        for raw in &raws {
-            let title = self.dec(&raw.title_enc)?;
-            let node_type = match raw.layer.as_str() {
-                "decision" | "historical_decision" => "decision",
-                _ => match raw.kind.as_str() {
-                    "document" | "pdf" => "document",
-                    "person" => "person",
-                    "concept" | "entity" | "topic" => "concept",
-                    "project" => "project",
-                    _ => "memory",
-                },
-            };
-            nodes.push(GraphNode {
-                id: raw.id.clone(),
-                label: title,
-                node_type: node_type.to_string(),
-                layer: Some(raw.layer.clone()),
-                kind: Some(raw.kind.clone()),
-                project_id: raw.project_id.clone(),
-                weight: 0.6 + raw.importance * 0.8,
-                inferred: false,
-                locked: raw.locked,
-                x: 0.0,
-                y: 0.0,
-                degree: 0,
-                lod: String::new(),
-            });
-            if let Some(pid) = &raw.project_id {
-                let project_node = project_node_ids
-                    .get(pid)
-                    .cloned()
-                    .unwrap_or_else(|| pid.clone());
-                edges.push(GraphEdge {
-                    id: format!("belongs:{}:{}", raw.id, pid),
-                    from: raw.id.clone(),
-                    to: project_node,
-                    relation: "belongs_to".into(),
-                    confirmed: true,
-                    inferred: false,
-                    weight: 1.0,
-                });
-            }
-        }
-        for pid in &project_ids {
+            let idx = nodes.len() as u32;
+            let node_id = reserve_node_id(base, &mut id_to_idx, idx);
             let label = project_meta
-                .get(pid)
+                .get(*pid)
                 .cloned()
                 .unwrap_or_else(|| "Project".into());
-            let node_id = project_node_ids
-                .get(pid)
-                .cloned()
-                .unwrap_or_else(|| pid.clone());
-            nodes.push(GraphNode {
+            project_node_ids.insert((*pid).clone(), node_id.clone());
+            project_node_idx.insert((*pid).clone(), idx);
+            nodes.push(SnapshotNode {
                 id: node_id,
                 label,
                 node_type: "project".into(),
                 layer: None,
                 kind: None,
-                project_id: Some(pid.clone()),
+                project_id: Some((*pid).clone()),
                 weight: 1.4,
                 inferred: false,
                 locked: false,
@@ -403,15 +1296,42 @@ impl Vault {
                 y: 0.0,
                 degree: 0,
                 lod: String::new(),
+                memory: false,
+                openable: false,
+                raw_memory: false,
+            });
+        }
+
+        let mut edges: Vec<SnapshotEdge> = Vec::with_capacity(memory_node_count.saturating_mul(2));
+        for (from_idx, node) in nodes.iter().enumerate().take(memory_node_count) {
+            let pid = node.project_id.clone();
+            let Some(pid) = pid else {
+                continue;
+            };
+            let Some(&to_idx) = project_node_idx.get(&pid) else {
+                continue;
+            };
+            let from_id = node.id.clone();
+            edges.push(SnapshotEdge {
+                id: format!("belongs:{from_id}:{pid}"),
+                from: from_idx as u32,
+                to: to_idx,
+                relation: "belongs_to".into(),
+                confirmed: true,
+                inferred: false,
+                weight: 1.0,
             });
         }
 
         // Entity mentions are loaded in chunked IN queries (respecting SQLite
         // variable limits for thousands of nodes) and decrypted once per entity.
-        if !memory_ids.is_empty() {
-            let mut ids: Vec<String> = memory_ids.iter().cloned().collect();
+        if raw_count > 0 {
+            let mut ids: Vec<String> = nodes[..memory_node_count]
+                .iter()
+                .map(|n| n.id.clone())
+                .collect();
             ids.sort();
-            let mut entity_node_ids: HashMap<String, String> = HashMap::new();
+            let mut entity_node_idx: HashMap<String, u32> = HashMap::new();
             for chunk in ids.chunks(400) {
                 if let Some(op) = op {
                     op.check_cancel()?;
@@ -433,15 +1353,21 @@ impl Vault {
                 })?;
                 for er in erows {
                     let (mid, name_hash, name_enc) = er?;
-                    let eid_key = format!("entity:{name_hash}");
-                    let eid = if let Some(existing) = entity_node_ids.get(&eid_key) {
-                        existing.clone()
+                    let Some(&mid_idx) = id_to_idx.get(&mid) else {
+                        continue;
+                    };
+                    if mid_idx as usize >= memory_node_count {
+                        continue;
+                    }
+                    let eidx = if let Some(&existing) = entity_node_idx.get(&name_hash) {
+                        existing
                     } else {
-                        let node_id = reserve_graph_node_id(eid_key.clone(), &mut used_node_ids);
-                        entity_node_ids.insert(eid_key, node_id.clone());
+                        let idx = nodes.len() as u32;
+                        let node_id =
+                            reserve_node_id(format!("entity:{name_hash}"), &mut id_to_idx, idx);
                         let label = self.dec(&name_enc)?;
-                        nodes.push(GraphNode {
-                            id: node_id.clone(),
+                        nodes.push(SnapshotNode {
+                            id: node_id,
                             label,
                             node_type: "concept".into(),
                             layer: None,
@@ -454,13 +1380,19 @@ impl Vault {
                             y: 0.0,
                             degree: 0,
                             lod: String::new(),
+                            memory: false,
+                            openable: false,
+                            raw_memory: false,
                         });
-                        node_id
+                        entity_node_idx.insert(name_hash, idx);
+                        idx
                     };
-                    edges.push(GraphEdge {
-                        id: format!("mentions:{mid}:{eid}"),
-                        from: mid,
-                        to: eid,
+                    let mid_id = nodes[mid_idx as usize].id.clone();
+                    let eid = nodes[eidx as usize].id.clone();
+                    edges.push(SnapshotEdge {
+                        id: format!("mentions:{mid_id}:{eid}"),
+                        from: mid_idx,
+                        to: eidx,
                         relation: "mentions".into(),
                         confirmed: false,
                         inferred: true,
@@ -470,8 +1402,8 @@ impl Vault {
             }
         }
 
-        // Explicit and inferred relationships whose endpoints are both visible.
-        // Load once and filter in Rust to avoid SQLite variable limits.
+        // Explicit and inferred relationships whose endpoints are both visible
+        // memory records. Load once and filter in Rust to avoid variable limits.
         {
             let mut rstmt = conn.prepare(
                 "SELECT id,from_id,to_id,relation,confidence,confirmed,origin \
@@ -488,19 +1420,34 @@ impl Vault {
                     r.get::<_, String>(6)?,
                 ))
             })?;
+            let mut scanned = 0usize;
             for r in rrows {
+                scanned += 1;
+                if scanned.is_multiple_of(512) {
+                    if let Some(op) = op {
+                        op.check_cancel()?;
+                    }
+                }
                 let (id, from_id, to_id, relation, confidence, confirmed, origin) = r?;
-                if from_id == to_id
-                    || !memory_ids.contains(&from_id)
-                    || !memory_ids.contains(&to_id)
-                {
+                if from_id == to_id {
+                    continue;
+                }
+                let (Some(&from_idx), Some(&to_idx)) =
+                    (id_to_idx.get(&from_id), id_to_idx.get(&to_id))
+                else {
+                    continue;
+                };
+                if from_idx as usize >= memory_node_count || to_idx as usize >= memory_node_count {
+                    continue;
+                }
+                if !nodes[from_idx as usize].raw_memory || !nodes[to_idx as usize].raw_memory {
                     continue;
                 }
                 let inferred = !(confirmed != 0) || origin == "inference" || origin == "extraction";
-                edges.push(GraphEdge {
+                edges.push(SnapshotEdge {
                     id,
-                    from: from_id,
-                    to: to_id,
+                    from: from_idx,
+                    to: to_idx,
                     relation,
                     confirmed: confirmed != 0,
                     inferred,
@@ -542,13 +1489,57 @@ impl Vault {
         };
         let all_saved = nodes.is_empty() || nodes.iter().all(|n| saved.contains_key(&n.id));
         let mut positions_persisted = false;
+        let n = nodes.len();
         let positions: Vec<(f64, f64)> = if all_saved {
             nodes
                 .iter()
                 .map(|n| saved.get(&n.id).copied().unwrap_or((0.0, 0.0)))
                 .collect()
         } else {
-            let computed = compute_graph_positions(&nodes, &edges, &layout, &saved);
+            // Compute on duplicate-edge-free pairs; layout is deterministic and
+            // checks cancellation between force iterations.
+            let mut seen_pairs: HashSet<(u32, u32)> =
+                HashSet::with_capacity(edges.len().saturating_mul(2));
+            let mut edge_pairs: Vec<(u32, u32)> = Vec::with_capacity(edges.len());
+            for e in &edges {
+                let a = e.from;
+                let b = e.to;
+                if a == b || a as usize >= n || b as usize >= n {
+                    continue;
+                }
+                let pair = if a < b { (a, b) } else { (b, a) };
+                if seen_pairs.insert(pair) {
+                    edge_pairs.push(pair);
+                }
+            }
+            drop(seen_pairs);
+            let computed: Vec<(f64, f64)> =
+                compute_graph_positions(&nodes, &edge_pairs, layout, &saved, op)?
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (x, y))| {
+                        if x.is_finite() && y.is_finite() {
+                            (x.clamp(-1.0, 1.0), y.clamp(-1.0, 1.0))
+                        } else {
+                            let (sx, sy) = spiral_position(i, n, stable_hash(&nodes[i].id));
+                            (
+                                if sx.is_finite() {
+                                    sx.clamp(-1.0, 1.0)
+                                } else {
+                                    0.0
+                                },
+                                if sy.is_finite() {
+                                    sy.clamp(-1.0, 1.0)
+                                } else {
+                                    0.0
+                                },
+                            )
+                        }
+                    })
+                    .collect();
+            if let Some(op) = op {
+                op.check_cancel()?;
+            }
             let tx = conn.unchecked_transaction()?;
             tx.execute(
                 "DELETE FROM graph_layout WHERE scope_key=?1 AND layout=?2",
@@ -561,6 +1552,11 @@ impl Vault {
                 )?;
                 let now = now_ms();
                 for (idx, node) in nodes.iter().enumerate() {
+                    if idx % 2048 == 0 {
+                        if let Some(op) = op {
+                            op.check_cancel()?;
+                        }
+                    }
                     let (x, y) = computed[idx];
                     ins.execute(params![scope_key, layout, node.id, x, y, now])?;
                 }
@@ -573,50 +1569,127 @@ impl Vault {
             positions_persisted = true;
         }
 
-        let mut degrees: HashMap<String, usize> = HashMap::new();
+        let mut degrees = vec![0usize; n];
         for edge in &edges {
-            *degrees.entry(edge.from.clone()).or_insert(0) += 1;
-            *degrees.entry(edge.to.clone()).or_insert(0) += 1;
+            if (edge.from as usize) < n && (edge.to as usize) < n {
+                degrees[edge.from as usize] += 1;
+                degrees[edge.to as usize] += 1;
+            }
         }
         for (idx, node) in nodes.iter_mut().enumerate() {
             node.x = positions[idx].0;
             node.y = positions[idx].1;
-            let degree = degrees.get(&node.id).copied().unwrap_or(0);
-            node.degree = degree;
-            node.lod = if node.node_type == "project" || degree >= 8 {
+            node.degree = degrees[idx];
+            node.lod = if node.node_type == "project" || node.degree >= 8 {
                 "high".into()
-            } else if degree >= 2 {
+            } else if node.degree >= 2 {
                 "medium".into()
             } else {
                 "low".into()
             };
         }
         let total_nodes = if truncated {
-            total_eligible + nodes.len().saturating_sub(raws.len())
+            total_eligible + nodes.len().saturating_sub(raw_count)
         } else {
             nodes.len()
         };
         let total_edges = edges.len();
-        if let Some(op) = op {
-            op.set_progress(1, 1);
+        let mut adj_start = vec![0u32; n + 1];
+        for edge in &edges {
+            let a = edge.from as usize;
+            let b = edge.to as usize;
+            if a < n && b < n {
+                adj_start[a + 1] += 1;
+                adj_start[b + 1] += 1;
+            }
         }
-        Ok(KnowledgeGraph {
-            scope: if scoped_project.is_some() {
-                "project".into()
-            } else {
-                "global".into()
-            },
-            project_id: scoped_project.as_ref().map(|(id, _)| id.clone()),
-            project_name: scoped_project.as_ref().map(|(_, name)| name.clone()),
+        for i in 0..n {
+            adj_start[i + 1] += adj_start[i];
+        }
+        let mut cursor = adj_start.clone();
+        let mut adj_edges = vec![0u32; adj_start[n] as usize];
+        for (edge_idx, edge) in edges.iter().enumerate() {
+            let a = edge.from as usize;
+            let b = edge.to as usize;
+            if a >= n || b >= n {
+                continue;
+            }
+            let ei = edge_idx as u32;
+            adj_edges[cursor[a] as usize] = ei;
+            cursor[a] += 1;
+            adj_edges[cursor[b] as usize] = ei;
+            cursor[b] += 1;
+        }
+        let scope = if scoped_project.is_some() {
+            "project".to_string()
+        } else {
+            "global".to_string()
+        };
+        let project_id_out = scoped_project.map(|(id, _)| id.clone());
+        let project_name_out = scoped_project.map(|(_, name)| name.clone());
+        let snapshot = GraphSnapshot {
+            scope,
+            project_id: project_id_out,
+            project_name: project_name_out,
+            layout: layout.to_string(),
             nodes,
             edges,
+            id_index: id_to_idx,
+            adj_start,
+            adj_edges,
             total_nodes,
             total_edges,
             truncated,
-            layout,
-            layout_ms: started.elapsed().as_millis() as u64,
             positions_persisted,
-        })
+        };
+        if let Some(op) = op {
+            op.set_progress(1, 1);
+        }
+        Ok(snapshot)
+    }
+
+    /// Bounded, viewport/filter/LOD scene packet for the Android canvas. The
+    /// full graph never crosses JNI for interactive rendering.
+    pub fn get_graph_scene(
+        &self,
+        q: &GraphSceneQuery,
+        op: Option<&OperationGuard>,
+    ) -> Result<GraphScene> {
+        validate_hidden_types(&q.hidden_types)?;
+        let started = Instant::now();
+        let (snapshot, cache_hit, _build_ms, revision) = self.graph_snapshot_for(
+            q.project_id.as_deref(),
+            q.project.as_deref(),
+            q.include_sensitive,
+            q.include_locked,
+            None, // interactive scenes always derive from the complete eligible snapshot
+            q.force_refresh,
+            op,
+        )?;
+        let mut scene = snapshot.scene(q, op)?;
+        scene.revision = revision;
+        scene.cache_hit = cache_hit;
+        scene.layout_ms = started.elapsed().as_millis() as u64;
+        Ok(scene)
+    }
+
+    /// Paged accessible list of memory nodes matching the active graph filters.
+    pub fn get_graph_node_page(
+        &self,
+        q: &GraphNodePageQuery,
+        op: Option<&OperationGuard>,
+    ) -> Result<GraphNodePage> {
+        validate_hidden_types(&q.hidden_types)?;
+        let (snapshot, _cache_hit, _build_ms, _revision) = self.graph_snapshot_for(
+            q.project_id.as_deref(),
+            q.project.as_deref(),
+            q.include_sensitive,
+            q.include_locked,
+            None,
+            false,
+            op,
+        )?;
+        snapshot.node_page(q, op)
     }
 
     pub fn get_project_context(
@@ -1038,22 +2111,6 @@ fn stable_hash(text: &str) -> u64 {
     h
 }
 
-/// Reserves a unique graph node id. Existing valid ids are kept verbatim; a
-/// colliding id gets a stable prefix/suffix derived from its base.
-fn reserve_graph_node_id(base: String, used: &mut HashSet<String>) -> String {
-    if used.insert(base.clone()) {
-        return base;
-    }
-    let mut n = 2usize;
-    loop {
-        let candidate = format!("{base}#{n}");
-        if used.insert(candidate.clone()) {
-            return candidate;
-        }
-        n += 1;
-    }
-}
-
 fn hash_unit(h: u64, salt: u64) -> f64 {
     let mut x = h.wrapping_add(salt.wrapping_mul(0x9E3779B97F4A7C15));
     x ^= x >> 30;
@@ -1088,13 +2145,14 @@ fn spiral_position(i: usize, n: usize, hash: u64) -> (f64, f64) {
 }
 
 fn layout_force(
-    nodes: &[GraphNode],
-    edges: &[GraphEdge],
+    nodes: &[SnapshotNode],
+    edges: &[(u32, u32)],
     saved: &HashMap<String, (f64, f64)>,
-) -> Vec<(f64, f64)> {
+    op: Option<&OperationGuard>,
+) -> Result<Vec<(f64, f64)>> {
     let n = nodes.len();
     if n == 0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let has_saved = nodes.iter().any(|node| saved.contains_key(&node.id));
     let mut xs = vec![0.0_f64; n];
@@ -1112,29 +2170,14 @@ fn layout_force(
         }
     }
     if nodes.iter().all(|node| saved.contains_key(&node.id)) {
-        return xs.into_iter().zip(ys).collect();
+        return Ok(xs.into_iter().zip(ys).collect());
     }
-    let mut index_by_id: HashMap<&str, usize> = HashMap::with_capacity(n * 2);
-    for (i, node) in nodes.iter().enumerate() {
-        index_by_id.insert(node.id.as_str(), i);
-    }
-    let mut edge_pairs: Vec<(usize, usize)> = Vec::with_capacity(edges.len());
-    let mut seen_pairs: HashSet<(usize, usize)> = HashSet::with_capacity(edges.len() * 2);
-    for edge in edges {
-        let Some(&a) = index_by_id.get(edge.from.as_str()) else {
-            continue;
-        };
-        let Some(&b) = index_by_id.get(edge.to.as_str()) else {
-            continue;
-        };
-        if a == b {
-            continue;
-        }
-        let pair = if a < b { (a, b) } else { (b, a) };
-        if seen_pairs.insert(pair) {
-            edge_pairs.push(pair);
-        }
-    }
+    // Edges are already resolved to unique duplicate-free index pairs by the
+    // snapshot builder, so force layout only borrows them here.
+    let edge_pairs: Vec<(usize, usize)> = edges
+        .iter()
+        .map(|&(a, b)| (a as usize, b as usize))
+        .collect();
     let iterations = match n {
         0..=40 => 70,
         41..=150 => 46,
@@ -1159,7 +2202,12 @@ fn layout_force(
     let mut fx = vec![0.0_f64; n];
     let mut fy = vec![0.0_f64; n];
 
-    for _ in 0..iterations {
+    for iteration in 0..iterations {
+        if iteration % 4 == 0 {
+            if let Some(op) = op {
+                op.check_cancel()?;
+            }
+        }
         cell_count.fill(0);
         cell_sum_x.fill(0.0);
         cell_sum_y.fill(0.0);
@@ -1273,10 +2321,10 @@ fn layout_force(
     if !has_saved {
         fit_positions(&mut out);
     }
-    out
+    Ok(out)
 }
 
-fn layout_radial(nodes: &[GraphNode]) -> Vec<(f64, f64)> {
+fn layout_radial(nodes: &[SnapshotNode]) -> Vec<(f64, f64)> {
     let n = nodes.len();
     if n == 0 {
         return Vec::new();
@@ -1325,12 +2373,12 @@ fn layout_radial(nodes: &[GraphNode]) -> Vec<(f64, f64)> {
     out
 }
 
-fn layout_hierarchical(nodes: &[GraphNode]) -> Vec<(f64, f64)> {
+fn layout_hierarchical(nodes: &[SnapshotNode]) -> Vec<(f64, f64)> {
     let n = nodes.len();
     if n == 0 {
         return Vec::new();
     }
-    let level_of = |node: &GraphNode| -> usize {
+    let level_of = |node: &SnapshotNode| -> usize {
         match node.node_type.as_str() {
             "project" => 0,
             "decision" => 1,
@@ -1389,7 +2437,7 @@ fn layout_hierarchical(nodes: &[GraphNode]) -> Vec<(f64, f64)> {
     out
 }
 
-fn layout_cluster(nodes: &[GraphNode]) -> Vec<(f64, f64)> {
+fn layout_cluster(nodes: &[SnapshotNode]) -> Vec<(f64, f64)> {
     let n = nodes.len();
     if n == 0 {
         return Vec::new();
@@ -1444,16 +2492,20 @@ fn layout_cluster(nodes: &[GraphNode]) -> Vec<(f64, f64)> {
 }
 
 fn compute_graph_positions(
-    nodes: &[GraphNode],
-    edges: &[GraphEdge],
+    nodes: &[SnapshotNode],
+    edges: &[(u32, u32)],
     layout: &str,
     saved: &HashMap<String, (f64, f64)>,
-) -> Vec<(f64, f64)> {
+    op: Option<&OperationGuard>,
+) -> Result<Vec<(f64, f64)>> {
+    if let Some(op) = op {
+        op.check_cancel()?;
+    }
     let mut out = match layout {
         "hierarchical" => layout_hierarchical(nodes),
         "radial" => layout_radial(nodes),
         "cluster" => layout_cluster(nodes),
-        _ => layout_force(nodes, edges, saved),
+        _ => layout_force(nodes, edges, saved, op)?,
     };
     if layout != "force" {
         for (i, node) in nodes.iter().enumerate() {
@@ -1465,5 +2517,8 @@ fn compute_graph_positions(
             fit_positions(&mut out);
         }
     }
-    out
+    if let Some(op) = op {
+        op.check_cancel()?;
+    }
+    Ok(out)
 }

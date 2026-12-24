@@ -8,6 +8,7 @@ import com.secretvault.app.core.NativeBridge
 import com.secretvault.app.core.VaultKeys
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -20,6 +21,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 class ApiException(val code: String, message: String) : Exception(message)
@@ -274,6 +276,24 @@ class VaultRepository(private val context: Context) {
     )
 
     /**
+     * Requests cancellation from a non-suspend cleanup path (screen disposal or
+     * superseded load) without blocking the main thread. Best effort only.
+     */
+    fun cancelOperationAsync(operationId: String) {
+        val thread = Thread {
+            runCatching {
+                NativeBridge.nativeCall(
+                    "operation.cancel",
+                    JSONObject().put("id", operationId).toString(),
+                )
+            }
+        }
+        thread.isDaemon = true
+        thread.name = "secretvault-cancel"
+        thread.start()
+    }
+
+    /**
      * Runs a Rust operation with an `operation_id` while polling its progress
      * from a second IO call. The JNI facade releases its handle lock before
      * dispatch, so status and cancel calls stay responsive during blocking work.
@@ -286,6 +306,18 @@ class VaultRepository(private val context: Context) {
     ): JSONObject = coroutineScope {
         if (_locked.value) throw ApiException("vault_locked", "Vault is locked")
         args.put("operation_id", operationId)
+        // A blocking JNI call cannot be interrupted from Kotlin, so a sibling
+        // watcher requests Rust-side cancellation as soon as the caller is
+        // cancelled (screen disposal, superseded scene request, tab switch)
+        // instead of waiting for the blocking call to return first.
+        val finished = AtomicBoolean(false)
+        val cancelWatcher = launch(Dispatchers.IO) {
+            try {
+                awaitCancellation()
+            } finally {
+                if (!finished.get()) cancelOperationAsync(operationId)
+            }
+        }
         val poller = if (onProgress != null) {
             launch {
                 while (isActive) {
@@ -304,8 +336,12 @@ class VaultRepository(private val context: Context) {
             }
         } else null
         try {
-            withContext(Dispatchers.IO) { callRaw(op, args) }
+            val result = withContext(Dispatchers.IO) { callRaw(op, args) }
+            finished.set(true)
+            result
         } finally {
+            finished.set(true)
+            cancelWatcher.cancel()
             poller?.cancel()
         }
     }

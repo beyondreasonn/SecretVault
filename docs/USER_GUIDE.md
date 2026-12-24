@@ -2,7 +2,7 @@
 
 This guide is written for everyday use first, then explains the more technical parts. Every button and setting name in **bold** matches the text shown in the app (`v0.1.0`).
 
-> **What was verified:** Rust unit/integration tests (14 core unit + 39 integration + 1 JNI unit), formatting/clippy, the host benchmark and the Android compile/release build passed in the development environment. There is no Android device, emulator or display there, so no in-app screenshots were captured and on-device taps, MCP endpoint reveal/screenshots/clipboard, notifications, Keystore wrapping, share-sheet handling, large-file pickers, screen-size/low-RAM behavior and battery behavior were not physically exercised. Screenshots should be added from a real device before a store release.
+> **What was verified:** Rust unit/integration tests (15 core unit + 41 integration + 1 JNI unit), formatting/clippy, the host benchmark and the Android compile/release build passed in the development environment. There is no Android device, emulator or display there, so no in-app screenshots were captured and on-device taps, MCP endpoint reveal/screenshots/clipboard, notifications, Keystore wrapping, share-sheet handling, large-file pickers, screen-size/low-RAM behavior and battery behavior were not physically exercised. Screenshots should be added from a real device before a store release.
 
 ---
 
@@ -233,7 +233,7 @@ Each field is encrypted with XChaCha20-Poly1305 using subkeys derived with HKDF-
 - Host benchmark numbers and limits (host container, not a phone) are in [PERFORMANCE.md](PERFORMANCE.md).
 
 ### Verification limits
-- Automated: Rust unit/integration tests (**14 core unit + 39 integration + 1 JNI unit**, including streaming large files/backups/packages and rollback, malicious ZIP rejection, graph scale to thousands of nodes with persisted layouts and low overlap, imported packages with colliding project/memory/entity IDs opening a unique-node graph, JNI panic containment, schema v5/v6 migrations, operation progress/cancel/duplicate/commit conflict, long fields/offset paging without truncation, deletion progress/cancel, locked/sensitive read defaults and wipe cleanup), formatting, clippy, host benchmark (1,200 memories, 26 MiB streaming roundtrip), Android Kotlin compile and release APK assembly were run in this environment.
+- Automated: Rust unit/integration tests (**15 core unit + 41 integration + 1 JNI unit**, including streaming large files/backups/packages and rollback, malicious ZIP rejection, graph scale to thousands of nodes with persisted layouts and low overlap, imported packages with colliding project/memory/entity IDs opening a unique-node graph, JNI panic containment, schema v5/v6 migrations, operation progress/cancel/duplicate/commit conflict, long fields/offset paging without truncation, deletion progress/cancel, locked/sensitive read defaults and wipe cleanup), formatting, clippy, host benchmark (1,200 memories, 26 MiB streaming roundtrip), Android Kotlin compile and release APK assembly were run in this environment.
 - Not verified here: physical Android rendering/touch/gestures, multiple screen sizes/low-RAM behavior, device rotation/insets, MCP endpoint reveal/screenshots/clipboard/notifications, Keystore/JNI runtime, notifications/foreground-service lifecycle, system document picker/save flows, share sheet, battery/OEM behavior, real client connections and device performance. No Android device, emulator or display is available in this environment.
 
 ---

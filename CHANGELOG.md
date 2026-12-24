@@ -2,7 +2,34 @@
 
 All notable changes to SecretVault. Version stays **0.1.0** (`versionCode 1`) for this overhaul.
 
-## v0.1.0 — streaming storage, Rust graph v6, privacy & progress (current)
+## v0.1.0 — bounded graph scenes, snapshot cache & stability audit (current)
+
+### Added
+
+- **Rust bounded graph scene/page API:** new `graph.scene` returns compact viewport/filter/search/focus/LOD packets bounded by default to 700 nodes / 1,400 edges (hard clamps 1,200 / 2,400), with deterministic 32×32 spatial-cell hashed round-robin sampling (organic coverage, not a grid look), selected-node + 16-neighbor reserve, prioritized edge budgets, bounds, honest `visible_nodes`/`visible_edges`, `sampled`, `detail`, revision, `cache_hit`, `layout_ms` and `positions_persisted`. New `graph.nodes` returns offset-paged accessible memory nodes (default 50, max 100, `total`, `has_more`) with the same privacy/type/query/focus filters. Both dispatch through the operation registry and validate arguments.
+- **Compact per-vault graph snapshot cache:** one retained Rust snapshot (24 MiB estimated-size budget; oversized snapshots stay request-local) keyed by scope, layout, graph revision, locked/sensitive flags and limit. Revision is fingerprinted only over graph-affecting tables (`memories`, `projects`, `relationships`, `entities`, `memory_entities`), so preference/layout-persistence/audit writes do not force a rebuild while memory/relationship/entity edits do. Legacy `graph` responses reuse the same snapshot builder and remain uncapped/compatible.
+- **Deterministic graph regression coverage:** new `graph_scene_filters_privacy_cache_invalidation_and_cancellation` and `graph_scene_stays_bounded_across_increasing_datasets_and_reloads` integration tests; extended the 1,200-node scale test with scene budgets, viewport, search, focus, hidden types, paging, cache hits and payload bounds, and extended the colliding-ID import test with scene/page ID safety.
+
+### Changed
+
+- **Android graph screen now consumes bounded Rust scenes/pages:** `GraphScreen.kt` no longer calls legacy `graph` or holds full parsed node/edge lists. It loads preferences then requests `graph.scene`; pan/zoom reports a debounced quantized viewport (`snapshotFlow`, 160 ms settle), while search/type/focus/layout/refresh changes reload bounded scenes; stale requests cancel their Rust operation. The canvas parses only scene packets, preserves selection/focus, keeps the previous scene during a viewport miss so controls never vanish, shows sampled/updating state, and lazily pages memories in 50-row `graph.nodes` chunks (automatic near-end load plus **Load more memories**). Rendered scene nodes/edges are read directly instead of rebuilding a full positions map.
+- **Prompt cancellation across JNI:** `VaultRepository.callTracked` now runs a sibling cancellation watcher so a cancelled coroutine (screen disposal, repeated Home/Vault/Graph navigation, superseded scene/import/export/search) requests Rust-side `operation.cancel` immediately even while the JNI call is blocking; `cancelOperationAsync` supports non-suspend cleanup. Graph layout Force checks cancellation between iterations and the legacy/bounded snapshot builders check cancellation while loading, building edges, laying out and persisting.
+- **Architecture decision documented:** evaluated Slint, egui/eframe + `android-activity`/wgpu, Iced/Dioxus and the thin Compose shell for performance, lifecycle, accessibility and responsiveness. Decision: keep Kotlin/Compose as the thin Android shell because Rust already owns queries/layout/scenes/paging and the measured full-graph JNI/Compose path is now bounded; a Rust UI rewrite would add runtime/APK/accessibility/lifecycle risk without a remaining measured bottleneck. Revisit only with mature Android accessibility/IME/lifecycle support and on-device measurements.
+
+### Fixed
+
+- **Bounded search-decryption memory:** the vault search feature cache previously retained every decrypted document (title, summary, content, lowercase copies, tokens and vector) for the lifetime of the open vault, so a global semantic/hybrid scan over a large vault could grow unbounded on a low-RAM phone. It is now a byte-bounded LRU (`12 MiB`, oversize single documents not retained, updates still invalidate immediately) with a unit test covering eviction order and budget enforcement.
+- **Knowledge-graph crash root cause addressed on the interactive path:** the Android graph previously received the entire eligible graph as one JSON payload (20k memories produced ~15 MB JSON, 20,001 nodes / 40,000 edges), then parsed/copied/drew every node and edge each frame. Android now requests bounded viewport/LOD scenes (~300 KB JSON at 20k memories, capped at 700 rendered nodes by default) and paged memory lists, so memory, parse, and draw cost no longer scale with vault size on screen; legacy full-graph behavior remains for CLI/MCP/export/tests.
+- **Graph snapshot invalidation correctness:** preference/appearance and coordinate persistence writes no longer invalidate the graph snapshot; memory/project/relationship/entity mutations do. Hidden-type validation rejects unknown types, selected nodes are preserved outside the viewport, and selection clears when filters hide it.
+- **Documentation/consistency:** corrected release-profile documentation to `panic = "unwind"` for JNI panic containment; refreshed architecture, performance (including host 5k/20k scene probe), README, attributions and release guide.
+
+### Verification notes (current)
+
+- `cargo fmt --check`, `cargo clippy --release --workspace --all-targets --offline -- -D warnings`, and `cargo test --release --workspace --offline -- --test-threads=1` cover **15 core unit + 41 integration + 1 JNI unit tests**.
+- Host graph scene probe (aarch64 Linux container, **not a phone**): 5,000 memories -> legacy 3,762,554 bytes / 202.8 ms vs bounded scene 312,882 bytes (700 nodes, 809 edges) / 11.6 ms first and 10.7 ms cached; 20,000 memories / 40,000 edges -> legacy 15,058,541 bytes / 989.6 ms vs bounded scene 300,663 bytes (700 nodes, 725 edges) / 52.8 ms first and 40.3 ms cached; `graph.nodes` page 50 nodes ~14 KB. Shared-host probe in same process; device peak RAM/CPU and Compose frame time were **not** measured.
+- Android `:app:compileReleaseKotlin` and `:app:assembleRelease` succeed after the scene/paging/cancellation changes; JNI `.so` rebuilt for arm64-v8a and release assets/checksums regenerated and verified. No Android device, emulator, display or usable `adb` exists in this environment, so physical-device graph rendering, touch/pinch gestures, repeated Home/Vault/Graph navigation, low-RAM behavior, notifications, Keystore/JNI runtime, system pickers, share sheet, battery and device performance remain **unverified**; no device crash stack/logcat/RSS/frame-time evidence can be produced here.
+
+## v0.1.0 — streaming storage, Rust graph v6, privacy & progress (previous pass)
 
 ### Added
 

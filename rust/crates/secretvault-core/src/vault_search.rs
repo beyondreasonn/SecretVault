@@ -10,7 +10,7 @@ use crate::error::{Result, SvError};
 use crate::models::*;
 use crate::now_ms;
 use crate::tokenize;
-use crate::vault::{contains_ci, RawMemory, Vault, MEMORY_SELECT};
+use crate::vault::{contains_ci, RawMemory, Vault, MEMORY_SELECT, SEARCH_CACHE_BUDGET_BYTES};
 
 impl Vault {
     pub(crate) fn list_memories_conn(
@@ -335,11 +335,11 @@ impl Vault {
     ) -> Result<std::sync::Arc<crate::vault::CachedDoc>> {
         let fingerprint = Self::doc_fingerprint(raw);
         {
-            let cache = self
+            let mut cache = self
                 .search_cache
                 .lock()
                 .map_err(|_| SvError::storage("search cache lock poisoned"))?;
-            if let Some(hit) = cache.entries.get(&raw.id) {
+            if let Some(hit) = cache.get(&raw.id) {
                 if hit.fingerprint == fingerprint {
                     return Ok(hit.clone());
                 }
@@ -405,11 +405,7 @@ impl Vault {
             .search_cache
             .lock()
             .map_err(|_| SvError::storage("search cache lock poisoned"))?;
-        if let Some(old) = cache.entries.get(&raw.id) {
-            cache.bytes = cache.bytes.saturating_sub(old.bytes);
-        }
-        cache.entries.insert(raw.id.clone(), doc.clone());
-        cache.bytes = cache.bytes.saturating_add(doc.bytes);
+        cache.insert(raw.id.clone(), doc.clone(), SEARCH_CACHE_BUDGET_BYTES);
         Ok(doc)
     }
 
@@ -733,5 +729,49 @@ impl Vault {
             revoked_clients,
             db_path: self.db_path.display().to_string(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::vault::SearchCache;
+
+    fn cached_doc(bytes: usize) -> std::sync::Arc<crate::vault::CachedDoc> {
+        std::sync::Arc::new(crate::vault::CachedDoc {
+            fingerprint: 1,
+            title: String::new(),
+            summary: String::new(),
+            content: String::new(),
+            title_l: String::new(),
+            summary_l: String::new(),
+            content_l: String::new(),
+            tags: Vec::new(),
+            tokens: Vec::new(),
+            vector: Vec::new(),
+            bytes,
+        })
+    }
+
+    #[test]
+    fn search_cache_evicts_least_recently_used_documents_to_stay_bounded() {
+        let mut cache = SearchCache::default();
+        cache.insert("a".into(), cached_doc(40), 100);
+        cache.insert("b".into(), cached_doc(40), 100);
+        assert!(cache.bytes <= 100);
+        assert!(cache.get("a").is_some());
+        // Inserting c exceeds the 100-byte budget, so the least-recently used
+        // entry (b) is evicted while recently used a stays cached.
+        cache.insert("c".into(), cached_doc(40), 100);
+        assert!(cache.bytes <= 100);
+        assert!(cache.get("a").is_some());
+        assert!(cache.get("b").is_none());
+        assert!(cache.get("c").is_some());
+        // A single document larger than the whole budget is never retained.
+        cache.insert("huge".into(), cached_doc(101), 100);
+        assert!(cache.get("huge").is_none());
+        assert!(cache.bytes <= 100);
+        cache.remove("a");
+        assert!(cache.get("a").is_none());
+        assert!(cache.bytes <= 100);
     }
 }

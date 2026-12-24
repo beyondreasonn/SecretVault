@@ -2,6 +2,7 @@
 //! The vault type, lifecycle, search, graph and MCP live in focused modules
 //! using `impl Vault` blocks over the same connection mutex.
 
+use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -53,10 +54,75 @@ pub(crate) struct CachedDoc {
     pub(crate) bytes: usize,
 }
 
+/// Bounded LRU cache of decrypted search documents. Full-text search caches
+/// title/summary/content plus token and vector features; without a byte budget
+/// a single global semantic scan on a large vault would retain every decrypted
+/// memory for the lifetime of the open vault on a low-RAM phone.
+pub(crate) const SEARCH_CACHE_BUDGET_BYTES: usize = 12 * 1024 * 1024;
+
 #[derive(Default)]
 pub(crate) struct SearchCache {
     pub(crate) entries: HashMap<String, Arc<CachedDoc>>,
     pub(crate) bytes: usize,
+    ticks: HashMap<String, u64>,
+    order: BTreeMap<u64, String>,
+    next_tick: u64,
+}
+
+impl SearchCache {
+    pub(crate) fn get(&mut self, id: &str) -> Option<Arc<CachedDoc>> {
+        let doc = self.entries.get(id).cloned()?;
+        let tick = self.next_tick();
+        if let Some(old_tick) = self.ticks.remove(id) {
+            self.order.remove(&old_tick);
+        }
+        self.ticks.insert(id.to_string(), tick);
+        self.order.insert(tick, id.to_string());
+        Some(doc)
+    }
+
+    pub(crate) fn insert(&mut self, id: String, doc: Arc<CachedDoc>, budget_bytes: usize) {
+        if let Some(old) = self.entries.remove(&id) {
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+        }
+        if let Some(old_tick) = self.ticks.remove(&id) {
+            self.order.remove(&old_tick);
+        }
+        if doc.bytes > budget_bytes {
+            return;
+        }
+        let tick = self.next_tick();
+        self.bytes = self.bytes.saturating_add(doc.bytes);
+        self.ticks.insert(id.clone(), tick);
+        self.order.insert(tick, id.clone());
+        self.entries.insert(id, doc);
+        while self.bytes > budget_bytes {
+            let Some((&old_tick, _)) = self.order.iter().next() else {
+                break;
+            };
+            let Some(old_id) = self.order.remove(&old_tick) else {
+                break;
+            };
+            self.ticks.remove(&old_id);
+            if let Some(old) = self.entries.remove(&old_id) {
+                self.bytes = self.bytes.saturating_sub(old.bytes);
+            }
+        }
+    }
+
+    pub(crate) fn remove(&mut self, id: &str) {
+        if let Some(old) = self.entries.remove(id) {
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+        }
+        if let Some(tick) = self.ticks.remove(id) {
+            self.order.remove(&tick);
+        }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.next_tick = self.next_tick.wrapping_add(1);
+        self.next_tick
+    }
 }
 
 pub struct Vault {
@@ -66,6 +132,7 @@ pub struct Vault {
     pub(crate) conn: Mutex<Connection>,
     pub(crate) http_server: Mutex<Option<crate::http::HttpServerHandle>>,
     pub(crate) search_cache: Mutex<SearchCache>,
+    pub(crate) graph_cache: Mutex<Option<crate::graph::GraphCacheEntry>>,
     pub(crate) operations: crate::progress::OperationRegistry,
 }
 
@@ -233,6 +300,7 @@ impl Vault {
             conn: Mutex::new(conn),
             http_server: Mutex::new(None),
             search_cache: Mutex::new(SearchCache::default()),
+            graph_cache: Mutex::new(None),
             operations: crate::progress::OperationRegistry::new(),
         };
         {
@@ -287,9 +355,7 @@ impl Vault {
 
     pub(crate) fn invalidate_search_doc(&self, memory_id: &str) {
         if let Ok(mut cache) = self.search_cache.lock() {
-            if let Some(old) = cache.entries.remove(memory_id) {
-                cache.bytes = cache.bytes.saturating_sub(old.bytes);
-            }
+            cache.remove(memory_id);
         }
     }
 

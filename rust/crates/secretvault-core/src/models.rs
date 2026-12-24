@@ -528,6 +528,111 @@ pub struct KnowledgeGraph {
     pub positions_persisted: bool,
 }
 
+/// Bounded render packet for the Android graph canvas. The legacy full
+/// [`KnowledgeGraph`] response remains available for CLI/MCP/export callers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphSceneNode {
+    pub id: String,
+    pub label: String,
+    #[serde(rename = "type")]
+    pub node_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    pub weight: f64,
+    pub inferred: bool,
+    pub locked: bool,
+    pub x: f64,
+    pub y: f64,
+    pub degree: usize,
+    pub lod: String,
+    pub memory: bool,
+    pub openable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphSceneEdge {
+    pub from: String,
+    pub to: String,
+    pub relation: String,
+    pub inferred: bool,
+    pub belongs_to: bool,
+}
+
+/// Query for a bounded graph scene render packet. Coordinates are normalized
+/// graph space (`[-1, 1]`); `viewport` is `[min_x, min_y, max_x, max_y]`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GraphSceneQuery {
+    pub project_id: Option<String>,
+    pub project: Option<String>,
+    pub include_sensitive: bool,
+    pub include_locked: bool,
+    pub hidden_types: Vec<String>,
+    pub query: String,
+    pub selected_id: Option<String>,
+    pub focus_selected: bool,
+    pub viewport: Option<[f64; 4]>,
+    pub max_nodes: Option<usize>,
+    pub max_edges: Option<usize>,
+    pub force_refresh: bool,
+}
+
+/// Query for the lazily paged accessible node list under the graph.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GraphNodePageQuery {
+    pub project_id: Option<String>,
+    pub project: Option<String>,
+    pub include_sensitive: bool,
+    pub include_locked: bool,
+    pub hidden_types: Vec<String>,
+    pub query: String,
+    pub selected_id: Option<String>,
+    pub focus_selected: bool,
+    pub offset: usize,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphScene {
+    pub scope: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_name: Option<String>,
+    pub layout: String,
+    pub total_nodes: usize,
+    pub total_edges: usize,
+    /// Nodes matching the requested filters before LOD/sampling.
+    pub visible_nodes: usize,
+    /// Edges between matching nodes before the render edge budget.
+    pub visible_edges: usize,
+    pub rendered_nodes: usize,
+    pub sampled: bool,
+    /// Effective scene mode: overview | viewport | search | focus.
+    pub detail: String,
+    pub nodes: Vec<GraphSceneNode>,
+    pub edges: Vec<GraphSceneEdge>,
+    /// Bounds of rendered nodes as `[min_x, min_y, max_x, max_y]`.
+    pub bounds: [f64; 4],
+    pub revision: u64,
+    pub cache_hit: bool,
+    pub layout_ms: u64,
+    pub positions_persisted: bool,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphNodePage {
+    pub nodes: Vec<GraphSceneNode>,
+    pub total: usize,
+    pub offset: usize,
+    pub limit: usize,
+    pub has_more: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpClientInfo {
     pub id: String,

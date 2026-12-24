@@ -47,7 +47,7 @@ The workspace resolves dependencies through `rust/Cargo.lock`. Key direct depend
 
 `zip` and `flate2` were restored only for the Rust-owned portable project package pipeline (`docs/PACKAGE_FORMAT.md`); they are not used for a bundled starter vault or any network download. All added versions were queried against OSV on 2026-12-23 with no advisories reported.
 
-Android ships `libsecretvault_jni.so` (release profile with size optimization, LTO, one codegen unit, panic abort and stripping). The release APK is minified and resource-shrunk. Desktop/host-only crates and test code are not packaged in the APK.
+Android ships `libsecretvault_jni.so` (release profile with size optimization, LTO, one codegen unit, panic unwind for JNI panic containment and stripping). The release APK is minified and resource-shrunk. Desktop/host-only crates and test code are not packaged in the APK.
 
 ## Bundled assets
 

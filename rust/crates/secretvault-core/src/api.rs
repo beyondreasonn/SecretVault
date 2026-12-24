@@ -352,6 +352,76 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
             )?;
             Ok(serde_json::to_value(g)?)
         }
+        "graph.scene" => {
+            let (scope, pid, pname) = graph_scope_args(args)?;
+            let viewport = args
+                .get("viewport")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| {
+                    if arr.len() == 4 {
+                        let mut out = [0.0f64; 4];
+                        for (i, slot) in out.iter_mut().enumerate() {
+                            *slot = arr[i].as_f64()?;
+                        }
+                        Some(out)
+                    } else {
+                        None
+                    }
+                });
+            let q = GraphSceneQuery {
+                project_id: pid,
+                project: pname,
+                include_sensitive: opt_bool(args, "include_sensitive").unwrap_or(false),
+                include_locked: opt_bool(args, "include_locked").unwrap_or(false),
+                hidden_types: opt_str_vec(args, "hidden_types"),
+                query: opt_str(args, "query").unwrap_or_default(),
+                selected_id: opt_str(args, "selected_id"),
+                focus_selected: opt_bool(args, "focus_selected").unwrap_or(false),
+                viewport,
+                max_nodes: opt_i64(args, "max_nodes")
+                    .filter(|v| *v > 0)
+                    .map(|v| v as usize),
+                max_edges: opt_i64(args, "max_edges")
+                    .filter(|v| *v > 0)
+                    .map(|v| v as usize),
+                force_refresh: opt_bool(args, "force_refresh").unwrap_or(false),
+            };
+            let label = if scope == "global" {
+                "Global graph"
+            } else {
+                "Project graph"
+            };
+            let scene = run_operation(vault, args, "graph_scene", label, 0, |op| {
+                vault.get_graph_scene(&q, Some(op))
+            })?;
+            Ok(serde_json::to_value(scene)?)
+        }
+        "graph.nodes" => {
+            let (scope, pid, pname) = graph_scope_args(args)?;
+            let q = GraphNodePageQuery {
+                project_id: pid,
+                project: pname,
+                include_sensitive: opt_bool(args, "include_sensitive").unwrap_or(false),
+                include_locked: opt_bool(args, "include_locked").unwrap_or(false),
+                hidden_types: opt_str_vec(args, "hidden_types"),
+                query: opt_str(args, "query").unwrap_or_default(),
+                selected_id: opt_str(args, "selected_id"),
+                focus_selected: opt_bool(args, "focus_selected").unwrap_or(false),
+                offset: opt_i64(args, "offset").unwrap_or(0).max(0) as usize,
+                limit: opt_i64(args, "limit")
+                    .filter(|v| *v > 0)
+                    .map(|v| v as usize),
+            };
+            let label = if scope == "global" {
+                "Global graph nodes"
+            } else {
+                "Project graph nodes"
+            };
+            let page = run_operation(vault, args, "graph_nodes", label, 0, |op| {
+                vault.get_graph_node_page(&q, Some(op))
+            })?;
+            Ok(serde_json::to_value(page)?)
+        }
         "graph.preferences.get" => {
             let (scope, pid, pname) = graph_scope_args(args)?;
             let prefs = vault.get_graph_preferences_for(pid.as_deref(), pname.as_deref())?;
