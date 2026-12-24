@@ -3,7 +3,6 @@ package com.secretvault.app
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -156,9 +155,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Keep decrypted vault content out of screenshots, screen recordings
-        // and the recent-apps thumbnail.
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (savedInstanceState != null) {
             pendingText = savedInstanceState.getString(KEY_PENDING_TEXT)
             pendingRoute = savedInstanceState.getString(KEY_PENDING_ROUTE)

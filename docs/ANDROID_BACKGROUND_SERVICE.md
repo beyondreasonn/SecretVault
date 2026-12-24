@@ -37,7 +37,7 @@ The notification tap opens `MainActivity` with `open_route=mcp`, navigating to t
 
 ## Notification permission and privacy
 
-On Android 13+ the **MCP Connections** screen requests `POST_NOTIFICATIONS` before starting the service. Denial is surfaced honestly: Android may hide the notification and the service may be less reliable; the UI does not pretend permission was granted. The notification channel uses `IMPORTANCE_LOW`, `setShowBadge(false)`, vibration/sound disabled, `setSilent(true)` and `VISIBILITY_PRIVATE`; it deliberately omits the endpoint/host/port and all credentials. MainActivity sets `FLAG_SECURE`, and MCP endpoint reveal resets on app stop/screen disposal. Masking hides private MCP connection details and protects against casual screenshots/recordings but complements, not replaces, encryption at rest; normal vault content and filenames are not masked.
+On Android 13+ the **MCP Connections** screen requests `POST_NOTIFICATIONS` before starting the service. Denial is surfaced honestly: Android may hide the notification and the service may be less reliable; the UI does not pretend permission was granted. The notification channel uses `IMPORTANCE_LOW`, `setShowBadge(false)`, vibration/sound disabled, `setSilent(true)` and `VISIBILITY_PRIVATE`; it deliberately omits the endpoint/host/port and all credentials. MainActivity does not set `FLAG_SECURE`, so screenshots and screen recordings are allowed; MCP endpoint reveal resets on app stop/screen disposal. Masking hides private MCP connection details on screen by default but complements, not replaces, encryption at rest; normal vault content and filenames are not masked.
 
 ## Boot recovery
 
@@ -64,7 +64,7 @@ Wiping the vault stops the service, stops the native service handle, deletes vau
 
 1. Install release APK, unlock vault, create a client token.
 2. Start service → confirm notification appears with **Open SecretVault**/**Stop service** actions, contains **Endpoint hidden · loopback only** (no endpoint/host/port/token), status card shows **AI bridge running** / **LIVE**, endpoint shows `[HIDDEN]` by default, and **Reveal endpoint** then **Copy endpoint** work without exposing tokens.
-3. Confirm `FLAG_SECURE` blocks screenshots/recent-app previews in normal Android UI; confirm **Reveal endpoint** masks/unmasks only MCP connection details and resets on leaving the screen/app or locking; confirm normal titles/filenames remain visible; confirm sensitive clipboard entries carry the Android sensitive flag via supported UI/log disclosure.
+3. Confirm screenshots and screen recordings are allowed (no `FLAG_SECURE` blocking) and recent-app previews work; confirm **Reveal endpoint** masks/unmasks only MCP connection details and resets on leaving the screen/app or locking; confirm normal titles/filenames remain visible; confirm sensitive clipboard entries carry the Android sensitive flag via supported UI/log disclosure.
 4. Lock/close UI → confirm server still answers; tap **Stop service** → confirm client fails and notification is removed.
 5. Kill app / reboot with **Resume after restart** on → confirm recovery; repeat with it off → confirm no auto-start.
 6. Deny notification permission on Android 13+ → confirm honest warning and behavior.
