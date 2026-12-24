@@ -110,6 +110,13 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
         })),
         "dashboard" => Ok(serde_json::to_value(vault.dashboard()?)?),
         "storage.stats" => Ok(serde_json::to_value(vault.storage_stats()?)?),
+        "storage.attachments" => Ok(serde_json::to_value(
+            vault.list_attachments(opt_i64(args, "limit"))?,
+        )?),
+        "storage.deleted" => Ok(serde_json::to_value(
+            vault.list_deleted_memories(opt_i64(args, "limit"))?,
+        )?),
+        "storage.purge_deleted" => Ok(serde_json::to_value(vault.purge_deleted_memories(actor)?)?),
         "audit.list" => {
             let limit = opt_i64(args, "limit").unwrap_or(100);
             Ok(serde_json::to_value(vault.list_audit(limit)?)?)
@@ -141,8 +148,8 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
         }
         "projects.delete" => {
             let id = arg_str(args, "id")?;
-            vault.delete_project(&id, actor)?;
-            Ok(json!({"deleted": true, "id": id}))
+            let summary = vault.delete_project(&id, actor)?;
+            Ok(serde_json::to_value(summary)?)
         }
 
         // ---------- memories ----------
@@ -182,6 +189,10 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
             let id = arg_str(args, "id")?;
             vault.delete_memory(&id, actor)?;
             Ok(json!({"deleted": true, "id": id}))
+        }
+        "memories.purge" | "storage.purge_memory" => {
+            let id = arg_str(args, "id")?;
+            Ok(serde_json::to_value(vault.purge_memory(&id, actor)?)?)
         }
         "memories.restore" => {
             let id = arg_str(args, "id")?;
@@ -368,6 +379,10 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
             let dest = arg_str(args, "dest")?;
             let att = vault.export_attachment(&id, Path::new(&dest))?;
             Ok(serde_json::to_value(att)?)
+        }
+        "attachments.delete" => {
+            let id = arg_str(args, "id")?;
+            Ok(serde_json::to_value(vault.delete_attachment(&id, actor)?)?)
         }
 
         // ---------- portable project packages ----------

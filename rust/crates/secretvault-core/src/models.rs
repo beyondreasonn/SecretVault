@@ -409,8 +409,57 @@ pub struct StorageStats {
     pub total_bytes: i64,
     pub attachment_count: i64,
     pub memory_count: i64,
+    #[serde(default)]
+    pub project_count: i64,
+    #[serde(default)]
+    pub deleted_memory_count: i64,
     pub by_kind: Vec<CountItem>,
     pub by_layer: Vec<CountItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredAttachmentInfo {
+    pub id: String,
+    pub memory_id: String,
+    pub filename: String,
+    pub mime: String,
+    pub size: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeletedMemoryInfo {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+    pub layer: String,
+    pub deleted_at: i64,
+    pub attachment_count: i64,
+    pub attachment_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PurgeSummary {
+    pub deleted_memories: usize,
+    pub deleted_attachments: usize,
+    pub freed_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentDeleteSummary {
+    pub deleted: bool,
+    pub id: String,
+    pub freed_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectDeleteSummary {
+    pub deleted: bool,
+    pub id: String,
+    pub memories_unassigned: usize,
+    pub attachments_preserved: usize,
+    pub relationships_removed: usize,
+    pub preferences_removed: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

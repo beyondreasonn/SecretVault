@@ -1873,7 +1873,7 @@ fn schema_is_current_and_legacy_sync_surface_is_removed() {
     let vault = open_vault(dir.path());
     let info = dispatch(&Arc::new(vault), "vault.info", &json!({}));
     assert_eq!(info["ok"], true);
-    assert_eq!(info["data"]["schema_version"], 4);
+    assert_eq!(info["data"]["schema_version"], 5);
     let dir2 = TempDir::new().unwrap();
     let vault = open_vault(dir2.path());
     let arc = Arc::new(vault);
@@ -3305,4 +3305,272 @@ fn package_portability_edge_cases_cancel_recovery_and_dense_graph_truncation() {
     assert!(!complete.truncated);
     assert!(complete.nodes.len() >= 141);
     assert_eq!(complete.total_nodes, complete.nodes.len());
+}
+
+#[test]
+fn storage_management_deletes_individual_items_and_reports_project_deletion() {
+    let dir = TempDir::new().unwrap();
+    let vault = Arc::new(open_vault(dir.path()));
+    let alpha = vault
+        .create_project("Storage Alpha", "", "#8B5CF6", "user")
+        .unwrap();
+    let beta = vault
+        .create_project("Storage Beta", "", "#22D3EE", "user")
+        .unwrap();
+    let keep = capture(&vault, "Keep memory", "unrelated kept content");
+    let trash = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Trash memory".into(),
+                content: "soft deleted content".into(),
+                project_id: Some(alpha.id.clone()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+
+    let file_a = dir.path().join("a.txt");
+    let file_b = dir.path().join("b.txt");
+    fs::write(&file_a, b"attachment alpha bytes").unwrap();
+    fs::write(&file_b, b"attachment trash bytes").unwrap();
+    let att_keep = vault
+        .add_attachment(&keep.summary.id, &file_a, "a.txt", "text/plain", "user")
+        .unwrap();
+    let att_trash = vault
+        .add_attachment(&trash.summary.id, &file_b, "b.txt", "text/plain", "user")
+        .unwrap();
+
+    // Soft-delete the trash memory now so it appears in storage cleanup; an
+    // active memory cannot be purged without first moving it to trash.
+    let active_purge = dispatch(
+        &vault,
+        "storage.purge_memory",
+        &json!({"id": trash.summary.id}),
+    );
+    assert_eq!(active_purge["ok"], false);
+    assert_eq!(active_purge["error"]["code"], "invalid_input");
+    dispatch(&vault, "memories.delete", &json!({"id": trash.summary.id}));
+
+    // Statistics expose real item counts and trash size.
+    let stats = dispatch(&vault, "storage.stats", &json!({}));
+    assert_eq!(stats["ok"], true);
+    assert_eq!(stats["data"]["project_count"], 2);
+    assert_eq!(stats["data"]["memory_count"], 1);
+    assert_eq!(stats["data"]["deleted_memory_count"], 1);
+    assert_eq!(stats["data"]["attachment_count"], 2);
+    assert!(stats["data"]["attachments_bytes"].as_i64().unwrap() >= 40);
+
+    // Individual stored attachments are listed with decrypted names and sizes.
+    let listed = dispatch(&vault, "storage.attachments", &json!({"limit": 10}));
+    assert_eq!(listed["ok"], true);
+    let listed = listed["data"].as_array().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().any(|a| a["filename"] == "b.txt"));
+
+    // Deleting one attachment removes its blob and row but preserves the memory
+    // and every unrelated record.
+    let deleted = dispatch(&vault, "attachments.delete", &json!({"id": att_keep.id}));
+    assert_eq!(deleted["ok"], true);
+    assert_eq!(deleted["data"]["freed_bytes"], 22);
+    let dest = dir.path().join("should-not-exist.txt");
+    assert!(vault.export_attachment(&att_keep.id, &dest).is_err());
+    assert!(vault.get_memory(&keep.summary.id, false).is_ok());
+    assert!(vault
+        .list_deleted_memories(None)
+        .unwrap()
+        .iter()
+        .any(|m| m.id == trash.summary.id));
+    let still = dispatch(&vault, "attachments.delete", &json!({"id": att_keep.id}));
+    assert_eq!(still["ok"], false);
+    assert_eq!(still["error"]["code"], "not_found");
+
+    // Soft-deleted memory shows in storage management, can be restored, and
+    // then permanently purged with its remaining attachment.
+    let deleted_list = dispatch(&vault, "storage.deleted", &json!({}));
+    assert_eq!(deleted_list["ok"], true);
+    let row = deleted_list["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == trash.summary.id)
+        .expect("trash entry");
+    assert_eq!(row["title"], "Trash memory");
+    assert_eq!(row["attachment_count"], 1);
+    let restored = dispatch(&vault, "memories.restore", &json!({"id": trash.summary.id}));
+    assert_eq!(restored["ok"], true);
+    let after_restore = dispatch(&vault, "storage.deleted", &json!({}));
+    assert_eq!(after_restore["data"].as_array().unwrap().len(), 0);
+    dispatch(&vault, "memories.delete", &json!({"id": trash.summary.id}));
+    let purge = dispatch(
+        &vault,
+        "storage.purge_memory",
+        &json!({"id": trash.summary.id}),
+    );
+    assert_eq!(purge["ok"], true);
+    assert_eq!(purge["data"]["deleted_attachments"], 1);
+    assert!(purge["data"]["freed_bytes"].as_i64().unwrap() >= 20);
+    assert!(vault.get_memory(&trash.summary.id, false).is_err());
+    assert!(vault.export_attachment(&att_trash.id, &dest).is_err());
+    assert!(vault.get_memory(&keep.summary.id, false).is_ok());
+
+    // Project deletion deletes project graph/preferences and reports exact
+    // consequences while preserving memories, attachments and other projects.
+    let pref_args = json!({
+        "scope": "project",
+        "project_id": beta.id,
+        "preferences": {"layout": "radial"}
+    });
+    dispatch(&vault, "graph.preferences.save", &pref_args);
+    let moved = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Beta memory".into(),
+                content: "beta content".into(),
+                project_id: Some(beta.id.clone()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    let moved2 = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "Beta memory 2".into(),
+                content: "beta second content".into(),
+                project_id: Some(beta.id.clone()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    assert!(vault
+        .add_relationship(
+            &moved.summary.id,
+            &moved2.summary.id,
+            "relates_to",
+            "beta edge",
+            true,
+            "user",
+        )
+        .is_ok());
+    let beta_att = dir.path().join("beta.txt");
+    fs::write(&beta_att, b"beta file").unwrap();
+    let kept_att = vault
+        .add_attachment(
+            &moved.summary.id,
+            &beta_att,
+            "beta.txt",
+            "text/plain",
+            "user",
+        )
+        .unwrap();
+    let del = dispatch(&vault, "projects.delete", &json!({"id": beta.id}));
+    assert_eq!(del["ok"], true);
+    assert_eq!(del["data"]["deleted"], true);
+    assert_eq!(del["data"]["memories_unassigned"], 2);
+    assert_eq!(del["data"]["attachments_preserved"], 1);
+    assert!(del["data"]["relationships_removed"].as_u64().unwrap() >= 1);
+    assert_eq!(del["data"]["preferences_removed"], 1);
+    let moved_after = vault.get_memory(&moved.summary.id, false).unwrap();
+    assert!(moved_after.summary.project_id.is_none());
+    assert_eq!(moved_after.attachments.len(), 1);
+    assert_eq!(moved_after.attachments[0].id, kept_att.id);
+    let graph = dispatch(
+        &vault,
+        "graph.preferences.get",
+        &json!({"scope": "project", "project_id": beta.id}),
+    );
+    assert_eq!(graph["ok"], false);
+    assert_eq!(graph["error"]["code"], "not_found");
+    let missing = dispatch(&vault, "projects.delete", &json!({"id": beta.id}));
+    assert_eq!(missing["ok"], false);
+    assert_eq!(missing["error"]["code"], "not_found");
+    // Exporting the preserved attachment still yields its original bytes.
+    let extracted = dir.path().join("beta-out.txt");
+    vault.export_attachment(&kept_att.id, &extracted).unwrap();
+    assert_eq!(fs::read(&extracted).unwrap(), b"beta file");
+}
+
+#[test]
+fn account_wipe_clears_trash_attachments_graph_preferences_and_stats() {
+    let dir = TempDir::new().unwrap();
+    let vault = Arc::new(open_vault(dir.path()));
+    let project = vault
+        .create_project("Wipe scope", "", "#8B5CF6", "user")
+        .unwrap();
+    dispatch(
+        &vault,
+        "graph.preferences.save",
+        &json!({
+            "scope": "project",
+            "project_id": project.id,
+            "preferences": {"layout": "cluster", "background": "obsidian"}
+        }),
+    );
+    let trash = vault
+        .capture_memory(
+            &CaptureInput {
+                title: "To be wiped".into(),
+                content: "wiped memory content".into(),
+                project_id: Some(project.id.clone()),
+                ..Default::default()
+            },
+            "user",
+        )
+        .unwrap();
+    let file = dir.path().join("wipe.txt");
+    fs::write(&file, b"wipe attachment bytes").unwrap();
+    vault
+        .add_attachment(&trash.summary.id, &file, "wipe.txt", "text/plain", "user")
+        .unwrap();
+    dispatch(&vault, "memories.delete", &json!({"id": trash.summary.id}));
+    assert_eq!(
+        dispatch(&vault, "storage.deleted", &json!({}))["data"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        fs::read_dir(dir.path().join("attachments"))
+            .unwrap()
+            .count(),
+        1
+    );
+
+    let wiped = dispatch(&vault, "account.wipe", &json!({}));
+    assert_eq!(wiped["ok"], true);
+    assert_eq!(wiped["data"]["wiped"], true);
+    assert_eq!(wiped["data"]["deleted_memories"], 1);
+    assert_eq!(wiped["data"]["deleted_projects"], 1);
+    assert_eq!(wiped["data"]["deleted_attachments"], 1);
+    let stats = dispatch(&vault, "storage.stats", &json!({}));
+    assert_eq!(stats["data"]["memory_count"], 0);
+    assert_eq!(stats["data"]["deleted_memory_count"], 0);
+    assert_eq!(stats["data"]["attachment_count"], 0);
+    assert_eq!(stats["data"]["project_count"], 0);
+    assert_eq!(stats["data"]["attachments_bytes"], 0);
+    assert!(dispatch(&vault, "storage.deleted", &json!({}))["data"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(dispatch(&vault, "storage.attachments", &json!({}))["data"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        dispatch(
+            &vault,
+            "graph.preferences.get",
+            &json!({"scope": "project", "project_id": project.id})
+        )["error"]["code"],
+        "not_found"
+    );
+    assert_eq!(
+        fs::read_dir(dir.path().join("attachments"))
+            .unwrap()
+            .count(),
+        0
+    );
 }

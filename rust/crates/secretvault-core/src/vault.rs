@@ -700,7 +700,7 @@ impl Vault {
         })
     }
 
-    pub fn delete_project(&self, id: &str, actor: &str) -> Result<()> {
+    pub fn delete_project(&self, id: &str, actor: &str) -> Result<ProjectDeleteSummary> {
         let conn = self
             .conn
             .lock()
@@ -713,19 +713,60 @@ impl Vault {
         if !exists {
             return Err(SvError::not_found("project"));
         }
-        let tx = conn.unchecked_transaction()?;
-        // Memories keep their content and become unassigned via ON DELETE SET NULL.
-        // Project-scoped relationships survive as global links, while graph
-        // preferences for the removed project are discarded.
-        tx.execute(
-            "UPDATE relationships SET project_id=NULL WHERE project_id=?1",
+        let memories_unassigned: usize = conn.query_row(
+            "SELECT COUNT(*) FROM memories WHERE project_id=?1",
             [id],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        let attachments_preserved: usize = conn.query_row(
+            "SELECT COUNT(*) FROM attachments a JOIN memories m ON m.id=a.memory_id WHERE m.project_id=?1",
+            [id],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        let relationships_removed: usize = conn.query_row(
+            "SELECT COUNT(*) FROM relationships r WHERE r.project_id=? \
+             OR EXISTS(SELECT 1 FROM memories m WHERE m.id=r.from_id AND m.project_id=?) \
+             OR EXISTS(SELECT 1 FROM memories m WHERE m.id=r.to_id AND m.project_id=?)",
+            params![id, id, id],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        let preferences_removed: usize = conn.query_row(
+            "SELECT COUNT(*) FROM graph_preferences WHERE project_id=?1",
+            [id],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+
+        let tx = conn.unchecked_transaction()?;
+        // The project graph is removed with its project, while memories and
+        // their attachments are preserved as unassigned vault content. The
+        // database trigger also removes links when a memory becomes unassigned.
+        tx.execute(
+            "DELETE FROM relationships WHERE project_id=? \
+             OR EXISTS(SELECT 1 FROM memories m WHERE m.id=relationships.from_id AND m.project_id=?) \
+             OR EXISTS(SELECT 1 FROM memories m WHERE m.id=relationships.to_id AND m.project_id=?)",
+            params![id, id, id],
         )?;
         tx.execute("DELETE FROM graph_preferences WHERE project_id=?1", [id])?;
         tx.execute("DELETE FROM projects WHERE id=?1", [id])?;
-        self.audit_conn(&tx, actor, "project.delete", "project", id, "")?;
+        self.audit_conn(
+            &tx,
+            actor,
+            "project.delete",
+            "project",
+            id,
+            &format!(
+                "unassigned={memories_unassigned};attachments={attachments_preserved};relationships_removed={relationships_removed};preferences_removed={preferences_removed}"
+            ),
+        )?;
         tx.commit()?;
-        Ok(())
+        Ok(ProjectDeleteSummary {
+            deleted: true,
+            id: id.to_string(),
+            memories_unassigned,
+            attachments_preserved,
+            relationships_removed,
+            preferences_removed,
+        })
     }
 
     pub(crate) fn resolve_project_conn(

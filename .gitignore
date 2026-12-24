@@ -23,10 +23,47 @@
 # Local vaults, keys, backups, exports
 *.vault
 *.svbackup
+*.sqlite
+*.db
 /keys/
 /secrets/
 .env
 .env.*
+*.p12
+*.pem
+*.key
+*.kdbx
+
+# Private documents, research, notes, reports and dev captures
+/research/
+/papers/
+/private/
+/reports/
+/notes/
+/design-notes/
+/docs/assets/
+/docs/private/
+/screenshots/
+/screenshots-dev/
+*.pdf
+*.doc
+*.docx
+*.ppt
+*.pptx
+*.xls
+*.xlsx
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.mp4
+*.webm
+*.log
+*.tmp
+*.bak
+*.orig
+*.rej
 
 # Release staging directory
 /dist/

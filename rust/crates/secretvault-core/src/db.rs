@@ -6,7 +6,7 @@ use rusqlite::Connection;
 
 use crate::error::Result;
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -255,6 +255,114 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
         [],
     )?;
 
+    // v5: database-enforced project graph isolation and storage cleanup. The
+    // Rust API already validates writes; these triggers make the same boundary
+    // invariants hold for every connection, migration or future caller.
+    conn.execute_batch(
+        "
+        -- Repair legacy scope metadata where endpoints still agree, then drop
+        -- links that cross a project boundary or point at missing memories.
+        UPDATE relationships SET project_id = (
+            SELECT m.project_id FROM memories m WHERE m.id = relationships.from_id
+        )
+        WHERE EXISTS(SELECT 1 FROM memories m WHERE m.id = relationships.from_id)
+          AND EXISTS(SELECT 1 FROM memories m WHERE m.id = relationships.to_id)
+          AND (SELECT m.project_id FROM memories m WHERE m.id = relationships.from_id)
+              IS (SELECT m.project_id FROM memories m WHERE m.id = relationships.to_id)
+          AND project_id IS NOT (
+              SELECT m.project_id FROM memories m WHERE m.id = relationships.from_id
+          );
+        DELETE FROM relationships
+        WHERE NOT EXISTS(SELECT 1 FROM memories m WHERE m.id = relationships.from_id)
+           OR NOT EXISTS(SELECT 1 FROM memories m WHERE m.id = relationships.to_id)
+           OR (SELECT m.project_id FROM memories m WHERE m.id = relationships.from_id)
+              IS NOT (SELECT m.project_id FROM memories m WHERE m.id = relationships.to_id);
+
+        DROP TRIGGER IF EXISTS relationships_boundary_insert;
+        DROP TRIGGER IF EXISTS relationships_boundary_update;
+        DROP TRIGGER IF EXISTS memories_project_move_cleanup;
+        DROP TRIGGER IF EXISTS memories_delete_cleanup;
+        DROP TRIGGER IF EXISTS projects_delete_preferences;
+        DROP TRIGGER IF EXISTS graph_preferences_scope_insert;
+        DROP TRIGGER IF EXISTS graph_preferences_scope_update;
+
+        CREATE TRIGGER relationships_boundary_insert
+        BEFORE INSERT ON relationships
+        BEGIN
+            SELECT CASE
+                WHEN NOT EXISTS(SELECT 1 FROM memories WHERE id = NEW.from_id)
+                  OR NOT EXISTS(SELECT 1 FROM memories WHERE id = NEW.to_id)
+                THEN RAISE(ABORT, 'relationship endpoints must exist')
+                WHEN (SELECT project_id FROM memories WHERE id = NEW.from_id)
+                     IS NOT (SELECT project_id FROM memories WHERE id = NEW.to_id)
+                THEN RAISE(ABORT, 'relationship endpoints must share a project')
+                WHEN NEW.project_id IS NOT (
+                    SELECT project_id FROM memories WHERE id = NEW.from_id
+                )
+                THEN RAISE(ABORT, 'relationship project must match its endpoints')
+            END;
+        END;
+
+        CREATE TRIGGER relationships_boundary_update
+        BEFORE UPDATE ON relationships
+        BEGIN
+            SELECT CASE
+                WHEN NOT EXISTS(SELECT 1 FROM memories WHERE id = NEW.from_id)
+                  OR NOT EXISTS(SELECT 1 FROM memories WHERE id = NEW.to_id)
+                THEN RAISE(ABORT, 'relationship endpoints must exist')
+                WHEN (SELECT project_id FROM memories WHERE id = NEW.from_id)
+                     IS NOT (SELECT project_id FROM memories WHERE id = NEW.to_id)
+                THEN RAISE(ABORT, 'relationship endpoints must share a project')
+                WHEN NEW.project_id IS NOT (
+                    SELECT project_id FROM memories WHERE id = NEW.from_id
+                )
+                THEN RAISE(ABORT, 'relationship project must match its endpoints')
+            END;
+        END;
+
+        -- Moving a memory into another project would make links to its former
+        -- project cross the isolation boundary, so those links are removed.
+        CREATE TRIGGER memories_project_move_cleanup
+        BEFORE UPDATE OF project_id ON memories
+        WHEN OLD.project_id IS NOT NEW.project_id
+        BEGIN
+            DELETE FROM relationships WHERE from_id = OLD.id OR to_id = OLD.id;
+        END;
+
+        CREATE TRIGGER memories_delete_cleanup
+        AFTER DELETE ON memories
+        BEGIN
+            DELETE FROM relationships WHERE from_id = OLD.id OR to_id = OLD.id;
+        END;
+
+        CREATE TRIGGER projects_delete_preferences
+        AFTER DELETE ON projects
+        BEGIN
+            DELETE FROM graph_preferences WHERE project_id = OLD.id;
+        END;
+
+        CREATE TRIGGER graph_preferences_scope_insert
+        BEFORE INSERT ON graph_preferences
+        BEGIN
+            SELECT CASE
+                WHEN NEW.project_id != '__global__'
+                 AND NOT EXISTS(SELECT 1 FROM projects WHERE id = NEW.project_id)
+                THEN RAISE(ABORT, 'graph preferences require an existing project')
+            END;
+        END;
+
+        CREATE TRIGGER graph_preferences_scope_update
+        BEFORE UPDATE ON graph_preferences
+        BEGIN
+            SELECT CASE
+                WHEN NEW.project_id != '__global__'
+                 AND NOT EXISTS(SELECT 1 FROM projects WHERE id = NEW.project_id)
+                THEN RAISE(ABORT, 'graph preferences require an existing project')
+            END;
+        END;
+        ",
+    )?;
+
     let current: Option<String> = conn
         .query_row(
             "SELECT value FROM meta WHERE key='schema_version'",
@@ -283,4 +391,111 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::params;
+
+    fn seed_project(conn: &Connection, id: &str) {
+        conn.execute(
+            "INSERT INTO projects(id,name_enc,description_enc,created_at,updated_at) VALUES(?1,'n','d',1,1)",
+            [id],
+        )
+        .unwrap();
+    }
+
+    fn seed_memory(conn: &Connection, id: &str, project: Option<&str>) {
+        conn.execute(
+            "INSERT INTO memories(id,title_enc,content_enc,summary_enc,source_ref_enc,project_id,created_at,updated_at,content_hash) \
+             VALUES(?1,'t','c','s','r',?2,1,1,?1)",
+            params![id, project],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn schema_v5_enforces_project_graph_boundaries_in_sqlite() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn).unwrap();
+        let version: String = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION.to_string());
+        seed_project(&conn, "p1");
+        seed_project(&conn, "p2");
+        seed_memory(&conn, "m1", Some("p1"));
+        seed_memory(&conn, "m2", Some("p1"));
+        seed_memory(&conn, "m3", Some("p2"));
+        seed_memory(&conn, "m4", None);
+
+        conn.execute(
+            "INSERT INTO relationships(id,from_id,to_id,relation,project_id,created_at) VALUES('r1','m1','m2','rel',?1,1)",
+            ["p1"],
+        )
+        .unwrap();
+        // Cross-project link is rejected by the trigger even without Rust validation.
+        assert!(conn
+            .execute(
+                "INSERT INTO relationships(id,from_id,to_id,relation,project_id,created_at) VALUES('r2','m1','m3','rel',?1,1)",
+                ["p1"],
+            )
+            .is_err());
+        // Project scope metadata must match both endpoints.
+        assert!(conn
+            .execute(
+                "INSERT INTO relationships(id,from_id,to_id,relation,project_id,created_at) VALUES('r3','m1','m2','other',?1,1)",
+                ["p2"],
+            )
+            .is_err());
+        assert!(conn
+            .execute(
+                "INSERT INTO relationships(id,from_id,to_id,relation,project_id,created_at) VALUES('r4','m1','m4','rel',?1,1)",
+                ["p1"],
+            )
+            .is_err());
+        // Moving a memory across a boundary removes links attached to it.
+        conn.execute("UPDATE memories SET project_id='p2' WHERE id='m2'", [])
+            .unwrap();
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM relationships", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        // Preferences only exist for real projects (or explicit global key).
+        conn.execute(
+            "INSERT INTO graph_preferences(project_id,prefs_enc,updated_at) VALUES('missing','x',1)",
+            [],
+        )
+        .unwrap_err();
+        conn.execute(
+            "INSERT INTO graph_preferences(project_id,prefs_enc,updated_at) VALUES('__global__','x',1)",
+            [],
+        )
+        .unwrap();
+        // Deleting a project removes its preferences automatically.
+        seed_project(&conn, "p3");
+        conn.execute(
+            "INSERT INTO graph_preferences(project_id,prefs_enc,updated_at) VALUES('p3','x',1)",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM projects WHERE id='p3'", [])
+            .unwrap();
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM graph_preferences WHERE project_id='p3'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+    }
 }

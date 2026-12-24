@@ -11,7 +11,7 @@
 
 ## Build steps
 
-The Android release build does **not** rebuild Rust automatically. Rebuild the JNI `.so` first so `jniLibs/` contains the current Rust core (including `nativeIsOpen`, scoped graphs, graph preferences, token lifecycle and portable package ZIP/Rust ZIP parsing, with no Starter code). Current Rust tests are 12 unit + 28 integration; schema version is 4.
+The Android release build does **not** rebuild Rust automatically. Rebuild the JNI `.so` first so `jniLibs/` contains the current Rust core (including `nativeIsOpen`, scoped graphs, graph preferences, token lifecycle, portable package ZIP/Rust ZIP parsing, schema v5 boundary triggers, storage inventory/purge and summarized project deletion, with no Starter code). Current Rust tests are 13 unit + 30 integration; schema version is 5.
 
 ```bash
 # Toolchain env used in this environment
@@ -72,7 +72,7 @@ sha256sum -c SHA256SUMS.txt
 ## GitHub private release (`494104875`)
 
 1. Verify `git status` clean, repository remains private, and the secret/private-material scan passes (including no tokens in tracked files, tag history or release notes).
-2. Commit the overhaul, force-push the cleaned history to the private repository default branch (`master`), and move the annotated `v0.1.0` tag to the final commit (`git tag -f -a v0.1.0 -m 'SecretVault v0.1.0' <commit>` then force-push the tag). Never leave stale branches/tags containing removed private material or Starter assets.
+2. Commit the polish pass, force-push the cleaned history to the private repository default branch (`master`), and move the annotated `v0.1.0` tag to the final commit (`git tag -f -a v0.1.0 -m 'SecretVault v0.1.0' <commit>` then force-push the tag). Never leave stale branches/tags containing removed private material, preview images or Starter assets.
 3. Ensure the existing release ID `494104875` (`v0.1.0`) targets the final commit and contains only the three verified assets listed above. Delete obsolete assets (including the Starter ZIP) before uploading replacements.
 4. Upload assets using a short-lived credential via environment/credential helper; never print tokens or credentials.
 5. Download or inspect remote asset metadata/sizes/checksums (`gh release view 494104875 --repo beyondreasonn/SecretVault --json assets,body,tagName,isDraft`) and verify the release notes and checksums before claiming delivery.
@@ -82,9 +82,11 @@ sha256sum -c SHA256SUMS.txt
 - Confirm repository visibility is private and no sensitive paths/strings remain in the working tree, history, release assets or release notes.
 - Confirm `https://discord.gg/csnXKkxdt` is the only community invite link in shipped docs/app copy.
 - Inspect the APK contents: no Starter ZIP/assets, no private docs/tooling/credentials, arm64-v8a native library only, launcher adaptive/round/monochrome resources present, versionName `0.1.0` / versionCode `1`, size, signature scheme and checksum.
-- Verify `docs/assets/launcher-icon-preview.png` is labelled as a generated approximation (not a screenshot) and that no fabricated screenshots were added.
-- Confirm the portable package format version (`1`) and schema version (`4`) are consistent with `docs/PACKAGE_FORMAT.md` and the release notes.
+- Verify no preview bitmaps, screenshots or private documents are tracked or included in release assets.
+- Confirm the portable package format version (`1`) and schema version (`5`) are consistent with `docs/PACKAGE_FORMAT.md` and the release notes.
+- Inspect the APK for the unified gem/keyhole launcher foreground/background/monochrome layers, notification icon and in-app `ic_sv_gem`; confirm no sound/WAV resources or legacy icon variations and no preview bitmaps are packaged.
+- Confirm Git history was rewritten and force-pushed with no `starter-vault/`, starter scripts/ZIPs, `launcher-icon-preview.png`, private notes/reports or credentials; personal copies stay outside the repository.
 - Install APK on a real arm64 Android device where possible.
-- Verify schema v4 migration from an earlier v3 vault (relationship project scope backfill, preserved memories/projects/attachments/tokens), unlock, vault creation, memory capture/search/edit, project creation, ZIP import preview/cancel/conflict-copy/future-version, generic ZIP import and unsupported-file warnings, export privacy warning + save picker, isolated project graph vs optional global graph, graph layout/appearance persistence across restart, dense/truncated graph totals, project delete behavior, folder/list views, **MCP Connections** service/notification actions, token creation with expiry, one-time secret clearing, rotate, revoke, revoke-all, permanent delete, connection tester, LAN rejection, backup export/restore and wipe.
+- Verify schema v5 migration from an earlier v3/v4 vault (relationship scope backfill, preserved memories/projects/attachments/tokens/preferences), unlock, vault creation, memory capture/search/edit, project creation, ZIP import preview/cancel/conflict-copy/future-version, generic ZIP import and unsupported-file warnings, export privacy warning + save picker, isolated project graph vs optional global graph, redesigned graph pan/zoom/selection/layouts/appearance persistence across restart, dense/truncated graph totals, project delete summary/dialog/acknowledgement and preserved unassigned memories/attachments, storage stats/stored-file deletion/trash restore-purge/empty-trash/temp-cache cleanup/delete-all-app-data, folder/list views, **MCP Connections** service/notification actions, token creation with expiry, one-time secret clearing, rotate, revoke, revoke-all, permanent delete, connection tester, LAN rejection, backup export/restore and wipe. Confirm app sound effects are absent and haptics still work.
 - Check `docs/PACKAGE_FORMAT.md` remains accurate if any package field, limit, conflict rule or format version changes. Never manually edit exported packages as a substitute for testing; use the Rust integration tests.
 - Record honestly any checks not possible in the environment (for example no device/emulator/display available).

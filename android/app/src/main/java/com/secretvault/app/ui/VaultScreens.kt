@@ -76,50 +76,22 @@ fun KnowledgeVaultScreen(
         ) {
             item {
                 ErrorBanner(error) { error = null }
-                val fontScale = LocalDensity.current.fontScale
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    if (maxWidth < 340.dp || fontScale > 1.6f) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            StatTile("Memories", totalMemories.toString(), Violet, Modifier.fillMaxWidth(), icon = SvIcons.notes)
-                            StatTile("Folders in use", usedFolders.toString(), Cyan, Modifier.fillMaxWidth(), icon = SvIcons.folder_open)
-                        }
-                    } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            StatTile("Memories", totalMemories.toString(), Violet, Modifier.weight(1f), icon = SvIcons.notes)
-                            StatTile("Folders in use", usedFolders.toString(), Cyan, Modifier.weight(1f), icon = SvIcons.folder_open)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(2.dp))
                 GlassCard(onClick = { onOpenFolder(null) }, accent = Violet, padding = 14.dp) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        IconTile(icon = SvIcons.library, tint = TilePurple, size = 44.dp, iconSize = 22.dp, corner = 14.dp)
+                        IconTile(icon = SvIcons.library, tint = TilePurple, size = 42.dp, iconSize = 21.dp, corner = 13.dp)
                         Column(Modifier.weight(1f)) {
                             Text("All memories", style = MaterialTheme.typography.titleLarge)
                             Text(
-                                "Browse every note and imported document",
+                                "$totalMemories ${if (totalMemories == 1) "memory" else "memories"} · $usedFolders folders in use",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Pill(totalMemories.toString(), VioletBright)
                         SvIcon(SvIcons.chevron_right, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                CollapsibleCard(
-                    title = "How folders work",
-                    subtitle = "Folders are optional labels stored encrypted with each memory",
-                    icon = SvIcons.folder_open,
-                    iconTint = Cyan,
-                    initiallyExpanded = false,
-                ) {
-                    Text(
-                        "Folders organize memories with paths like Projects/Alpha. Projects group memories, decisions and a dedicated graph.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                SectionHeader("Folders", actionLabel = "Global graph", onAction = onGoGraph)
+                SectionHeader("Folders")
             }
             if (loading && folders.isEmpty()) {
                 item {
@@ -177,23 +149,12 @@ fun KnowledgeVaultScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            if (count > 0) {
-                                Pill(count.toString(), accent)
-                            } else {
-                                SvIcon(SvIcons.chevron_right, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                            SvIcon(SvIcons.chevron_right, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
             }
-            item {
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    SecondaryButton("Document viewer", Modifier.weight(1f), onClick = onOpenDocuments)
-                    SecondaryButton("Global graph", Modifier.weight(1f), onClick = onGoGraph)
-                }
-                Spacer(Modifier.height(20.dp))
-            }
+            item { Spacer(Modifier.height(14.dp)) }
         }
     }
 }

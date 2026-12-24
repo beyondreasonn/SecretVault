@@ -43,7 +43,6 @@ fun CaptureScreen(repo: VaultRepository, initialContent: String = "", onSaved: (
     val scope = rememberCoroutineScope()
     val runner = remember { ActionRunner(scope) }
     val settings = LocalAppSettings.current
-    val sound = LocalSound.current
 
     var title by remember { mutableStateOf("") }
     var content by remember { mutableStateOf(initialContent) }
@@ -161,7 +160,6 @@ fun CaptureScreen(repo: VaultRepository, initialContent: String = "", onSaved: (
                     val result = repo.call("memories.capture", args)
                     savedId = result.str("id")
                     if (settings.hapticsEnabled) haptic(context, 2)
-                    if (settings.soundsEnabled) sound?.play("save")
                     title = ""; content = ""; tags = ""; locked = false; pinned = false
                 }
             })

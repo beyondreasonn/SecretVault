@@ -2,6 +2,7 @@ package com.secretvault.app.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +35,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -123,7 +125,7 @@ fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit, onBac
 
     SvScaffold(
         title = "Projects",
-        subtitle = "Scoped knowledge spaces",
+        subtitle = "${projects.size} project${if (projects.size == 1) "" else "s"} · isolated graphs",
         onBack = onBack,
         actions = {
             SvGlassIconButton(
@@ -147,25 +149,6 @@ fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit, onBac
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             ErrorBanner(error ?: importError) { error = null; importError = null }
             if (inspecting) LoadingRow("Validating archive…")
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Pill("${projects.size} project${if (projects.size == 1) "" else "s"}", Cyan)
-                Pill("Local & encrypted", VioletBright)
-                Pill("One isolated graph per project", Mint)
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                PrimaryButton("New project", Modifier.weight(1f), onClick = {
-                    createError = null
-                    showCreate = true
-                })
-                SecondaryButton("Import ZIP", Modifier.weight(1f), onClick = {
-                    importError = null
-                    importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
-                })
-            }
             Spacer(Modifier.height(8.dp))
             if (loading && projects.isEmpty()) {
                 SkeletonList(3)
@@ -206,20 +189,26 @@ fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit, onBac
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    Spacer(Modifier.height(6.dp))
-                                    FlowRow(
+                                    Spacer(Modifier.height(5.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Pill("${p.optInt("memory_count")} memories", accent)
-                                        Pill("${p.optInt("decision_count")} decisions", Mint)
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(RoundedCornerShape(50))
+                                                .background(accent),
+                                        )
+                                        Text(
+                                            "${p.optInt("memory_count")} memories · ${p.optInt("decision_count")} decisions · ${relativeTime(p.optLong("updated_at"))}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
                                     }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        relativeTime(p.optLong("updated_at")),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
                                 }
                                 SvIcon(SvIcons.chevron_right, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -736,15 +725,22 @@ fun ProjectDetailScreen(
     }
 
     if (showDelete) {
-        ConfirmDialog(
-            title = "Delete project?",
-            message = "Memories keep their content but lose this project association.",
-            confirmLabel = "Delete project",
-            destructive = true,
+        val p = context?.obj("project")
+        val name = p?.str("name").orEmpty().ifBlank { "This project" }
+        val memories = p?.optInt("memory_count") ?: 0
+        val decisions = p?.optInt("decision_count") ?: 0
+        DestructiveConfirmDialog(
+            title = "Delete “$name”?",
+            message = "Permanently deletes the project, its isolated graph links and its saved graph view settings. " +
+                "Its $memories memories and $decisions decisions (with any attachments) stay in your vault but become unassigned from this project. " +
+                "Other projects are unchanged. This cannot be undone.",
+            confirmLabel = if (busy) "Deleting…" else "Delete project",
+            ackLabel = "I understand its graph will be deleted and its memories become unassigned.",
+            busy = busy,
             onConfirm = {
-                showDelete = false
                 runner.run({ busy = it }, { error = it }) {
                     repo.call("projects.delete", JSONObject().put("id", projectId))
+                    showDelete = false
                     onBack()
                 }
             },

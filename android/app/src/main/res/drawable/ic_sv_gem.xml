@@ -2,9 +2,11 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="960"
-    android:viewportHeight="960">
-    <group android:translateY="960">
-    <path android:fillColor="#FFFFFFFF" android:pathData="M368-630h224L486-840h-12L368-630Zm82 474v-414H105l345 414Zm60 0 345-414H510v414Zm148-474h207l-83-166q-11-20-29.5-32T711-840H554l104 210Zm-563 0h207l104-210H249q-23 0-41.5 12T178-796L95-630Z" />
-    </group>
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Same SecretVault gem/keyhole mark as the launcher and in-app logo. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M54,26 L76,39 L76,65 L54,80 L32,65 L32,39 Z M54,45.9 C56.54,45.9 58.6,47.96 58.6,50.5 C58.6,52.46 57.37,54.13 55.6,54.83 L56.5,65 C56.5,66.38 55.38,67.5 54,67.5 C52.62,67.5 51.5,66.38 51.5,65 L52.4,54.83 C50.63,54.13 49.4,52.46 49.4,50.5 C49.4,47.96 51.46,45.9 54,45.9 Z" />
 </vector>

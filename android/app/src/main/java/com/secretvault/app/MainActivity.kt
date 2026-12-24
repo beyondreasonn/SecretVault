@@ -85,7 +85,6 @@ import com.secretvault.app.ui.ReviewScreen
 import com.secretvault.app.ui.SearchScreen
 import com.secretvault.app.ui.SecretVaultTheme
 import com.secretvault.app.ui.SecurityScreen
-import com.secretvault.app.ui.SoundCues
 import com.secretvault.app.ui.StorageScreen
 import com.secretvault.app.ui.SvGradients
 import com.secretvault.app.ui.SvIcon
@@ -130,7 +129,6 @@ private val AppSettingsSaver: Saver<AppSettings, List<Any>> = Saver(
     save = {
         listOf(
             it.themeMode.name,
-            it.soundsEnabled,
             it.hapticsEnabled,
             it.largeText,
             it.reduceMotion,
@@ -139,10 +137,9 @@ private val AppSettingsSaver: Saver<AppSettings, List<Any>> = Saver(
     restore = { values ->
         AppSettings(
             themeMode = runCatching { ThemeMode.valueOf(values[0] as String) }.getOrDefault(ThemeMode.DARK),
-            soundsEnabled = values[1] as Boolean,
-            hapticsEnabled = values[2] as Boolean,
-            largeText = values[3] as Boolean,
-            reduceMotion = values[4] as Boolean,
+            hapticsEnabled = values[1] as Boolean,
+            largeText = values[2] as Boolean,
+            reduceMotion = values[3] as Boolean,
         )
     },
 )
@@ -225,7 +222,6 @@ class MainActivity : ComponentActivity() {
     private fun SecretVaultApp() {
         val context = LocalContext.current
         val repo = remember { VaultRepository(context) }
-        val sound = remember { SoundCues.get(context) }
         var settings by rememberSaveable(stateSaver = AppSettingsSaver) {
             mutableStateOf(loadSettings(context))
         }
@@ -240,7 +236,7 @@ class MainActivity : ComponentActivity() {
         CompositionLocalProvider(
             LocalDensity provides Density(density.density, fontScale = scale),
         ) {
-            SecretVaultTheme(settings, sound) {
+            SecretVaultTheme(settings) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (locked) {
                         OnboardingScreen(repo, onUnlocked = {})
@@ -545,6 +541,7 @@ private fun MainNavigation(
                     repo = repo,
                     onBack = { if (!nav.popBackStack()) navigateTab(Routes.ACCOUNT) },
                     onOpenBackup = { go(Routes.BACKUP) },
+                    onWiped = { onWiped() },
                 )
             }
             composable(Routes.ACCOUNT) {

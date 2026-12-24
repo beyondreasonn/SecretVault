@@ -162,7 +162,6 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
     val scope = rememberCoroutineScope()
     val runner = remember { ActionRunner(scope) }
     val settings = LocalAppSettings.current
-    val sound = LocalSound.current
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var detail by remember { mutableStateOf<JSONObject?>(null) }
@@ -323,7 +322,6 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                                 repo.call("memories.update", JSONObject().put("id", memoryId).put("patch", patch))
                                 editing = false
                                 if (settings.hapticsEnabled) haptic(context, 2)
-                                if (settings.soundsEnabled) sound?.play("save")
                                 load()
                             }
                         })

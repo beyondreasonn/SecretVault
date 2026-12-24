@@ -407,7 +407,15 @@ impl Vault {
     }
 
     pub fn storage_stats(&self) -> Result<StorageStats> {
-        let (by_kind, by_layer, attachment_count, memory_count, db_bytes) = {
+        let (
+            by_kind,
+            by_layer,
+            attachment_count,
+            memory_count,
+            project_count,
+            deleted_memory_count,
+            db_bytes,
+        ) = {
             let conn = self
                 .conn
                 .lock()
@@ -445,13 +453,28 @@ impl Vault {
                 [],
                 |r| r.get(0),
             )?;
+            let project_count: i64 =
+                conn.query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0))?;
+            let deleted_memory_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM memories WHERE deleted_at IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )?;
             let mut db_bytes = file_size(&self.db_path);
             for suffix in ["-wal", "-shm"] {
                 let mut p = self.db_path.clone().into_os_string();
                 p.push(suffix);
                 db_bytes += file_size(Path::new(&p));
             }
-            (by_kind, by_layer, attachment_count, memory_count, db_bytes)
+            (
+                by_kind,
+                by_layer,
+                attachment_count,
+                memory_count,
+                project_count,
+                deleted_memory_count,
+                db_bytes,
+            )
         };
         let mut attachments_bytes = 0i64;
         if let Ok(entries) = fs::read_dir(&self.attachments_dir) {
@@ -469,9 +492,265 @@ impl Vault {
             total_bytes: db_bytes + attachments_bytes,
             attachment_count,
             memory_count,
+            project_count,
+            deleted_memory_count,
             by_kind,
             by_layer,
         })
+    }
+
+    fn safe_attachment_path(&self, storage_name: &str) -> Result<PathBuf> {
+        if storage_name.is_empty()
+            || storage_name.contains('/')
+            || storage_name.contains('\\')
+            || storage_name.contains("..")
+        {
+            return Err(SvError::storage("invalid attachment storage name"));
+        }
+        Ok(self.attachments_dir.join(storage_name))
+    }
+
+    /// Lists stored attachments (metadata only, filenames decrypted in Rust) so
+    /// Storage management can show and remove individual stored files.
+    pub fn list_attachments(&self, limit: Option<i64>) -> Result<Vec<StoredAttachmentInfo>> {
+        let limit = limit.unwrap_or(100).clamp(1, 500);
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
+        let mut stmt = conn.prepare(
+            "SELECT id,memory_id,filename_enc,mime,size,created_at FROM attachments \
+             ORDER BY size DESC, created_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, memory_id, filename_enc, mime, size, created_at) = row?;
+            out.push(StoredAttachmentInfo {
+                id,
+                memory_id,
+                filename: self.dec(&filename_enc)?,
+                mime,
+                size,
+                created_at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Permanently removes one stored attachment record and its encrypted file.
+    pub fn delete_attachment(
+        &self,
+        attachment_id: &str,
+        actor: &str,
+    ) -> Result<AttachmentDeleteSummary> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
+        let (storage_name, size): (String, i64) = conn
+            .query_row(
+                "SELECT storage_name,size FROM attachments WHERE id=?1",
+                [attachment_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|_| SvError::not_found("attachment"))?;
+        let path = self.safe_attachment_path(&storage_name)?;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch("PRAGMA secure_delete=ON;")?;
+        tx.execute("DELETE FROM attachments WHERE id=?1", [attachment_id])?;
+        self.audit_conn(
+            &tx,
+            actor,
+            "attachment.delete",
+            "attachment",
+            attachment_id,
+            &format!("bytes={size}"),
+        )?;
+        tx.commit()?;
+        // Remove the encrypted blob after the metadata transaction commits so a
+        // database failure never leaves an orphaned file reference.
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(SvError::storage(format!(
+                    "attachment removed from vault but encrypted file could not be deleted: {e}"
+                )))
+            }
+            Err(e) => {
+                return Err(SvError::storage(format!(
+                    "attachment removed from vault but encrypted file cleanup failed: {e}"
+                )))
+            }
+        }
+        Ok(AttachmentDeleteSummary {
+            deleted: true,
+            id: attachment_id.to_string(),
+            freed_bytes: size,
+        })
+    }
+
+    /// Lists soft-deleted memories so they can be restored or permanently purged.
+    pub fn list_deleted_memories(&self, limit: Option<i64>) -> Result<Vec<DeletedMemoryInfo>> {
+        let limit = limit.unwrap_or(100).clamp(1, 500);
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
+        let mut stmt = conn.prepare(
+            "SELECT m.id,m.title_enc,m.kind,m.layer,m.deleted_at,COUNT(a.id),COALESCE(SUM(a.size),0) \
+             FROM memories m LEFT JOIN attachments a ON a.memory_id=m.id \
+             WHERE m.deleted_at IS NOT NULL \
+             GROUP BY m.id ORDER BY m.deleted_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, i64>(6)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, title_enc, kind, layer, deleted_at, attachment_count, attachment_bytes) = row?;
+            out.push(DeletedMemoryInfo {
+                id,
+                title: self.dec(&title_enc)?,
+                kind,
+                layer,
+                deleted_at,
+                attachment_count,
+                attachment_bytes,
+            });
+        }
+        Ok(out)
+    }
+
+    fn purge_memory_locked(
+        &self,
+        conn: &Connection,
+        id: &str,
+        actor: &str,
+    ) -> Result<PurgeSummary> {
+        let deleted_at: Option<Option<i64>> = conn
+            .query_row("SELECT deleted_at FROM memories WHERE id=?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        match deleted_at {
+            None => return Err(SvError::not_found("memory")),
+            Some(None) => {
+                return Err(SvError::invalid(
+                    "move the memory to trash before deleting it permanently",
+                ))
+            }
+            Some(Some(_)) => {}
+        }
+        let files: Vec<(String, i64)> = {
+            let mut stmt =
+                conn.prepare("SELECT storage_name,size FROM attachments WHERE memory_id=?1")?;
+            let rows =
+                stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            let mut v = Vec::new();
+            for row in rows {
+                v.push(row?);
+            }
+            v
+        };
+        // Validate every path before touching the database or filesystem.
+        let mut paths = Vec::new();
+        for (storage_name, _) in &files {
+            paths.push(self.safe_attachment_path(storage_name)?);
+        }
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch("PRAGMA secure_delete=ON;")?;
+        tx.execute("DELETE FROM memories WHERE id=?1", [id])?;
+        self.audit_conn(
+            &tx,
+            actor,
+            "memory.purge",
+            "memory",
+            id,
+            &format!(
+                "attachments={};bytes={}",
+                files.len(),
+                files.iter().map(|f| f.1).sum::<i64>()
+            ),
+        )?;
+        tx.commit()?;
+        let mut freed_bytes = 0i64;
+        for ((_, size), path) in files.iter().zip(paths.iter()) {
+            match fs::remove_file(path) {
+                Ok(()) => freed_bytes += *size,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(SvError::storage(format!(
+                        "memory purged but attachment file cleanup failed: {e}"
+                    )))
+                }
+            }
+        }
+        Ok(PurgeSummary {
+            deleted_memories: 1,
+            deleted_attachments: files.len(),
+            freed_bytes,
+        })
+    }
+
+    /// Permanently deletes one memory, its versions/links and all attachment
+    /// files. Callers must present an explicit destructive confirmation first.
+    pub fn purge_memory(&self, id: &str, actor: &str) -> Result<PurgeSummary> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
+        self.purge_memory_locked(&conn, id, actor)
+    }
+
+    /// Permanently removes every soft-deleted memory and its encrypted files.
+    pub fn purge_deleted_memories(&self, actor: &str) -> Result<PurgeSummary> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SvError::storage("database lock poisoned"))?;
+        let ids: Vec<String> = {
+            let mut stmt = conn.prepare("SELECT id FROM memories WHERE deleted_at IS NOT NULL")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut v = Vec::new();
+            for row in rows {
+                v.push(row?);
+            }
+            v
+        };
+        let mut total = PurgeSummary {
+            deleted_memories: 0,
+            deleted_attachments: 0,
+            freed_bytes: 0,
+        };
+        for id in ids {
+            let one = self.purge_memory_locked(&conn, &id, actor)?;
+            total.deleted_memories += one.deleted_memories;
+            total.deleted_attachments += one.deleted_attachments;
+            total.freed_bytes += one.freed_bytes;
+        }
+        if total.deleted_memories > 0 {
+            let _ = conn.execute_batch("VACUUM;");
+        }
+        Ok(total)
     }
 
     pub fn export_backup(
@@ -1038,6 +1317,7 @@ impl Vault {
             "PRAGMA secure_delete=ON;
              DELETE FROM memory_tags; DELETE FROM memory_entities; DELETE FROM memory_tokens;
              DELETE FROM memory_versions; DELETE FROM attachments; DELETE FROM relationships;
+             DELETE FROM graph_preferences;
              DELETE FROM memories; DELETE FROM tags; DELETE FROM entities; DELETE FROM projects;
              DELETE FROM mcp_clients; DELETE FROM audit_log; DELETE FROM rate_limits;",
         )?;

@@ -1,6 +1,6 @@
 # Design System
 
-SecretVault uses a **cosmic violet** visual language designed for a calm, private, phone-only second brain: near-black indigo surfaces, layered violet radial glows, static star dust, glassy tinted cards with thin violet borders, large ~22–26 dp corner radii, pill buttons and chips, strong Outfit typography and colorful rounded icon tiles. Screens are intentionally scannable, with original Compose Canvas illustrations instead of stock art, and adapt to narrow/wide screens, orientation and large system font scales.
+SecretVault uses a **cosmic violet** visual language designed for a calm, private, phone-only second brain: near-black indigo surfaces, layered violet radial glows, static star dust, glassy tinted cards with thin violet borders, large ~22–26 dp corner radii, pill buttons and chips, strong Outfit typography and colorful rounded icon tiles. Screens are intentionally minimalist and scannable — typography, whitespace, icon actions and compact metadata rows are preferred over extra cards, labels and duplicate buttons. Original Compose Canvas illustrations replace stock art, and layouts adapt to narrow/wide screens, orientation and large system font scales.
 
 The visual direction was built against the project's dark-violet reference. Earlier interaction/composition principles from Magic UI, Motion, shadcn/ui and UI/UX Pro Max remain recorded in [ATTRIBUTIONS.md](ATTRIBUTIONS.md); no upstream runtime code, React, Tailwind or CSS bundle was added.
 
@@ -26,25 +26,24 @@ UI copy and visuals must reflect what the local Rust core actually does:
 - **Spacing (`SvSpacing`):** 4 dp base grid — xxs 2, xs 4, sm 8, md 12, lg 16, xl 20, xxl 28.
 - **Radius (`SvRadius`):** fully rounded pills/chips `50 dp`, tile `15 dp`, control `18 dp`, card `22 dp`, pane `26 dp`, sheet `30 dp`.
 - **Typography (`Outfit`):** bundled static instances Regular/Medium/SemiBold/Bold/ExtraBold. Display 32–38 sp, headline 22–26 sp, titles 14–19 sp, body 12–15 sp, labels 10.5–14 sp. Material typography is mapped to Outfit. The app respects Android's system font scale and multiplies it by a clamped large-text factor (`0.85..2.4`) in `MainActivity.kt`; **Account settings → Large text** toggles the extra multiplier rather than using a fixed 1.22 scale.
-- **Settings (`AppSettings`):** theme mode, local sound cues, haptics, large text and reduce motion, persisted in `secretvault_settings` and provided through `LocalAppSettings`/`LocalSound`.
+- **Settings (`AppSettings`):** theme mode, haptics, large text and reduce motion, persisted in `secretvault_settings` and provided through `LocalAppSettings`. App sound effects were removed; visual feedback and optional haptics remain.
 
 ## Launcher icon
 
-The launcher icon was redesigned as an original privacy/security/knowledge emblem: a linked-node constellation (three connected nodes around a thin orbital ring) framing a faceted violet vault gem with a keyhole cutout and cyan/violet highlights.
+The launcher icon is one original minimalist identity: a three-facet violet gem with an ink keyhole. Every launcher layer, the notification small icon, the in-app `ic_sv_gem` symbol and the Canvas `GemLogo` use the same gem geometry and violet palette.
 
 - `res/drawable/ic_launcher_background.xml`: violet-to-near-black gradient (`#22124D → #120A2B → #07050E`), `colors.xml` background `#0A0616`.
-- `res/drawable/ic_launcher_foreground.xml`: constellation ring, linked-node triangle and gem/keyhole artwork inside the adaptive safe zone.
-- `res/drawable/ic_launcher_monochrome.xml`: single-colour silhouette for Android 13+ themed icons.
+- `res/drawable/ic_launcher_foreground.xml`: three-facet gem faces with keyhole inside the adaptive safe zone.
+- `res/drawable/ic_launcher_monochrome.xml`: single-colour gem/keyhole silhouette for Android 13+ themed icons.
+- `res/drawable/ic_stat_vault.xml` and `res/drawable/ic_sv_gem.xml`: matching notification and in-app vector marks.
 - `res/mipmap-anydpi-v26/ic_launcher.xml` + `ic_launcher_round.xml`, and `res/mipmap-anydpi-v33/` adaptive/round variants with `<monochrome>`; manifest declares `android:roundIcon="@mipmap/ic_launcher_round"`.
+- No launcher preview bitmap or legacy icon variation is stored in the repository.
 
-![Generated preview of the adaptive, round and monochrome launcher icon](assets/launcher-icon-preview.png)
-
-*Generated PIL approximation of the vector drawables — **not a device screenshot**. Android composites and masks the final adaptive icon and applies user-themed colours to the monochrome layer on Android 13+.*
 
 ## Icons & illustrations
 
 - **Icons (`ui/SvIcons.kt`):** 101 project vector drawables `res/drawable/ic_sv_*.xml` generated from **Material Symbols Rounded** SVGs (Apache-2.0, Google). All UI icons go through `SvIcons` + `SvIcon`; Material Icons Core is no longer a dependency. See [ATTRIBUTIONS.md](ATTRIBUTIONS.md).
-- **Original Canvas illustrations (`ui/Illustrations.kt`):** `GemLogo`, gradient `SecretVaultWordmark`, `AuroraMountains` (onboarding/documents; aurora landscape only, no stickman figure), `RocketHero` (projects/project details), `ShieldIllustration` (security/permissions), `LocalTransferIllustration` (synchronization), `CrownIllustration` (community promo), `StorageRing` + `RingLegend` (real byte-proportion storage ring), and `HeroGlow`.
+- **Original Canvas illustrations (`ui/Illustrations.kt`):** unified `GemLogo`, gradient `SecretVaultWordmark`, `AuroraMountains` (onboarding/documents), `RocketHero` (projects/project details), `ShieldIllustration` (security/permissions), `LocalTransferIllustration` (synchronization), `StorageRing` + `RingLegend` (real byte-proportion storage ring), `BrandPromiseStrip` and `HeroGlow`. `CrownIllustration` remains as an unused legacy drawable.
 - Illustrations are drawn at runtime with Compose Canvas/gradients, so no bitmap assets or external art are shipped.
 
 ## Components (`ui/Components.kt`)
@@ -53,8 +52,8 @@ The launcher icon was redesigned as an original privacy/security/knowledge emble
 - **Navigation/scaffold:** `SvScaffold` with status-bar-safe top title, optional back button, subtitle and glass action buttons. The bottom navigation bar (Home, Vault, center Capture FAB, Graph, Account) is defined in `MainActivity.kt`; duplicate tab routes are popped to the dashboard (`popUpTo(DASHBOARD)`) so repeated tab switching cannot stack stale screens.
 - **Actions & inputs:** `PrimaryButton`, `SecondaryButton`, `SmallActionLabel`, `SvGlassIconButton`, `SvTextField`, `SvSearchField`, `SvToggle`, `ToggleRow`, `SettingsRow`.
 - **Information:** `ScreenTitle`, `SectionTitle`, `SectionHeader`, `Pill`, `SvFilterChip`, `SegmentedToggle`, `StatTile`, `MetaRow`, `CollapsibleCard`, `BrandPromiseStrip`.
-- **States:** `ErrorBanner`, `EmptyState`, `SkeletonList`, `LoadingRow`, `ConfirmDialog`, `ActionRunner` (generation-checked suspend call with loading/error handling, cancellation of superseded work and stale-result suppression).
-- Touch targets are at least 48 dp where actionable; filter chips and buttons use fully rounded pill shapes. Graph node selection uses a 24 dp hit radius. Graph appearance controls persist through Rust per project; destructive token/project/export actions use explicit confirmation dialogs.
+- **States:** `ErrorBanner`, `EmptyState`, `SkeletonList`, `LoadingRow`, `ConfirmDialog`, `DestructiveConfirmDialog` (error-styled confirm button, optional required acknowledgement checkbox, busy state and cancel locking), `ActionRunner` (generation-checked suspend call with loading/error handling, cancellation of superseded work and stale-result suppression).
+- Touch targets are at least 48 dp where actionable; filter chips and buttons use fully rounded pill shapes. Graph node selection uses a 24 dp hit radius; pan/zoom controls are compact overlay pills. Graph appearance controls persist through Rust per project. Token/project/trash/file/wipe/export destructive actions use explicit confirmation dialogs; project deletion, trash emptying, full app-data deletion and security wipe require acknowledgement.
 
 ## Responsive behavior
 
@@ -66,30 +65,30 @@ The launcher icon was redesigned as an original privacy/security/knowledge emble
 
 ## Motion (`ui/Motion.kt` + `ui/Theme.kt`)
 
-Spring press feedback via `Modifier.svPressScale` (scale on press) with short intentional transitions and no looping decorative animation except loading skeletons. `LocalReducedMotion` disables press scale when the user enables **Account settings → Reduce motion** or Android's animator duration scale is 0. `rememberSystemReducedMotion()` dynamically observes system animator-scale changes (not just a one-time read), and `SkeletonList` renders a static placeholder when reduced motion is active. Sound effects are generated local WAV cues played through a single reusable `SoundPool`; haptics are short system vibrations. Both can be disabled.
+Spring press feedback via `Modifier.svPressScale` (scale on press) with short intentional transitions and no looping decorative animation except loading skeletons. `LocalReducedMotion` disables press scale when the user enables **Account settings → Reduce motion** or Android's animator duration scale is 0. `rememberSystemReducedMotion()` dynamically observes system animator-scale changes (not just a one-time read), and `SkeletonList` renders a static placeholder when reduced motion is active. App sound effects/audio cues were removed; feedback is visual with optional short haptic vibrations.
 
 ## Screen coverage (17 screens)
 
 1. **Onboarding** — gem wordmark, aurora mountains hero, local-only promises, create/unlock, recovery key reveal.
-2. **Home** — vault pulse/hero, 2×2 quick actions (Search, Projects, Graph, Review), MCP status card (**Connect a local AI** / **Local AI connection is live**), active projects, recent memories, layer distribution from real counts, brand strip.
-3. **Knowledge Vault** — real Rust folder counts (`folders.list`), folder tiles with chevrons, **All memories**, **Document viewer**, **Global graph**, truthful folder-label helper card. No Starter Vault import.
+2. **Home** — vault pulse/hero with compact metadata, 2×2 quick actions (Search, Projects, Graph, Review), minimal MCP status row, active project previews, recent memories with one compact metadata line, and a refresh icon action.
+3. **Knowledge Vault** — real Rust folder counts (`folders.list`), compact **All memories** and folder rows, **Document viewer** and **Global graph** links. No stat-tile wall, explainer card, Starter Vault import or duplicate bottom actions.
 4. **Memories** — filter chips/search, kind/layer tones, grouped rows, capture entry.
 5. **Memory details** — readable decrypted detail, edit/delete/lock, folder/tags, attachments, relationships, history, provenance.
 6. **Search** — segmented mode chips, sensitive/project filters, local result summary with measured ms/candidates, scored hit cards.
-7. **Projects** — rocket hero, **New project** and **Import ZIP** actions, project cards with real memory/decision counts, import preview/naming/conflict dialog, import summary and cancel controls. Imported generic archives report preserved unsupported files.
-8. **Project details** — rocket hero, real context counts, **View graph**, **Export ZIP** (privacy warning + save location) and **Delete** actions, export progress/cancel row, collapsible assembled context, decisions, long-term knowledge, recent memories via graph.
-9. **Knowledge Graph** — scope-aware Canvas graph: **Project graph** subtitle **Isolated to `<project>`** or **Global graph** subtitle **Opt-in overview across all projects**; scope pills and honest truncation pill; search, type filters, selected-node card with **Open memory details** and **Focus & hide unrelated**; Force/Hierarchy/Radial/Clusters layouts; **Layout & appearance** card for node size, links, background, colour scheme/accent, labels, animation and per-type node colors; pan/zoom/reset; accessible memory list; empty/error/loading states; optional global-overview link on project graphs.
+7. **Projects** — **New project** and **Import ZIP** actions, compact project rows with memory/decision metadata, import preview/naming/conflict dialog, import summary and cancel controls. Imported generic archives report preserved unsupported files.
+8. **Project details** — real context counts, **View graph**, **Export ZIP** (privacy warning + save location) and **Delete** actions, export progress/cancel row, collapsible assembled context, decisions, long-term knowledge and recent memories. Delete opens a destructive confirmation naming the project, explaining graph-link/preference removal and memory/attachment preservation, and requiring an acknowledgement checkbox.
+9. **Knowledge Graph** — scope-aware redesigned Canvas graph titled with the project name (subtitle **Isolated project graph**) or **Knowledge graph** (subtitle **All projects overview**); metadata pill (**X nodes · Y links**, plus **capped** when truncated); floating appearance button and zoom in/reset/zoom out overlay; search toggle and refresh actions; type legend chips; selected-node card with **Open memory**, **Focus** and **Clear**; modal **Graph appearance** dialog for Force/Hierarchy/Radial/Clusters layouts, node size, link thickness/opacity/style, background, colour scheme/accent, labels/animation and per-type colours; compact memory rows; accessible memory list; empty/error/loading states; **Open global overview** on project graphs.
 10. **Document Viewer** — Rust `documents.list` filtering, content header, attachment/document detail.
 11. **MCP Connections** — service status hero (**AI bridge running/stopped**, **LIVE/OFF**), setup sections, supported clients, copyable snippets, Rust **Test connection** probe (**Test now**), security warnings, troubleshooting.
 12. **Connected Clients** — token registry with status/prefix/created/expiry/last-used/scopes, one-time secret card with **Copy token** / **Dismiss & clear**, **Generate new token** dialog with scopes and expiry, rotation, revoke, **Revoke all**, **Delete permanently** with consequence confirmations.
 13. **Permissions** — shield hero, scope catalog, global Rust guarantees, token permissions explanation.
 14. **Synchronization** — local transfer illustration, honest "no cloud sync" hero, encrypted backup link, "what stays separate". No Starter Vault card.
-15. **Security Settings** — shield hero, real storage/memory/project counts, responsive security stats, security model, content-free audit log, wipe flow.
-16. **Storage Management** — real `StorageRing`, legends, stats, by-kind bars, collapsible by-layer list, temp cache cleanup, backup link.
-17. **Account Settings** — device-local avatar card, theme segmented toggle, responsive feedback/accessibility toggles, vault/device links, lock action, community promo card with **Join Our Discord** gradient pill and `discord.gg/csnXKkxdt`, brand strip.
+15. **Security Settings** — shield hero, real storage/memory/project counts, responsive security stats, security model, content-free audit log, acknowledged destructive wipe dialog.
+16. **Storage Management** — measured storage ring/legends and stat tiles, clearly separated **Temporary cache** cleanup, **Stored files** list with per-file delete confirmation, **Trash** list with restore / **Delete forever** and acknowledged **Empty trash**, collapsible vault breakdown, and a separate destructive **Delete all app data** section with explicit acknowledgement.
+17. **Account Settings** — compact local-vault hero with unified gem mark, theme segmented toggle, haptics/large text/reduce motion toggles (no sound cues), vault/device links, lock card and community link; no promotional crown/brand strip clutter.
 
-Utility routes: Quick capture, Backup & restore, Review, Document library and About. A dark bottom brand strip across appropriate screens reads **Lightning Fast • Bank-Grade Security • Ultra Low RAM • Works Offline • Completely Free**.
+Utility routes: Quick capture, Backup & restore, Review, Document library and About. A dark bottom brand strip appears on onboarding, synchronization and About.
 
 ## Verification status
 
-The design system and all screens compile into the release build with R8 minification/resource shrinking, and the release APK resources (including adaptive/round/monochrome launcher icons) are inspected after assembly. Rendered screenshots and visual/touch device testing were **not performed** because this environment has no Android device, emulator or display. `docs/assets/launcher-icon-preview.png` is a generated approximation, not a screenshot. Future visual QA should verify contrast, spacing, system font scaling, reduced motion, touch targets on real devices, canvas graph gestures, illustration/ring rendering, MCP Connections snippets/tester and notification/service screens.
+The design system and all screens compile into the release build with R8 minification/resource shrinking, and the release APK resources (including unified adaptive/round/monochrome launcher icons, notification icon and gem symbol) are inspected after assembly. No app sound resources or SoundPool code remain. Rendered screenshots and visual/touch device testing were **not performed** because this environment has no Android device, emulator or display. Future visual QA should verify contrast, spacing, system font scaling, reduced motion, touch targets on real devices, canvas graph gestures/performance, storage/delete dialogs, illustrations/ring rendering, MCP Connections snippets/tester and notification/service screens.

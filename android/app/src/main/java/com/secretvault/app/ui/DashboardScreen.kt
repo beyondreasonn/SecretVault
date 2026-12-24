@@ -78,6 +78,11 @@ fun DashboardScreen(
         subtitle = "Everything stays on this phone",
         actions = {
             SvGlassIconButton(
+                icon = SvIcons.refresh,
+                contentDescription = "Refresh home",
+                onClick = { refresh() },
+            )
+            SvGlassIconButton(
                 icon = SvIcons.lock,
                 contentDescription = "Lock vault",
                 onClick = {
@@ -218,11 +223,6 @@ fun DashboardScreen(
                     SectionHeader("Storage", actionLabel = "Manage", onAction = onGoStorage)
                     StorageOverviewCard(storage)
                     Spacer(Modifier.height(12.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                        SecondaryButton("Refresh", onClick = { refresh() })
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    BrandPromiseStrip()
                 }
             }
         }
@@ -242,20 +242,25 @@ private fun VaultPulseCard(d: JSONObject) {
         Triple("Long-term", longTerm, Mint),
         Triple("Decisions", decisions, Amber),
     )
-    GlassCard(accent = Violet, padding = 18.dp) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            IconTile(icon = SvIcons.gem, tint = Violet, size = 46.dp, iconSize = 24.dp, corner = 14.dp)
-            Column(Modifier.weight(1f)) {
-                Text("Vault pulse", style = MaterialTheme.typography.titleLarge)
-                Text(
-                    "Encrypted locally · ${d.optInt("total_projects")} project${if (d.optInt("total_projects") == 1) "" else "s"}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+    GlassCard(accent = Violet, padding = 16.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Brush.linearGradient(listOf(Color(0xFF2A1B55), Color(0xFF120B26)))),
+                contentAlignment = Alignment.Center,
+            ) {
+                GemLogo(modifier = Modifier.size(28.dp))
             }
-            Pill("SEALED", Mint)
+            Text(
+                "Encrypted on this phone · ${d.optInt("total_projects")} project${if (d.optInt("total_projects") == 1) "" else "s"}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
                 total.toString(),
@@ -498,20 +503,37 @@ fun MemoryCard(m: JSONObject, onClick: () -> Unit) {
                     )
                 }
                 Spacer(Modifier.height(7.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Pill(layer.replace('_', ' '), layerColor(layer))
-                    if (m.optBoolean("locked")) Pill("locked", Amber)
-                    if (m.optBoolean("pinned")) Pill("pinned", VioletBright)
-                    if (m.str("sensitivity", "normal") != "normal") Pill(m.str("sensitivity"), Rose)
-                    if (m.optInt("attachment_count") > 0) Pill("${m.optInt("attachment_count")} files", Cyan)
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(layerColor(layer)),
+                    )
                     Text(
-                        relativeTime(m.optLong("updated_at")),
+                        layer.replace('_', ' '),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = layerColor(layer),
+                        maxLines = 1,
+                    )
+                    val extra = buildList {
+                        if (m.optBoolean("locked")) add("locked")
+                        if (m.optBoolean("pinned")) add("pinned")
+                        if (m.str("sensitivity", "normal") != "normal") add(m.str("sensitivity"))
+                        if (m.optInt("attachment_count") > 0) add("${m.optInt("attachment_count")} files")
+                    }.joinToString(" · ")
+                    Text(
+                        if (extra.isBlank()) "· ${relativeTime(m.optLong("updated_at"))}"
+                        else "· $extra · ${relativeTime(m.optLong("updated_at"))}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }

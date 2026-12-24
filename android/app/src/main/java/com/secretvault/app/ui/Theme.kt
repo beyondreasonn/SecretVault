@@ -2,7 +2,6 @@ package com.secretvault.app.ui
 
 import android.content.Context
 import android.database.ContentObserver
-import android.media.SoundPool
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -31,7 +30,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.secretvault.app.R
-import java.util.concurrent.ConcurrentHashMap
 
 // Cosmic violet palette derived from the 17-screen visual reference. Violet is
 // the brand and action colour; mint / amber / rose / cyan carry state meaning.
@@ -139,14 +137,12 @@ enum class ThemeMode { SYSTEM, DARK, LIGHT }
 
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
-    val soundsEnabled: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val largeText: Boolean = false,
     val reduceMotion: Boolean = false,
 )
 
 val LocalAppSettings = staticCompositionLocalOf { AppSettings() }
-val LocalSound = staticCompositionLocalOf<SoundCues?> { null }
 
 /** Spacing scale used by the SecretVault design system (4dp base grid). */
 object SvSpacing {
@@ -183,49 +179,6 @@ object SvDesign {
     val danger = Rose
     val info = Cyan
     val bodyMuted = InkMuted
-}
-
-/**
- * App-scoped sound cue player. A single SoundPool is reused for the whole
- * process instead of being allocated on each interaction.
- */
-class SoundCues private constructor(context: Context) {
-    private val pool: SoundPool = SoundPool.Builder().setMaxStreams(2).build()
-    private val appContext = context.applicationContext
-    private val loaded = ConcurrentHashMap<String, Int>()
-
-    private fun id(kind: String): Int = loaded.getOrPut(kind) {
-        val res = when (kind) {
-            "save" -> R.raw.save
-            "unlock" -> R.raw.unlock
-            "error" -> R.raw.error
-            else -> R.raw.tap
-        }
-        try {
-            pool.load(appContext, res, 1)
-        } catch (_: Exception) {
-            -1
-        }
-    }
-
-    fun play(kind: String) {
-        try {
-            val soundId = id(kind)
-            if (soundId >= 0) pool.play(soundId, 0.28f, 0.28f, 1, 0, 1f)
-        } catch (_: Exception) {
-            // Sound cues are best-effort and must never break an interaction.
-        }
-    }
-
-    companion object {
-        @Volatile
-        private var instance: SoundCues? = null
-
-        fun get(context: Context): SoundCues =
-            instance ?: synchronized(this) {
-                instance ?: SoundCues(context).also { instance = it }
-            }
-    }
 }
 
 val Outfit = FontFamily(
@@ -367,7 +320,7 @@ private fun rememberSystemReducedMotion(): Boolean {
 }
 
 @Composable
-fun SecretVaultTheme(settings: AppSettings, sound: SoundCues?, content: @Composable () -> Unit) {
+fun SecretVaultTheme(settings: AppSettings, content: @Composable () -> Unit) {
     val systemReducedMotion = rememberSystemReducedMotion()
     val dark = when (settings.themeMode) {
         ThemeMode.DARK -> true
@@ -376,7 +329,6 @@ fun SecretVaultTheme(settings: AppSettings, sound: SoundCues?, content: @Composa
     }
     CompositionLocalProvider(
         LocalAppSettings provides settings,
-        LocalSound provides sound,
         LocalReducedMotion provides (settings.reduceMotion || systemReducedMotion),
     ) {
         MaterialTheme(

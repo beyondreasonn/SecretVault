@@ -35,59 +35,64 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Original layered violet gem mark used on onboarding and About. */
+/** Unified SecretVault mark: three-facet violet gem with an ink keyhole. */
 @Composable
 fun GemLogo(modifier: Modifier = Modifier.size(84.dp)) {
     Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val cx = w / 2f
-        // Soft halo.
-        drawCircle(
-            brush = Brush.radialGradient(
-                listOf(Color(0xFF9B6BFF).copy(alpha = 0.55f), Color(0xFF6D3DF5).copy(alpha = 0.18f), Color.Transparent),
-                center = Offset(cx, h * 0.45f),
-                radius = w * 0.62f,
-            ),
-            radius = w * 0.62f,
-            center = Offset(cx, h * 0.45f),
-        )
-        val outline = Path().apply {
-            moveTo(cx, h * 0.08f)
-            lineTo(w * 0.82f, h * 0.34f)
-            lineTo(w * 0.69f, h * 0.76f)
-            lineTo(cx, h * 0.94f)
-            lineTo(w * 0.31f, h * 0.76f)
-            lineTo(w * 0.18f, h * 0.34f)
+        val side = minOf(size.width, size.height)
+        val scale = side / 108f
+        val ox = (size.width - side) / 2f
+        val oy = (size.height - side) / 2f
+        fun point(x: Float, y: Float) = Offset(ox + x * scale, oy + y * scale)
+        fun poly(vararg coords: Pair<Float, Float>) = Path().apply {
+            coords.forEachIndexed { index, (x, y) ->
+                val p = point(x, y)
+                if (index == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y)
+            }
             close()
         }
         drawPath(
-            outline,
-            brush = Brush.linearGradient(
-                listOf(Color(0xFFE3CEFF), Color(0xFFB178FF), Color(0xFF6D3DF5), Color(0xFF431EA8)),
-                start = Offset(w * 0.25f, h * 0.1f),
-                end = Offset(w * 0.78f, h * 0.92f),
-            ),
+            poly(54f to 26f, 32f to 39f, 32f to 65f, 54f to 80f),
+            color = Color(0xFF9F7AFF),
         )
-        // Crown facet.
-        val crown = Path().apply {
-            moveTo(cx, h * 0.08f)
-            lineTo(w * 0.82f, h * 0.34f)
-            lineTo(w * 0.66f, h * 0.42f)
-            lineTo(cx, h * 0.30f)
-            lineTo(w * 0.34f, h * 0.42f)
-            lineTo(w * 0.18f, h * 0.34f)
+        drawPath(
+            poly(54f to 26f, 76f to 39f, 76f to 65f, 54f to 80f),
+            color = Color(0xFF5B2BD9),
+        )
+        drawPath(
+            poly(54f to 26f, 76f to 39f, 54f to 50f, 32f to 39f),
+            color = Color(0xFFE9DEFF),
+        )
+        val seamStart = point(54f, 50f)
+        val seamEnd = point(54f, 80f)
+        drawLine(
+            color = Color.White.copy(alpha = 0.22f),
+            start = seamStart,
+            end = seamEnd,
+            strokeWidth = 1.1f * scale,
+            cap = StrokeCap.Round,
+        )
+        // Same keyhole outline as ic_launcher_* and ic_stat_vault.
+        val k = { x: Float, y: Float -> point(x, y) }
+        val keyhole = Path().apply {
+            val a = k(54f, 45.9f); moveTo(a.x, a.y)
+            val b1 = k(56.54f, 45.9f); val b2 = k(58.6f, 47.96f); val b = k(58.6f, 50.5f)
+            cubicTo(b1.x, b1.y, b2.x, b2.y, b.x, b.y)
+            val c1 = k(58.6f, 52.46f); val c2 = k(57.37f, 54.13f); val c = k(55.6f, 54.83f)
+            cubicTo(c1.x, c1.y, c2.x, c2.y, c.x, c.y)
+            val d = k(56.5f, 65f); lineTo(d.x, d.y)
+            val e1 = k(56.5f, 66.38f); val e2 = k(55.38f, 67.5f); val e = k(54f, 67.5f)
+            cubicTo(e1.x, e1.y, e2.x, e2.y, e.x, e.y)
+            val f1 = k(52.62f, 67.5f); val f2 = k(51.5f, 66.38f); val f = k(51.5f, 65f)
+            cubicTo(f1.x, f1.y, f2.x, f2.y, f.x, f.y)
+            val g = k(52.4f, 54.83f); lineTo(g.x, g.y)
+            val h1 = k(50.63f, 54.13f); val h2 = k(49.4f, 52.46f); val h = k(49.4f, 50.5f)
+            cubicTo(h1.x, h1.y, h2.x, h2.y, h.x, h.y)
+            val i1 = k(49.4f, 47.96f); val i2 = k(51.46f, 45.9f); val i = k(54f, 45.9f)
+            cubicTo(i1.x, i1.y, i2.x, i2.y, i.x, i.y)
             close()
         }
-        drawPath(crown, brush = Brush.linearGradient(listOf(Color(0xFFFFF4FF).copy(alpha = 0.88f), Color(0xFFD9B8FF).copy(alpha = 0.5f))))
-        // Inner facets for a cut-stone effect.
-        drawPath(Path().apply {
-            moveTo(w * 0.34f, h * 0.42f); lineTo(cx, h * 0.30f); lineTo(cx, h * 0.94f); lineTo(w * 0.31f, h * 0.76f); close()
-        }, color = Color.White.copy(alpha = 0.14f))
-        drawPath(Path().apply {
-            moveTo(w * 0.66f, h * 0.42f); lineTo(cx, h * 0.30f); lineTo(cx, h * 0.94f); lineTo(w * 0.69f, h * 0.76f); close()
-        }, color = Color(0xFF2A0D7A).copy(alpha = 0.24f))
-        drawPath(outline, color = Color(0xFFEADBFF).copy(alpha = 0.55f), style = Stroke(width = w * 0.018f))
+        drawPath(keyhole, color = Color(0xFF0A0616))
     }
 }
 

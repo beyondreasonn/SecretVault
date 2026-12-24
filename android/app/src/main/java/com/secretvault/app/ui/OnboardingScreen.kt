@@ -64,7 +64,6 @@ fun OnboardingScreen(repo: VaultRepository, onUnlocked: () -> Unit) {
     var initialized by remember { mutableStateOf(repo.isInitialized) }
     var copied by remember { mutableStateOf(false) }
     val settings = LocalAppSettings.current
-    val sound = LocalSound.current
 
     GradientBackground {
         Column(
@@ -162,7 +161,6 @@ fun OnboardingScreen(repo: VaultRepository, onUnlocked: () -> Unit) {
                                 initialized = true
                             }
                             if (settings.hapticsEnabled) haptic(context, 2)
-                            if (settings.soundsEnabled) sound?.play("unlock")
                             onUnlocked()
                         }
                     },
