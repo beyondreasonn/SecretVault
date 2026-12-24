@@ -127,7 +127,7 @@ fun KnowledgeVaultScreen(
                             )
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    if (folder == "Unfiled") folder else privateTextOr(folder, "Folder"),
+                                    if (folder == "Unfiled") folder else folder.ifBlank { "Folder" },
                                     style = MaterialTheme.typography.titleMedium,
                                     maxLines = 2,
                                 )

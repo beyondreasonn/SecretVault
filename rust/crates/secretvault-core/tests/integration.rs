@@ -4721,3 +4721,137 @@ fn read_api_defaults_exclude_locked_and_sensitive_memories() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn imported_package_colliding_ids_open_graph_with_unique_nodes() {
+    use secretvault_core::crypto::sha256_hex;
+
+    let dir = TempDir::new().unwrap();
+    let vault = Arc::new(open_vault(dir.path()));
+    // A user-authored package can reuse the project id as a memory id and use
+    // ids that look like fixed UI keys. Importing and opening the graph must
+    // not crash or fail on duplicate node ids / layout primary keys.
+    let project_json =
+        br##"{"id":"proj_collide","name":"User Authored","color":"#22D3EE"}"##.to_vec();
+    let memories_json = br#"[
+        {"id":"proj_collide","title":"Same as project","content":"mentions [[AlphaEntity]] for graph","project_id":"proj_collide"},
+        {"id":"graph_canvas","title":"Canvas key","content":"ordinary note","project_id":"proj_collide"},
+        {"id":"selected_node","title":"Selected key","content":"ordinary note","project_id":"proj_collide"}
+    ]"#
+    .to_vec();
+    let relationships_json = br#"[
+        {"id":"rel_one","from_id":"proj_collide","to_id":"graph_canvas","relation":"relates_to","confirmed":true,"origin":"user"},
+        {"id":"rel_two","from_id":"graph_canvas","to_id":"selected_node","relation":"supports","confirmed":true,"origin":"user"}
+    ]"#
+    .to_vec();
+    let manifest = format!(
+        r#"{{
+            "format":"secretvault-project-package","format_version":1,"package_id":"pkg_collide",
+            "project_id":"proj_collide","app_version":"0.1.0","exported_at":1,
+            "counts":{{"memories":3,"attachments":0,"relationships":2,"folders":0,"versions":0}},
+            "files":[
+                {{"path":"data/project.json","size":{},"sha256":"{}"}},
+                {{"path":"data/memories.json","size":{},"sha256":"{}"}},
+                {{"path":"data/relationships.json","size":{},"sha256":"{}"}}
+            ]
+        }}"#,
+        project_json.len(),
+        sha256_hex(&project_json),
+        memories_json.len(),
+        sha256_hex(&memories_json),
+        relationships_json.len(),
+        sha256_hex(&relationships_json),
+    );
+    let package_path = dir.path().join("colliding-ids.zip");
+    zip_file(
+        &package_path,
+        &[
+            ("manifest.json", manifest.as_bytes()),
+            ("data/project.json", project_json.as_slice()),
+            ("data/memories.json", memories_json.as_slice()),
+            ("data/relationships.json", relationships_json.as_slice()),
+        ],
+    );
+    let imported = vault
+        .import_project_package(&package_path, &Default::default())
+        .unwrap();
+    assert_eq!(imported.memories_imported, 3);
+    assert_eq!(imported.relationships_imported, 2);
+
+    let graph_res = dispatch(
+        &vault,
+        "graph",
+        &json!({"scope":"project","project_id": imported.project.id, "include_sensitive":false, "include_locked":false}),
+    );
+    assert_eq!(graph_res["ok"], true, "{graph_res}");
+    let data = &graph_res["data"];
+    let nodes = data["nodes"].as_array().unwrap();
+    let edges = data["edges"].as_array().unwrap();
+    let ids: std::collections::HashSet<&str> =
+        nodes.iter().map(|n| n["id"].as_str().unwrap()).collect();
+    assert_eq!(
+        ids.len(),
+        nodes.len(),
+        "duplicate graph node ids: {graph_res}"
+    );
+    let project_node = nodes
+        .iter()
+        .find(|n| n["type"] == "project")
+        .expect("project node");
+    let project_node_id = project_node["id"].as_str().unwrap();
+    assert_ne!(project_node_id, imported.project.id);
+    assert!(ids.contains("proj_collide"));
+    assert!(ids.contains("graph_canvas"));
+    assert!(ids.contains("selected_node"));
+    assert!(nodes.iter().any(|n| n["type"] == "concept"));
+    assert!(edges.iter().any(|e| e["from"] == "proj_collide"
+        && e["to"] == project_node_id
+        && e["relation"] == "belongs_to"));
+    assert!(edges
+        .iter()
+        .all(|e| ids.contains(e["from"].as_str().unwrap())
+            && ids.contains(e["to"].as_str().unwrap())));
+    for node in nodes {
+        let x = node["x"].as_f64().unwrap();
+        let y = node["y"].as_f64().unwrap();
+        assert!(x.is_finite() && y.is_finite());
+        assert!((-1.0..=1.0).contains(&x) && (-1.0..=1.0).contains(&y));
+        assert!(node["degree"].as_u64().unwrap() > 0);
+    }
+    let again = dispatch(
+        &vault,
+        "graph",
+        &json!({"scope":"project","project_id": imported.project.id, "include_sensitive":false, "include_locked":false}),
+    );
+    assert_eq!(again["ok"], true, "{again}");
+    assert_eq!(again["data"]["positions_persisted"], true);
+    let first: std::collections::HashMap<&str, (f64, f64)> = nodes
+        .iter()
+        .map(|n| {
+            (
+                n["id"].as_str().unwrap(),
+                (n["x"].as_f64().unwrap(), n["y"].as_f64().unwrap()),
+            )
+        })
+        .collect();
+    for node in again["data"]["nodes"].as_array().unwrap() {
+        let id = node["id"].as_str().unwrap();
+        assert_eq!(
+            first[id],
+            (node["x"].as_f64().unwrap(), node["y"].as_f64().unwrap())
+        );
+    }
+    // The global graph sees the same colliding ids and must also stay valid.
+    let global = dispatch(
+        &vault,
+        "graph",
+        &json!({"scope":"global", "include_sensitive":false, "include_locked":false}),
+    );
+    assert_eq!(global["ok"], true, "{global}");
+    let global_nodes = global["data"]["nodes"].as_array().unwrap();
+    let global_ids: std::collections::HashSet<&str> = global_nodes
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(global_ids.len(), global_nodes.len());
+}

@@ -69,9 +69,9 @@ class McpService : Service() {
             val root = File(filesDir, "vault").apply { mkdirs() }
             val db = File(root, "vault.db").absolutePath
             val attachments = File(root, "attachments").apply { mkdirs() }.absolutePath
-            val response = JSONObject(
-                NativeBridge.nativeServiceStart(db, attachments, key, port, lan)
-            )
+            val raw = NativeBridge.nativeServiceStart(db, attachments, key, port, lan)
+                ?: throw IllegalStateException("Native core returned no response")
+            val response = JSONObject(raw)
             if (stopping) {
                 // A stop request arrived while Rust was starting; never leave an orphan server.
                 runCatching { NativeBridge.nativeServiceStop() }

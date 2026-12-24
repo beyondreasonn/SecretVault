@@ -317,6 +317,26 @@ impl Vault {
             }
         }
 
+        // Project nodes share the node-id namespace with memories, entities and
+        // other projects. User-authored packages can legitimately contain a
+        // memory id equal to its project id (or any other project id), so
+        // disambiguate the project node instead of emitting duplicate ids and
+        // failing on graph_layout's (scope, layout, node_id) key.
+        let mut sorted_projects: Vec<&String> = project_ids.iter().collect();
+        sorted_projects.sort();
+        let mut used_node_ids: HashSet<String> = memory_ids.clone();
+        let mut project_node_ids: HashMap<String, String> =
+            HashMap::with_capacity(project_ids.len());
+        for pid in sorted_projects {
+            let base = if memory_ids.contains(pid) {
+                format!("project:{pid}")
+            } else {
+                pid.clone()
+            };
+            let node_id = reserve_graph_node_id(base, &mut used_node_ids);
+            project_node_ids.insert(pid.clone(), node_id);
+        }
+
         for raw in &raws {
             let title = self.dec(&raw.title_enc)?;
             let node_type = match raw.layer.as_str() {
@@ -345,10 +365,14 @@ impl Vault {
                 lod: String::new(),
             });
             if let Some(pid) = &raw.project_id {
+                let project_node = project_node_ids
+                    .get(pid)
+                    .cloned()
+                    .unwrap_or_else(|| pid.clone());
                 edges.push(GraphEdge {
                     id: format!("belongs:{}:{}", raw.id, pid),
                     from: raw.id.clone(),
-                    to: pid.clone(),
+                    to: project_node,
                     relation: "belongs_to".into(),
                     confirmed: true,
                     inferred: false,
@@ -361,8 +385,12 @@ impl Vault {
                 .get(pid)
                 .cloned()
                 .unwrap_or_else(|| "Project".into());
+            let node_id = project_node_ids
+                .get(pid)
+                .cloned()
+                .unwrap_or_else(|| pid.clone());
             nodes.push(GraphNode {
-                id: pid.clone(),
+                id: node_id,
                 label,
                 node_type: "project".into(),
                 layer: None,
@@ -383,8 +411,7 @@ impl Vault {
         if !memory_ids.is_empty() {
             let mut ids: Vec<String> = memory_ids.iter().cloned().collect();
             ids.sort();
-            let mut entity_labels: HashMap<String, String> = HashMap::new();
-            let mut seen_nodes: HashSet<String> = HashSet::new();
+            let mut entity_node_ids: HashMap<String, String> = HashMap::new();
             for chunk in ids.chunks(400) {
                 if let Some(op) = op {
                     op.check_cancel()?;
@@ -406,19 +433,15 @@ impl Vault {
                 })?;
                 for er in erows {
                     let (mid, name_hash, name_enc) = er?;
-                    let eid = format!("entity:{name_hash}");
-                    if !seen_nodes.contains(&eid) {
-                        let label = match entity_labels.get(&eid) {
-                            Some(l) => l.clone(),
-                            None => {
-                                let decrypted = self.dec(&name_enc)?;
-                                entity_labels.insert(eid.clone(), decrypted.clone());
-                                decrypted
-                            }
-                        };
-                        seen_nodes.insert(eid.clone());
+                    let eid_key = format!("entity:{name_hash}");
+                    let eid = if let Some(existing) = entity_node_ids.get(&eid_key) {
+                        existing.clone()
+                    } else {
+                        let node_id = reserve_graph_node_id(eid_key.clone(), &mut used_node_ids);
+                        entity_node_ids.insert(eid_key, node_id.clone());
+                        let label = self.dec(&name_enc)?;
                         nodes.push(GraphNode {
-                            id: eid.clone(),
+                            id: node_id.clone(),
                             label,
                             node_type: "concept".into(),
                             layer: None,
@@ -432,7 +455,8 @@ impl Vault {
                             degree: 0,
                             lod: String::new(),
                         });
-                    }
+                        node_id
+                    };
                     edges.push(GraphEdge {
                         id: format!("mentions:{mid}:{eid}"),
                         from: mid,
@@ -504,7 +528,15 @@ impl Vault {
             let mut m = HashMap::new();
             for r in rows {
                 let (id, x, y) = r?;
-                m.insert(id, (x, y));
+                // Ignore corrupted or non-finite persisted coordinates so they
+                // never reach the JSON response or poison all_saved.
+                if x.is_finite()
+                    && y.is_finite()
+                    && (-1.0..=1.0).contains(&x)
+                    && (-1.0..=1.0).contains(&y)
+                {
+                    m.insert(id, (x, y));
+                }
             }
             m
         };
@@ -1006,6 +1038,22 @@ fn stable_hash(text: &str) -> u64 {
     h
 }
 
+/// Reserves a unique graph node id. Existing valid ids are kept verbatim; a
+/// colliding id gets a stable prefix/suffix derived from its base.
+fn reserve_graph_node_id(base: String, used: &mut HashSet<String>) -> String {
+    if used.insert(base.clone()) {
+        return base;
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{base}#{n}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 fn hash_unit(h: u64, salt: u64) -> f64 {
     let mut x = h.wrapping_add(salt.wrapping_mul(0x9E3779B97F4A7C15));
     x ^= x >> 30;
@@ -1154,25 +1202,43 @@ fn layout_force(
                 }
                 j = cell_next[j];
             }
-            for c in 0..cells_total {
-                let count = cell_count[c];
-                if c == own || count == 0 {
-                    continue;
+            // Only inspect local neighboring cells instead of scanning the
+            // whole grid for every node and iteration. Gravity still supplies
+            // the long-range contraction and this keeps layout O(n) for large
+            // imported projects while remaining deterministic.
+            let own_gx = own / grid_n;
+            let own_gy = own % grid_n;
+            let radius = if grid_n <= 10 { 2isize } else { 3isize };
+            let min_gx = (own_gx as isize - radius).max(0) as usize;
+            let max_gx = (own_gx as isize + radius).min(grid_n as isize - 1) as usize;
+            let min_gy = (own_gy as isize - radius).max(0) as usize;
+            let max_gy = (own_gy as isize + radius).min(grid_n as isize - 1) as usize;
+            for gx in min_gx..=max_gx {
+                let row_offset = gx * grid_n;
+                for gy in min_gy..=max_gy {
+                    let c = row_offset + gy;
+                    if c == own {
+                        continue;
+                    }
+                    let count = cell_count[c];
+                    if count == 0 {
+                        continue;
+                    }
+                    let cx = cell_sum_x[c] / count as f64;
+                    let cy = cell_sum_y[c] / count as f64;
+                    let mut dx = xs[i] - cx;
+                    let mut dy = ys[i] - cy;
+                    let mut d2 = dx * dx + dy * dy;
+                    if d2 < 0.0016 {
+                        dx += (((i + c) % 7) as f64 - 3.0) * 0.008;
+                        dy += (((i * 3 + c) % 7) as f64 - 3.0) * 0.008;
+                        d2 = dx * dx + dy * dy + 0.0016;
+                    }
+                    let inv = repulsion * count as f64 / d2;
+                    let d = d2.sqrt();
+                    axis_x += dx / d * inv;
+                    axis_y += dy / d * inv;
                 }
-                let cx = cell_sum_x[c] / count as f64;
-                let cy = cell_sum_y[c] / count as f64;
-                let mut dx = xs[i] - cx;
-                let mut dy = ys[i] - cy;
-                let mut d2 = dx * dx + dy * dy;
-                if d2 < 0.0016 {
-                    dx += (((i + c) % 7) as f64 - 3.0) * 0.008;
-                    dy += (((i * 3 + c) % 7) as f64 - 3.0) * 0.008;
-                    d2 = dx * dx + dy * dy + 0.0016;
-                }
-                let inv = repulsion * count as f64 / d2;
-                let d = d2.sqrt();
-                axis_x += dx / d * inv;
-                axis_y += dy / d * inv;
             }
             fx[i] = axis_x;
             fy[i] = axis_y;

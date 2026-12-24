@@ -177,8 +177,8 @@ fun AccountSettingsScreen(
                     update(settings.copy(reduceMotion = it))
                 }
                 ToggleRow(
-                    "Privacy mode",
-                    "Masks memory text, previews and connection details by default. Reveal with the eye button; reveal resets when you leave the app.",
+                    "Hide MCP connection details",
+                    "Hides the MCP endpoint, port, flow diagram and setup snippets by default. Use Reveal endpoint on MCP Connections; reveal resets when you leave the app.",
                     settings.privacyMode,
                 ) { update(settings.copy(privacyMode = it)) }
                 if (settings.hapticsEnabled) {
@@ -775,7 +775,7 @@ fun StorageScreen(
                             IconTile(icon = SvIcons.attach, tint = Cyan, size = 36.dp, iconSize = 18.dp, corner = 12.dp)
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    privateTextOr(file.str("filename"), "file"),
+                                    file.str("filename").ifBlank { "file" },
                                     style = MaterialTheme.typography.titleMedium,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
@@ -829,7 +829,7 @@ fun StorageScreen(
                             IconTile(icon = SvIcons.delete, tint = Amber, size = 36.dp, iconSize = 18.dp, corner = 12.dp)
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    privateTextOr(trashItem.str("title"), "Deleted memory"),
+                                    trashItem.str("title").ifBlank { "Deleted memory" },
                                     style = MaterialTheme.typography.titleMedium,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
@@ -946,7 +946,7 @@ fun StorageScreen(
 
     pendingAttachment?.let { file ->
         val name = file.str("filename", "file")
-        val displayName = privateTextOr(name, "file")
+        val displayName = name.ifBlank { "file" }
         DestructiveConfirmDialog(
             title = "Delete stored file?",
             message = "Permanently deletes “$displayName” (${formatBytes(file.optLong("size"))}) and its encrypted file from this phone. The memory it belongs to stays in your vault. This cannot be undone.",
@@ -966,7 +966,7 @@ fun StorageScreen(
 
     pendingTrash?.let { item ->
         val title = item.str("title", "Deleted memory")
-        val displayTitle = privateTextOr(title, "Deleted memory")
+        val displayTitle = title.ifBlank { "Deleted memory" }
         val files = item.optInt("attachment_count")
         DestructiveConfirmDialog(
             title = "Delete memory forever?",

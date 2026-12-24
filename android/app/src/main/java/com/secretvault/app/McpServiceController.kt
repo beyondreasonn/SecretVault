@@ -64,7 +64,8 @@ object McpServiceController {
     fun status(context: Context): JSONObject {
         val p = prefs(context)
         val native = try {
-            JSONObject(NativeBridge.nativeServiceStatus())
+            val raw = NativeBridge.nativeServiceStatus()
+            if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
         } catch (_: Throwable) {
             JSONObject()
         }

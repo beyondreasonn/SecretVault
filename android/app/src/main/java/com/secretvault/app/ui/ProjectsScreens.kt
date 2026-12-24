@@ -39,8 +39,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.secretvault.app.data.ApiException
@@ -192,14 +190,14 @@ fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit, onBac
                                 IconTile(icon = SvIcons.folder_managed, tint = accent, size = 46.dp, iconSize = 23.dp, corner = 14.dp)
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        privateTextOr(p.str("name"), "Untitled project"),
+                                        p.str("name").ifBlank { "Untitled project" },
                                         style = MaterialTheme.typography.titleLarge,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     if (p.str("description").isNotBlank()) {
                                         Text(
-                                            privateText(p.str("description")),
+                                            p.str("description"),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 2,
@@ -246,10 +244,9 @@ fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit, onBac
             text = {
                 Column {
                     ErrorBanner(createError) { createError = null }
-                    val mask = if (privacyHidden()) PasswordVisualTransformation() else VisualTransformation.None
-                    SvTextField(name, { name = it }, "Name", leadingIcon = SvIcons.folder_managed, visualTransformation = mask)
+                    SvTextField(name, { name = it }, "Name", leadingIcon = SvIcons.folder_managed)
                     Spacer(Modifier.height(8.dp))
-                    SvTextField(description, { description = it }, "Description", singleLine = false, minLines = 2, maxLines = 4, visualTransformation = mask)
+                    SvTextField(description, { description = it }, "Description", singleLine = false, minLines = 2, maxLines = 4)
                     Spacer(Modifier.height(10.dp))
                     Text("Accent", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(6.dp))
@@ -371,10 +368,9 @@ fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit, onBac
                     }
                     if (supported) {
                         Spacer(Modifier.height(10.dp))
-                        val mask = if (privacyHidden()) PasswordVisualTransformation() else VisualTransformation.None
-                        SvTextField(importName, { importName = it }, "Project name", leadingIcon = SvIcons.folder_managed, enabled = !importing, visualTransformation = mask)
+                        SvTextField(importName, { importName = it }, "Project name", leadingIcon = SvIcons.folder_managed, enabled = !importing)
                         Spacer(Modifier.height(8.dp))
-                        SvTextField(importDescription, { importDescription = it }, "Description", singleLine = false, minLines = 2, maxLines = 3, enabled = !importing, visualTransformation = mask)
+                        SvTextField(importDescription, { importDescription = it }, "Description", singleLine = false, minLines = 2, maxLines = 3, enabled = !importing)
                         Spacer(Modifier.height(8.dp))
                         Text("Accent", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(6.dp))
@@ -393,7 +389,7 @@ fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit, onBac
                         Spacer(Modifier.height(8.dp))
                         Text(
                             "${unsupported.size} unsupported file(s) kept as encrypted attachments: " +
-                                privateText(unsupported.take(3).joinToString(", ")) + if (unsupported.size > 3) " +${unsupported.size - 3} more" else "",
+                                unsupported.take(3).joinToString(", ") + if (unsupported.size > 3) " +${unsupported.size - 3} more" else "",
                             style = MaterialTheme.typography.bodySmall,
                             color = Amber,
                         )
@@ -401,7 +397,7 @@ fun ProjectsScreen(repo: VaultRepository, onOpenProject: (String) -> Unit, onBac
                     if (warnings.isNotEmpty()) {
                         Spacer(Modifier.height(6.dp))
                         warnings.take(4).forEach { w ->
-                            Text("• ${privateText(w)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("• $w", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (warnings.size > 4) {
                             Text("+${warnings.size - 4} more notice(s)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -689,7 +685,7 @@ fun ProjectDetailScreen(
     }
 
     SvScaffold(
-        title = if (context == null) "Project" else privateTextOr(context!!.obj("project").str("name"), "Project"),
+        title = if (context == null) "Project" else context!!.obj("project").str("name").ifBlank { "Project" },
         subtitle = "Project context",
         onBack = onBack,
         actions = {
@@ -732,11 +728,11 @@ fun ProjectDetailScreen(
                         Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             IconTile(icon = SvIcons.folder_managed, tint = accent, size = 46.dp, iconSize = 23.dp, corner = 14.dp)
                             Column(Modifier.weight(1f)) {
-                                Text(privateTextOr(p.str("name"), "Project"), style = MaterialTheme.typography.headlineSmall)
+                                Text(p.str("name").ifBlank { "Project" }, style = MaterialTheme.typography.headlineSmall)
                                 if (p.str("description").isNotBlank()) {
                                     Spacer(Modifier.height(3.dp))
                                     Text(
-                                        privateText(p.str("description")),
+                                        p.str("description"),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -792,8 +788,7 @@ fun ProjectDetailScreen(
                         initiallyExpanded = false,
                     ) {
                         Text(
-                            if (privacyHidden()) "••••••••••••••••••••••••••••••••"
-                            else ctx.str("context_text").ifBlank { "No context text yet." },
+                            ctx.str("context_text").ifBlank { "No context text yet." },
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -893,7 +888,7 @@ fun ProjectDetailScreen(
                             Text("Vault tags", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.height(6.dp))
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                tags.forEach { t -> Pill("${privateText(t.str("name"))} · ${t.optInt("count")}", Cyan) }
+                                tags.forEach { t -> Pill("${t.str("name")} · ${t.optInt("count")}", Cyan) }
                             }
                         }
                     }
@@ -916,8 +911,7 @@ fun ProjectDetailScreen(
 
     if (showExportWarning) {
         val rawProjectName = context?.obj("project")?.str("name").orEmpty().ifBlank { "project" }
-        val exportBaseName = if (privacyHidden()) "secretvault-project"
-        else rawProjectName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "project" }
+        val exportBaseName = rawProjectName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "project" }
         ConfirmDialog(
             title = "Export portable ZIP?",
             message = "This ZIP is not encrypted and is readable by anyone who has it. It includes this project's memories (including locked, sensitive and soft-deleted ones), attachments, folders, graph and view preferences. Tokens, keys and other projects are excluded.",
@@ -968,7 +962,7 @@ fun ProjectDetailScreen(
         val memories = p?.optInt("memory_count") ?: 0
         val decisions = p?.optInt("decision_count") ?: 0
         DestructiveConfirmDialog(
-            title = "Delete “${privateText(name)}”?",
+            title = "Delete “$name”?",
             message = "Permanently deletes the project, its isolated graph links and its saved graph view settings. " +
                 "Its $memories memories and $decisions decisions (with any attachments) stay in your vault but become unassigned from this project. " +
                 "Other projects are unchanged. This cannot be undone.",

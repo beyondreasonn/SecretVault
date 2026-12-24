@@ -32,8 +32,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -120,7 +118,7 @@ fun MemoriesScreen(
 
     SvScaffold(
         title = "Memories",
-        subtitle = "${items.size} loaded${if (hasMore) " · more available" else ""}${if (folder.isNotBlank()) " · ${privateText(folder)}" else ""}",
+        subtitle = "${items.size} loaded${if (hasMore) " · more available" else ""}${if (folder.isNotBlank()) " · $folder" else ""}",
         onBack = onBack,
         actions = {
             SvGlassIconButton(icon = SvIcons.note_add, contentDescription = "Capture memory", onClick = onGoCapture)
@@ -132,7 +130,6 @@ fun MemoriesScreen(
                 onValueChange = { queryText = it },
                 placeholder = "Filter this list",
                 onSearch = { load() },
-                visualTransformation = if (privacyHidden()) PasswordVisualTransformation() else VisualTransformation.None,
             )
             Spacer(Modifier.height(8.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -148,7 +145,7 @@ fun MemoriesScreen(
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SvFilterChip(
-                    text = if (folder.isBlank()) "All folders" else "Folder · ${privateText(folder).take(18)}",
+                    text = if (folder.isBlank()) "All folders" else "Folder · ${folder.take(18)}",
                     selected = showFilters || folder.isNotBlank(),
                     color = Cyan,
                     onClick = { showFilters = !showFilters },
@@ -159,8 +156,7 @@ fun MemoriesScreen(
             if (showFilters) {
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val mask = if (privacyHidden()) PasswordVisualTransformation() else VisualTransformation.None
-                    SvTextField(folder, { folder = it }, "Folder path", modifier = Modifier.weight(1f), visualTransformation = mask)
+                    SvTextField(folder, { folder = it }, "Folder path", modifier = Modifier.weight(1f))
                     SecondaryButton("Apply", onClick = { load() })
                 }
             }
@@ -311,7 +307,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                         IconTile(icon = kindIcon(kind), tint = kindColor(kind), size = 48.dp, iconSize = 24.dp, corner = 15.dp)
                         Column(Modifier.weight(1f)) {
                             if (!editing) {
-                                Text(privateTextOr(d.str("title"), "Untitled"), style = MaterialTheme.typography.headlineSmall)
+                                Text(d.str("title").ifBlank { "Untitled" }, style = MaterialTheme.typography.headlineSmall)
                             } else {
                                 Text("Editing memory", style = MaterialTheme.typography.headlineSmall)
                             }
@@ -328,7 +324,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                     SvIcon(SvIcons.folder, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Text(
-                                        privateText(d.str("folder")),
+                                        d.str("folder"),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -343,8 +339,8 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                     if (tags.length() > 0 || entities.length() > 0) {
                         Spacer(Modifier.height(10.dp))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for (i in 0 until minOf(tags.length(), 8)) Pill(privateText(tags.optString(i)), Cyan)
-                            for (i in 0 until minOf(entities.length(), 6)) Pill(privateText(entities.optString(i)), Mint)
+                            for (i in 0 until minOf(tags.length(), 8)) Pill(tags.optString(i), Cyan)
+                            for (i in 0 until minOf(entities.length(), 6)) Pill(entities.optString(i), Mint)
                         }
                     }
                 }
@@ -359,7 +355,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                             }
                             Spacer(Modifier.height(5.dp))
                             SelectionContainer {
-                                Text(privateText(d.str("summary")), style = MaterialTheme.typography.bodyLarge)
+                                Text(d.str("summary"), style = MaterialTheme.typography.bodyLarge)
                             }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -372,22 +368,20 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                         Spacer(Modifier.height(7.dp))
                         SelectionContainer {
                             Text(
-                                if (privacyHidden()) "••••••••••••••••••••••••••••••••"
-                                else d.str("content").ifBlank { "(no text content — see attachments)" },
+                                d.str("content").ifBlank { "(no text content — see attachments)" },
                                 style = MaterialTheme.typography.bodyLarge,
                             )
                         }
                     }
                 } else {
                     GlassCard(accent = Violet, padding = 14.dp) {
-                        val mask = if (privacyHidden()) PasswordVisualTransformation() else VisualTransformation.None
-                        SvTextField(editTitle, { editTitle = it }, "Title", visualTransformation = mask)
+                        SvTextField(editTitle, { editTitle = it }, "Title")
                         Spacer(Modifier.height(8.dp))
-                        SvTextField(editContent, { editContent = it }, "Content", singleLine = false, minLines = 6, maxLines = 16, visualTransformation = mask)
+                        SvTextField(editContent, { editContent = it }, "Content", singleLine = false, minLines = 6, maxLines = 16)
                         Spacer(Modifier.height(8.dp))
-                        SvTextField(editTags, { editTags = it }, "Tags, comma separated", visualTransformation = mask)
+                        SvTextField(editTags, { editTags = it }, "Tags, comma separated")
                         Spacer(Modifier.height(8.dp))
-                        SvTextField(editFolder, { editFolder = it }, "Folder path", visualTransformation = mask)
+                        SvTextField(editFolder, { editFolder = it }, "Folder path")
                         Spacer(Modifier.height(10.dp))
                         PrimaryButton("Save changes", modifier = Modifier.fillMaxWidth(), loading = busy, onClick = {
                             runner.run({ busy = it }, { error = it }) {
@@ -468,7 +462,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     IconTile(icon = SvIcons.document, tint = TileCyan, size = 38.dp, iconSize = 18.dp, corner = 12.dp)
                                     Column(Modifier.weight(1f)) {
-                                        Text(privateTextOr(att.str("filename"), "attachment"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(att.str("filename").ifBlank { "attachment" }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
                                             "${att.str("mime")} · ${formatBytes(att.optLong("size"))}",
                                             style = MaterialTheme.typography.labelSmall,
@@ -549,10 +543,10 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                             }
                             Spacer(Modifier.height(6.dp))
                             val other = if (rel.str("from_id") == memoryId) rel.str("to_label") else rel.str("from_label")
-                            Text(privateText(other.ifBlank { rel.str("to_id") }), style = MaterialTheme.typography.titleMedium)
+                            Text(other.ifBlank { rel.str("to_id") }, style = MaterialTheme.typography.titleMedium)
                             if (rel.str("evidence").isNotBlank()) {
                                 Text(
-                                    privateText(rel.str("evidence")),
+                                    rel.str("evidence"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -583,7 +577,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 IconTile(icon = SvIcons.timeline, tint = TileYellow, size = 34.dp, iconSize = 17.dp, corner = 11.dp)
                                 Column(Modifier.weight(1f)) {
-                                    Text("Rev ${v.optInt("revision")} · ${privateText(v.str("change_reason", "update"))}", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("Rev ${v.optInt("revision")} · ${v.str("change_reason", "update")}", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
                                         "${v.str("changed_by")} · ${relativeTime(v.optLong("created_at"))}",
                                         style = MaterialTheme.typography.labelSmall,
@@ -591,7 +585,7 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                                     )
                                     if (v.str("summary").isNotBlank()) {
                                         Text(
-                                            privateText(v.str("summary").take(120)),
+                                            v.str("summary").take(120),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 2,
@@ -619,8 +613,8 @@ fun MemoryDetailScreen(repo: VaultRepository, memoryId: String, onBack: () -> Un
                     initiallyExpanded = false,
                 ) {
                     MetaRow("Source type", d.str("source_type"))
-                    MetaRow("Source ref", privateTextOr(d.str("source_ref"), "—"))
-                    MetaRow("Project", privateTextOr(d.str("project_name"), "—"))
+                    MetaRow("Source ref", d.str("source_ref").ifBlank { "—" })
+                    MetaRow("Project", d.str("project_name").ifBlank { "—" })
                     MetaRow("Created", relativeTime(d.optLong("created_at")))
                     MetaRow("Updated", relativeTime(d.optLong("updated_at")))
                     MetaRow("Importance", "%.2f".format(d.optDouble("importance")))

@@ -76,10 +76,7 @@ import com.secretvault.app.ui.DashboardScreen
 import com.secretvault.app.ui.DocumentViewerScreen
 import com.secretvault.app.ui.GraphScreen
 import com.secretvault.app.ui.KnowledgeVaultScreen
-import com.secretvault.app.ui.LocalPrivacyActions
-import com.secretvault.app.ui.LocalPrivacyReveal
 import com.secretvault.app.ui.McpScreen
-import com.secretvault.app.ui.PrivacyActions
 import com.secretvault.app.ui.MemoriesScreen
 import com.secretvault.app.ui.MemoryDetailScreen
 import com.secretvault.app.ui.OnboardingScreen
@@ -153,7 +150,6 @@ private val AppSettingsSaver: Saver<AppSettings, List<Any>> = Saver(
 )
 
 class MainActivity : ComponentActivity() {
-    private var privacyRevealed by mutableStateOf(false)
     private var pendingText by mutableStateOf<String?>(null)
     private var pendingStream by mutableStateOf<Uri?>(null)
     private var pendingRoute by mutableStateOf<String?>(null)
@@ -171,13 +167,6 @@ class MainActivity : ComponentActivity() {
             handleIntent(intent)
         }
         setContent { SecretVaultApp() }
-    }
-
-    override fun onStop() {
-        // Reveal is intentionally session-only so backgrounding hides private
-        // content again before the next resume or recents snapshot.
-        privacyRevealed = false
-        super.onStop()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -239,14 +228,8 @@ class MainActivity : ComponentActivity() {
         val scale = (density.fontScale * if (settings.largeText) 1.2f else 1f)
             .coerceIn(0.85f, 2.4f)
 
-        if (locked) privacyRevealed = false
         CompositionLocalProvider(
             LocalDensity provides Density(density.density, fontScale = scale),
-            LocalPrivacyReveal provides (privacyRevealed && !locked),
-            LocalPrivacyActions provides PrivacyActions(
-                revealed = privacyRevealed,
-                onRevealChange = { privacyRevealed = it },
-            ),
         ) {
             SecretVaultTheme(settings) {
                 Box(modifier = Modifier.fillMaxSize()) {

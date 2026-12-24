@@ -165,7 +165,7 @@ fun PermissionsScreen(
                             corner = 13.dp,
                         )
                         Column(Modifier.weight(1f)) {
-                            Text(privateTextOr(c.str("name"), "MCP client"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(c.str("name").ifBlank { "MCP client" }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
                                 if (active) "Active client · Rust-enforced" else "Revoked",
                                 style = MaterialTheme.typography.labelMedium,
@@ -203,7 +203,7 @@ fun PermissionsScreen(
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
             titleContentColor = MaterialTheme.colorScheme.onSurface,
             textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            title = { Text("Scopes for ${privateTextOr(target.str("name"), "MCP client")}", style = MaterialTheme.typography.titleLarge) },
+            title = { Text("Scopes for ${target.str("name").ifBlank { "MCP client" }}", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Column {
                     ErrorBanner(error) { error = null }

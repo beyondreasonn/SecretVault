@@ -2,7 +2,7 @@
 
 ## Purpose
 
-`McpService` keeps SecretVault's Rust MCP server and encrypted SQLite vault usable while the Compose UI is backgrounded or locked. It is an Android **foreground service** with a persistent notification, not a hidden daemon and not a cloud service. The notification and UI hide connection details by default as part of privacy mode.
+`McpService` keeps SecretVault's Rust MCP server and encrypted SQLite vault usable while the Compose UI is backgrounded or locked. It is an Android **foreground service** with a persistent notification, not a hidden daemon and not a cloud service. The notification and MCP UI hide connection details by default when **Hide MCP connection details** is on; ordinary vault content and filenames are not masked.
 
 ## Components
 
@@ -14,8 +14,8 @@
 | `core/NativeBridge.kt` | Eight JNI methods: UI handle (`nativeOpen`, `nativeCall`, `nativeClose`, `nativeIsOpen`, `nativeVersion`) and service handle (`nativeServiceStart`, `nativeServiceStatus`, `nativeServiceStop`) |
 | `core/VaultKeys.kt` | Keystore-only unwrap; `isInitialized` gates boot recovery and teardown preference writes after wipe |
 | `rust/crates/secretvault-jni/src/lib.rs` | `SERVICE_HANDLE: Mutex<Option<Arc<Vault>>>` separate from UI `HANDLE`; starts `mcp.start`, reports status via `mcp.status`, stops via `mcp.stop`; `nativeIsOpen` exposes the UI handle state |
-| `ui/McpScreen.kt` | Privacy-masked endpoint (`[HIDDEN]`) with dedicated **Reveal endpoint**/**Hide endpoint** and **Copy endpoint**; masked flow diagram/setup snippets/port; endpoint reveal is session-only and resets on stop |
-| `ui/Privacy.kt` | Shared privacy masking (`••••••`, `[HIDDEN]`), sensitive clipboard (`IS_SENSITIVE`) and reveal state; notification/service startup text holds no secret details |
+| `ui/McpScreen.kt` | MCP endpoint masked (`[HIDDEN]`) when privacy is on, with dedicated **Reveal endpoint**/**Hide endpoint** and **Copy endpoint**; masked flow diagram/setup snippets/port/test details; endpoint reveal is session-only and resets on stop |
+| `ui/Privacy.kt` | MCP connection masking (`[HIDDEN]`), sensitive clipboard (`IS_SENSITIVE`) and clear helpers; notification/service startup text holds no secret details |
 
 ## Lifecycle
 
@@ -37,7 +37,7 @@ The notification tap opens `MainActivity` with `open_route=mcp`, navigating to t
 
 ## Notification permission and privacy
 
-On Android 13+ the **MCP Connections** screen requests `POST_NOTIFICATIONS` before starting the service. Denial is surfaced honestly: Android may hide the notification and the service may be less reliable; the UI does not pretend permission was granted. The notification channel uses `IMPORTANCE_LOW`, `setShowBadge(false)`, vibration/sound disabled, `setSilent(true)` and `VISIBILITY_PRIVATE`; it deliberately omits the endpoint/host/port and all credentials. MainActivity sets `FLAG_SECURE`, and privacy reveal resets on app stop/lock. Masking protects against casual screenshots/recordings but complements, not replaces, encryption at rest.
+On Android 13+ the **MCP Connections** screen requests `POST_NOTIFICATIONS` before starting the service. Denial is surfaced honestly: Android may hide the notification and the service may be less reliable; the UI does not pretend permission was granted. The notification channel uses `IMPORTANCE_LOW`, `setShowBadge(false)`, vibration/sound disabled, `setSilent(true)` and `VISIBILITY_PRIVATE`; it deliberately omits the endpoint/host/port and all credentials. MainActivity sets `FLAG_SECURE`, and MCP endpoint reveal resets on app stop/screen disposal. Masking hides private MCP connection details and protects against casual screenshots/recordings but complements, not replaces, encryption at rest; normal vault content and filenames are not masked.
 
 ## Boot recovery
 
@@ -49,7 +49,7 @@ Wiping the vault stops the service, stops the native service handle, deletes vau
 
 ## Native-backed lock state
 
-`VaultRepository` initializes its `_locked` state from `!NativeBridge.nativeIsOpen()` on startup, so the UI cannot drift from the actual Rust handle state after process/lifecycle changes. Locking the vault closes the UI `HANDLE` and clears UI key/cache material and privacy reveal; the separate `SERVICE_HANDLE` remains until **Stop service**, as designed.
+`VaultRepository` initializes its `_locked` state from `!NativeBridge.nativeIsOpen()` on startup, so the UI cannot drift from the actual Rust handle state after process/lifecycle changes. Locking the vault closes the UI `HANDLE` and clears UI key/cache material and any MCP endpoint reveal state; the separate `SERVICE_HANDLE` remains until **Stop service**, as designed.
 
 ## Honest limitations
 
@@ -64,7 +64,7 @@ Wiping the vault stops the service, stops the native service handle, deletes vau
 
 1. Install release APK, unlock vault, create a client token.
 2. Start service → confirm notification appears with **Open SecretVault**/**Stop service** actions, contains **Endpoint hidden · loopback only** (no endpoint/host/port/token), status card shows **AI bridge running** / **LIVE**, endpoint shows `[HIDDEN]` by default, and **Reveal endpoint** then **Copy endpoint** work without exposing tokens.
-3. Confirm `FLAG_SECURE` blocks screenshots/recent-app previews in normal Android UI; confirm **Reveal private content**/eye button masks/unmasks content and resets on leaving the app or locking; confirm sensitive clipboard entries carry the Android sensitive flag via supported UI/log disclosure.
+3. Confirm `FLAG_SECURE` blocks screenshots/recent-app previews in normal Android UI; confirm **Reveal endpoint** masks/unmasks only MCP connection details and resets on leaving the screen/app or locking; confirm normal titles/filenames remain visible; confirm sensitive clipboard entries carry the Android sensitive flag via supported UI/log disclosure.
 4. Lock/close UI → confirm server still answers; tap **Stop service** → confirm client fails and notification is removed.
 5. Kill app / reboot with **Resume after restart** on → confirm recovery; repeat with it off → confirm no auto-start.
 6. Deny notification permission on Android 13+ → confirm honest warning and behavior.

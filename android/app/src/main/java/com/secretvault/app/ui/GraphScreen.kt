@@ -66,8 +66,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -95,6 +93,19 @@ import kotlin.math.sqrt
 
 private val GRAPH_TYPES = listOf("project", "decision", "document", "concept", "person", "memory")
 private val GRAPH_PALETTE = listOf("#8B5CF6", "#22D3EE", "#34D399", "#FBBF24", "#FB7185", "#C4A7FF")
+private val GRAPH_LAYOUTS = setOf("force", "hierarchical", "radial", "cluster")
+private val GRAPH_BACKGROUNDS = setOf("aurora", "midnight", "obsidian", "graphite")
+private val GRAPH_SCHEMES = setOf("violet", "ocean", "ember", "monochrome")
+private val GRAPH_EDGE_STYLES = setOf("curved", "straight")
+private val HEX_COLOR = Regex("^#[0-9A-Fa-f]{6}$")
+
+private fun safeHexColor(value: String?, fallback: String): String {
+    val clean = value?.trim().orEmpty()
+    return if (HEX_COLOR.matches(clean)) clean.uppercase() else fallback
+}
+
+private fun finiteFloat(value: Double, fallback: Float, range: ClosedFloatingPointRange<Float>): Float =
+    if (value.isFinite()) value.toFloat().coerceIn(range) else fallback
 
 private data class GraphPrefs(
     val layout: String = "force",
@@ -136,29 +147,31 @@ private data class GraphPrefs(
             val colors = mutableMapOf<String, String>()
             val colorObj = o.optJSONObject("node_colors")
             colorObj?.keys()?.forEach { key ->
-                val v = colorObj.optString(key)
-                if (v.isNotBlank()) colors[key] = v
+                if (key in GRAPH_TYPES) {
+                    val clean = safeHexColor(colorObj.optString(key), "")
+                    if (clean.isNotBlank()) colors[key] = clean
+                }
             }
             val hidden = mutableSetOf<String>()
             val hiddenArr = o.optJSONArray("hidden_types")
             if (hiddenArr != null) {
                 for (i in 0 until hiddenArr.length()) {
                     val v = hiddenArr.optString(i)
-                    if (v.isNotBlank()) hidden.add(v)
+                    if (v in GRAPH_TYPES) hidden.add(v)
                 }
             }
             return GraphPrefs(
-                layout = o.optString("layout", "force").ifBlank { "force" },
-                nodeSize = o.optDouble("node_size", 1.0).toFloat().coerceIn(0.5f, 2.2f),
-                edgeThickness = o.optDouble("edge_thickness", 1.0).toFloat().coerceIn(0.4f, 3f),
-                edgeOpacity = o.optDouble("edge_opacity", 0.62).toFloat().coerceIn(0.08f, 1f),
-                edgeStyle = o.optString("edge_style", "curved").ifBlank { "curved" },
+                layout = o.optString("layout", "force").takeIf { it in GRAPH_LAYOUTS } ?: "force",
+                nodeSize = finiteFloat(o.optDouble("node_size", 1.0), 1f, 0.5f..2.2f),
+                edgeThickness = finiteFloat(o.optDouble("edge_thickness", 1.0), 1f, 0.4f..3f),
+                edgeOpacity = finiteFloat(o.optDouble("edge_opacity", 0.62), 0.62f, 0.08f..1f),
+                edgeStyle = o.optString("edge_style", "curved").takeIf { it in GRAPH_EDGE_STYLES } ?: "curved",
                 showLabels = o.optBoolean("show_labels", true),
                 showEdgeLabels = o.optBoolean("show_edge_labels", false),
                 animate = o.optBoolean("animate", true),
-                background = o.optString("background", "aurora").ifBlank { "aurora" },
-                colorScheme = o.optString("color_scheme", "violet").ifBlank { "violet" },
-                accent = o.optString("accent", "#8B5CF6").ifBlank { "#8B5CF6" },
+                background = o.optString("background", "aurora").takeIf { it in GRAPH_BACKGROUNDS } ?: "aurora",
+                colorScheme = o.optString("color_scheme", "violet").takeIf { it in GRAPH_SCHEMES } ?: "violet",
+                accent = safeHexColor(o.optString("accent", "#8B5CF6"), "#8B5CF6"),
                 nodeColors = colors,
                 hiddenTypes = hidden,
             )
@@ -208,15 +221,17 @@ private fun parseGraph(g: JSONObject): GGraph {
     val nodes = ArrayList<GNode>()
     val rawNodes = g.arr("nodes").objects()
     nodes.ensureCapacity(rawNodes.size)
+    val idSet = HashSet<String>(rawNodes.size * 2)
     for (o in rawNodes) {
         val id = o.str("id")
-        if (id.isBlank()) continue
-        val type = o.str("type", "memory")
+        if (id.isBlank() || !idSet.add(id)) continue
+        val type = o.str("type", "memory").ifBlank { "memory" }
         val layer = if (o.isNull("layer")) null else o.str("layer")
         val kind = if (o.isNull("kind")) "" else o.str("kind")
         val label = o.str("label", "Untitled").ifBlank { "Untitled" }
         val isMemory = (type == "memory" || type == "decision" || type == "document") &&
             !id.startsWith("entity:") && layer != null
+        val weight = finiteFloat(o.optDouble("weight", 0.0), 0f, 0f..2f)
         nodes.add(
             GNode(
                 id = id,
@@ -226,34 +241,36 @@ private fun parseGraph(g: JSONObject): GGraph {
                 type = type,
                 kind = kind,
                 layer = layer,
-                weight = o.optDouble("weight", 0.0).toFloat().coerceIn(0f, 2f),
+                weight = weight,
                 inferred = o.optBoolean("inferred", false),
                 locked = o.optBoolean("locked", false),
                 openable = isMemory && !layer.isNullOrBlank(),
                 memory = isMemory,
                 search = "$label $type $kind".lowercase(),
-                x = o.optDouble("x", 0.0).toFloat().coerceIn(-1f, 1f),
-                y = o.optDouble("y", 0.0).toFloat().coerceIn(-1f, 1f),
-                degree = o.optInt("degree", 0),
+                x = finiteFloat(o.optDouble("x", 0.0), 0f, -1f..1f),
+                y = finiteFloat(o.optDouble("y", 0.0), 0f, -1f..1f),
+                degree = o.optInt("degree", 0).coerceAtLeast(0),
                 lod = o.str("lod", "medium").ifBlank { "medium" },
             ),
         )
     }
-    val idSet = HashSet<String>(nodes.size * 2)
-    nodes.forEach { idSet.add(it.id) }
     val edges = ArrayList<GEdge>()
+    val edgeKeys = HashSet<String>()
     for (o in g.arr("edges").objects()) {
         val from = o.str("from")
         val to = o.str("to")
         if (from !in idSet || to !in idSet || from == to) continue
         val relation = o.str("relation")
+        val inferred = o.optBoolean("inferred", false)
+        val belongsTo = relation == "belongs_to"
+        if (!edgeKeys.add("$from\u0000$to\u0000$relation\u0000$inferred\u0000$belongsTo")) continue
         edges.add(
             GEdge(
                 from = from,
                 to = to,
                 relationLabel = relation.replace('_', ' ').take(16),
-                inferred = o.optBoolean("inferred", false),
-                belongsTo = relation == "belongs_to",
+                inferred = inferred,
+                belongsTo = belongsTo,
             ),
         )
     }
@@ -262,8 +279,8 @@ private fun parseGraph(g: JSONObject): GGraph {
         nodes = nodes,
         edges = edges,
         truncated = g.optBoolean("truncated", false),
-        totalNodes = g.optInt("total_nodes", nodes.size),
-        layout = g.str("layout", "force").ifBlank { "force" },
+        totalNodes = g.optInt("total_nodes", nodes.size).coerceAtLeast(0),
+        layout = g.str("layout", "force").takeIf { it in GRAPH_LAYOUTS } ?: "force",
     )
 }
 
@@ -452,7 +469,7 @@ fun GraphScreen(
     }
 
     val title = if (isProjectScope) {
-        privateTextOr(parsed?.projectName.orEmpty(), "Project graph")
+        parsed?.projectName.orEmpty().ifBlank { "Project graph" }
     } else {
         "Knowledge graph"
     }
@@ -537,7 +554,6 @@ fun GraphScreen(
                                 onValueChange = { query = it },
                                 label = "Search graph",
                                 leadingIcon = SvIcons.search,
-                                visualTransformation = if (privacyHidden()) PasswordVisualTransformation() else VisualTransformation.None,
                                 trailingIcon = if (query.isNotBlank()) {
                                     { SmallActionLabel("Clear", color = VioletBright) { query = "" } }
                                 } else null,
@@ -581,7 +597,7 @@ fun GraphScreen(
                             )
                         }
                     } else {
-                        item(key = "graph_canvas") {
+                        item(key = "graph:canvas") {
                             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                                 val canvasHeight = maxWidth.coerceIn(280.dp, 440.dp)
                                 GraphCanvas(
@@ -610,7 +626,7 @@ fun GraphScreen(
                         }
 
                         if (selectedNode != null) {
-                            item(key = "selected_node") {
+                            item(key = "graph:selected") {
                                 SelectedNodeCard(
                                     node = selectedNode,
                                     accent = typeColors[selectedNode.type] ?: Violet,
@@ -630,7 +646,7 @@ fun GraphScreen(
                         item {
                             SectionHeader("Memories · ${memoryNodes.size}")
                         }
-                        items(memoryNodes, key = { it.id }) { n ->
+                        items(memoryNodes, key = { "graph:memory:${it.id}" }) { n ->
                             MemoryNodeRow(
                                 node = n,
                                 accent = typeColors[n.type] ?: Violet,
@@ -691,7 +707,6 @@ private fun GraphCanvas(
     val density = LocalDensity.current
     val hitSlop = with(density) { 20.dp.toPx() }
     val currentOnSelect by rememberUpdatedState(onSelect)
-    val hideLabels = privacyHidden()
     val effectiveAnimate = prefs.animate && !LocalAppSettings.current.reduceMotion && selectedId != null
     val pulseState = rememberPulseState(effectiveAnimate)
     val edgeBaseColor = edgeColor(prefs)
@@ -873,7 +888,7 @@ private fun GraphCanvas(
                         color = color.copy(alpha = alpha),
                         style = Stroke(width = width, cap = StrokeCap.Round),
                     )
-                    if (!hideLabels && prefs.showEdgeLabels && !dense && !dim && e.relationLabel.isNotBlank()) {
+                    if (prefs.showEdgeLabels && !dense && !dim && e.relationLabel.isNotBlank()) {
                         edgeLabelPaint.textSize = 8.5.dp.toPx()
                         edgeLabelPaint.alpha = 170
                         val lx = 0.25f * a.x + 0.5f * mx + 0.25f * b.x
@@ -888,7 +903,7 @@ private fun GraphCanvas(
                         strokeWidth = width,
                         cap = StrokeCap.Round,
                     )
-                    if (!hideLabels && prefs.showEdgeLabels && !heavy && !dense && !dim && e.relationLabel.isNotBlank()) {
+                    if (prefs.showEdgeLabels && !heavy && !dense && !dim && e.relationLabel.isNotBlank()) {
                         edgeLabelPaint.textSize = 8.5.dp.toPx()
                         edgeLabelPaint.alpha = 170
                         drawContext.canvas.nativeCanvas.drawText(
@@ -975,7 +990,7 @@ private fun GraphCanvas(
                     (prefs.showLabels && dense && n.lod == "high" &&
                         (zoom >= 1.15f || n.degree >= 16))
                 if (showLabel) {
-                    val label = if (hideLabels) "••••" else if (isSelected) n.labelLong else n.labelShort
+                    val label = if (isSelected) n.labelLong else n.labelShort
                     if (label.isNotBlank()) {
                         nodeTextPaint.textSize = if (isSelected) selectedTextPx else baseTextPx
                         val tw = nodeTextPaint.measureText(label)
@@ -1150,7 +1165,7 @@ private fun SelectedNodeCard(
             )
             Column(Modifier.weight(1f)) {
                 Text(
-                    privateTextOr(node.label, "Untitled"),
+                    node.label.ifBlank { "Untitled" },
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -1206,7 +1221,7 @@ private fun MemoryNodeRow(
             )
             Column(Modifier.weight(1f)) {
                 Text(
-                    privateTextOr(node.label, "Untitled"),
+                    node.label.ifBlank { "Untitled" },
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

@@ -80,6 +80,7 @@ fun McpScreen(
     // Endpoint is masked by default so it never appears in screenshots or
     // recordings; the dedicated reveal is session-only and resets on stop.
     var endpointRevealed by remember { mutableStateOf(false) }
+    val hideMcpDetails = privacyHidden() && !endpointRevealed
 
     suspend fun refresh() {
         try {
@@ -200,7 +201,7 @@ fun McpScreen(
                                 style = MaterialTheme.typography.titleLarge,
                             )
                             Text(
-                                if (running) maskedConnection(endpoint, endpointRevealed, "Endpoint unavailable")
+                                if (running) maskedConnection(endpoint, !hideMcpDetails, "Endpoint unavailable")
                                 else "Not listening yet · loops back to this phone",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -281,7 +282,7 @@ fun McpScreen(
                         left = "AI client",
                         right = "Rust MCP",
                         leftDetail = "same phone / private LAN",
-                        rightDetail = if (!endpointRevealed) "[HIDDEN]"
+                        rightDetail = if (hideMcpDetails) "[HIDDEN]"
                         else if (status?.str("mode") == "lan") "0.0.0.0:$activePort (LAN)"
                         else "127.0.0.1:$activePort",
                     )
@@ -308,7 +309,7 @@ fun McpScreen(
                     iconTint = Cyan,
                     initiallyExpanded = !running,
                 ) {
-                    SvTextField(port, { port = it.filter { ch -> ch.isDigit() }.take(5) }, "Port (1024–65535)", visualTransformation = if (privacyHidden()) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None)
+                    SvTextField(port, { port = it.filter { ch -> ch.isDigit() }.take(5) }, "Port (1024–65535)", visualTransformation = if (hideMcpDetails) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None)
                     Spacer(Modifier.height(6.dp))
                     ToggleRow(
                         "Allow same-Wi-Fi LAN access",
@@ -393,9 +394,9 @@ fun McpScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(6.dp))
-                    Snippet("Claude Code CLI", maskedEndpointText(claudeCommand, endpoint, endpointRevealed)) { copy(claudeCommand, "Claude Code command") }
-                    Snippet("Claude Code .mcp.json / generic Streamable HTTP JSON", maskedEndpointText(jsonSnippet, endpoint, endpointRevealed)) { copy(jsonSnippet, "JSON config") }
-                    Snippet("Codex config.toml", maskedEndpointText(codexSnippet, endpoint, endpointRevealed)) { copy(codexSnippet, "Codex config") }
+                    Snippet("Claude Code CLI", maskedEndpointText(claudeCommand, endpoint, !hideMcpDetails)) { copy(claudeCommand, "Claude Code command") }
+                    Snippet("Claude Code .mcp.json / generic Streamable HTTP JSON", maskedEndpointText(jsonSnippet, endpoint, !hideMcpDetails)) { copy(jsonSnippet, "JSON config") }
+                    Snippet("Codex config.toml", maskedEndpointText(codexSnippet, endpoint, !hideMcpDetails)) { copy(codexSnippet, "Codex config") }
                     Text(
                         "Codex reads the token from SECRETVAULT_MCP_TOKEN so it does not sit in config.toml.",
                         style = MaterialTheme.typography.bodySmall,
@@ -434,7 +435,7 @@ fun McpScreen(
                             label = "Port",
                             leadingIcon = SvIcons.tune,
                             modifier = Modifier.weight(1f),
-                            visualTransformation = if (privacyHidden()) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+                            visualTransformation = if (hideMcpDetails) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
                         )
                     }
                     Spacer(Modifier.height(4.dp))
@@ -481,7 +482,7 @@ fun McpScreen(
                             )
                             Spacer(Modifier.height(3.dp))
                             Text(
-                                maskedEndpointText(r.str("message"), endpoint, endpointRevealed),
+                                maskedEndpointText(r.str("message"), endpoint, !hideMcpDetails),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

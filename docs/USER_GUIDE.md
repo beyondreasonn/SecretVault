@@ -2,7 +2,7 @@
 
 This guide is written for everyday use first, then explains the more technical parts. Every button and setting name in **bold** matches the text shown in the app (`v0.1.0`).
 
-> **What was verified:** Rust unit/integration tests (14 unit + 38 integration), formatting/clippy, the host benchmark and the Android compile/release build passed in the development environment. There is no Android device, emulator or display there, so no in-app screenshots were captured and on-device taps, privacy reveal/screenshots/clipboard, notifications, Keystore wrapping, share-sheet handling, large-file pickers, screen-size/low-RAM behavior and battery behavior were not physically exercised. Screenshots should be added from a real device before a store release.
+> **What was verified:** Rust unit/integration tests (14 core unit + 39 integration + 1 JNI unit), formatting/clippy, the host benchmark and the Android compile/release build passed in the development environment. There is no Android device, emulator or display there, so no in-app screenshots were captured and on-device taps, MCP endpoint reveal/screenshots/clipboard, notifications, Keystore wrapping, share-sheet handling, large-file pickers, screen-size/low-RAM behavior and battery behavior were not physically exercised. Screenshots should be added from a real device before a store release.
 
 ---
 
@@ -25,7 +25,7 @@ This guide is written for everyday use first, then explains the more technical p
 | **Loopback** | The phone talking to itself (`127.0.0.1`). The default MCP server only listens there. |
 | **LAN mode** | The opt-in **Allow same-Wi-Fi LAN access** setting that lets a computer on your trusted private Wi-Fi reach the phone's MCP server. Plain HTTP, bearer token still required. |
 | **Foreground service** | The Android service that keeps the local MCP server alive with a visible notification. Android/OEM battery management can still stop it. |
-| **Privacy mode** | A default-on visual shield that masks memory text, previews, search snippets, documents, graph labels and connection details until you reveal them with the eye button. It complements encryption at rest; it does not replace it. |
+| **Hide MCP connection details** (privacy mode) | A default-on visual shield for private MCP-side connection data: the MCP endpoint, port, setup snippets, flow diagram and connection-test details render as `[HIDDEN]` until **Reveal endpoint** is used. Ordinary vault content, filenames, search fields, documents and graph labels are not masked. It complements encryption at rest; it does not replace encryption. |
 | **Backup passphrase** | A phrase of 12+ characters that encrypts your exported streaming backup with Argon2id and chunked XChaCha20-Poly1305. Leaving it blank exports an unencrypted streaming backup with readable content. |
 
 **No arbitrary app limits:** SecretVault does not impose a fixed upload/file size, file count, memory count, vault size or graph-node cap. Attachments, backups and project ZIPs stream in chunks. Practical limits are your phone's storage, free RAM and battery; huge files and vaults take longer. Text/PDF/DOCX preview extraction keeps a preview-only 8 MiB bound while the complete original is always saved encrypted.
@@ -45,7 +45,7 @@ This guide is written for everyday use first, then explains the more technical p
 3. On later launches, the welcome screen changes to **Welcome back** with the **Unlock vault** button. The **Show recovery key** button reveals the raw vault master key for emergency recovery of an exported database copy; keep it offline and never share it.
 4. After unlocking you land on **Home**.
 
-> **Locked screen reminder:** locking SecretVault hides the UI, clears the in-memory UI key/cache and resets privacy reveal, but a running background MCP service keeps its own separate handle until you tap **Stop service**. Tap the lock icon on **Home** or **Account settings → Lock vault**.
+> **Locked screen reminder:** locking SecretVault hides the UI and clears the in-memory UI key/cache and screen-level MCP endpoint reveal, but a running background MCP service keeps its own separate handle until you tap **Stop service**. Tap the lock icon on **Home** or **Account settings → Lock vault**.
 
 ### Step 3 — Capture your first memory
 1. From **Home**, tap the glowing **+** button in the middle of the bottom bar (or any Capture shortcut). The **Quick capture** screen opens.
@@ -61,12 +61,12 @@ This guide is written for everyday use first, then explains the more technical p
 3. Lists fill in pages. When more results exist, tap **Load more memories**, **Load more results**, **Load more documents**, etc. — nothing is arbitrarily cut off.
 4. Open the **Projects** tab (or **Home → Projects**): tap **New project**, enter **Name**, **Description** and choose an **Accent**, then tap **Create**.
 
-### Step 5 — Privacy mode and revealing private content
-1. **Privacy mode** is on by default. Memory titles, summaries, content, previews, search snippets, document text, graph labels, project context/edit fields and queries show `••••••` until revealed.
-2. Tap the **eye** button in the top bar (**Reveal private content** / **Hide private content**). Reveal lasts for the current session only and resets when you leave the app, lock the vault or background the app.
-3. Connection details such as the MCP endpoint, port and setup snippets show `[HIDDEN]` until you use the dedicated **Reveal endpoint** button. Copy actions still copy the real value to a clipboard marked sensitive.
-4. Toggle privacy at **Account settings → Feedback & accessibility → Privacy mode** (`Masks memory text, previews and connection details by default. Reveal with the eye button; reveal resets when you leave the app.`).
-5. Masking is a visual privacy layer; the vault remains encrypted at rest with or without it.
+### Step 5 — Hiding MCP connection details
+1. **Hide MCP connection details** is on by default. It hides only private MCP-side data: the MCP endpoint, port, setup snippets, flow diagram and connection-test output show `[HIDDEN]` on **MCP Connections**, and **Connected clients** masks the endpoint in its status card. Ordinary memory titles, content, previews, search queries/results, documents, filenames, graph labels and edit fields stay readable.
+2. On **MCP Connections**, tap **Reveal endpoint** to view the endpoint, port, snippets and flow diagram for the current session. Reveal resets when you leave the screen or app, background the app, or lock the vault. Tap **Hide endpoint** to hide them again immediately.
+3. **Copy endpoint** and snippet copy buttons still copy the real value to a clipboard marked sensitive. Token and recovery-key reveals are separate, dedicated controls.
+4. Toggle this privacy setting at **Account settings → Feedback & accessibility → Hide MCP connection details** (`Hides the MCP endpoint, port, flow diagram and setup snippets by default. Use Reveal endpoint on MCP Connections; reveal resets when you leave the app.`).
+5. Masking is a visual privacy layer for MCP connection data; the vault remains encrypted at rest with or without it, and `FLAG_SECURE` blocks normal screenshots/recent-app previews.
 
 ### Step 6 — See the two kinds of graphs
 1. **Isolated project graph:** open **Projects**, tap a project, then tap **View graph**.
@@ -117,7 +117,7 @@ This is optional. SecretVault works fully offline without any AI client. If you 
 
 ### Memories list and Memory details
 - Filter by layer, folder and text, then tap **Apply**. Tap **Load more memories** to fetch the next 100.
-- **Memory details** shows decrypted title/content on this unlocked phone (masked until reveal), tags, source, confidence, history and relationships.
+- **Memory details** shows decrypted title/content on this unlocked phone, tags, source, confidence, history and relationships.
 - Edit the title, summary or content and tap **Save changes**.
 - **Attach file** streams a picked file of any size (no fixed upload cap) into encrypted app-private storage in 1 MiB encrypted chunks, with progress and **Cancel**. Attachment actions are **Decrypt & open** and **Export**; exports go only to the app cache's `exported/` folder through `FileProvider`.
 - **Process again** reruns deterministic local extraction (entities, decisions, relationships).
@@ -125,7 +125,7 @@ This is optional. SecretVault works fully offline without any AI client. If you 
 - History revisions can be restored from the **History** section; **Provenance** records source and timestamps.
 
 ### Search
-- Enter a query and tap **Search** (the keyboard search action also works). Search queries are masked in privacy mode until reveal.
+- Enter a query and tap **Search** (the keyboard search action also works).
 - **Hybrid** combines keyword and semantic-style scores; **Keyword** uses blind-token matching; **Semantic** uses deterministic local character/word n-gram similarity (it is not a neural embedding model).
 - **Sensitive** includes sensitive records in this local search only. **Project** opens a project-name field to narrow results.
 - Results show **hits**, measured **ms**, mode and candidate count, plus per-hit score and source labels. Results page in 50 at a time with **Load more results**. Large searches show progress and can be cancelled.
@@ -169,12 +169,12 @@ Other graph facts:
 
 ### Document Viewer
 - Lists document-type memories from Rust paged `documents.list` with local filtering, a **Search documents** field and **Load more documents** (100/page). Preview text is bounded to 8 MiB with a truncation note; the complete original remains stored encrypted.
-- Open a document to read content (masked in privacy mode), see **Attachments**, tap **Export** for an attachment, or **Open editable memory details**. Attachment actions show progress/cancel.
+- Open a document to read content, see **Attachments**, tap **Export** for an attachment, or **Open editable memory details**. Attachment actions show progress/cancel.
 
 ### MCP Connections (optional AI bridge)
 - Status card: **AI bridge running / AI bridge stopped**, endpoint masked as `[HIDDEN]` by default (use **Reveal endpoint** / **Hide endpoint** and **Copy endpoint**), **LIVE / OFF** pill, active token count, foreground-service pill and buttons **Start service / Stop service** and **Refresh**. Endpoint reveal is session-only and resets when you leave the screen.
 - **Connected clients** lists client tokens and lets you create, inspect, copy once, revoke and edit scopes. **Permissions** (also labelled **Token permissions** in the Authorize a client card) explains the four scopes: `memory:read`, `memory:write`, `memory:delete`, `memory:read:sensitive`.
-- **Server settings** holds **Port (1024–65535)** (masked in privacy mode), **Allow same-Wi-Fi LAN access** and **Resume after restart**.
+- **Server settings** holds **Port (1024–65535)** (masked while MCP connection details are hidden; reveal endpoint to edit/view it), **Allow same-Wi-Fi LAN access** and **Resume after restart**.
 - **Supported clients**, **Setup snippets**, **Test connection** and **How your data flows** are collapsible cards. Flow diagrams and snippets are masked with `[HIDDEN]` until endpoint reveal; copy buttons copy the real commands/configs. The supported-clients card explicitly says official ChatGPT web/mobile and Claude web/mobile/cloud connectors are not direct connections and points to `docs/AI_AGENT_SETUP.md`. **Test now** runs a Rust loopback probe and reports **Health OK · token accepted**, **Health OK · token rejected**, **Health OK · type a token to test auth** or **Reachable but health check failed**.
 
 ### Connected clients and Permissions
@@ -201,9 +201,9 @@ Other graph facts:
 
 ### Account settings
 - **Appearance**: **Dark**, **Light** or **System** theme; Outfit typography.
-- **Feedback & accessibility**: **Haptic feedback** (with **Test haptic**), **Large text**, **Reduce motion**, and **Privacy mode** (`Masks memory text, previews and connection details by default. Reveal with the eye button; reveal resets when you leave the app.`). App sound effects were removed completely; feedback is visual and optional haptics. Large text multiplies on top of Android's system font scale; **Reduce motion** and Android's animator duration scale disable spring feedback and skeleton animation.
+- **Feedback & accessibility**: **Haptic feedback** (with **Test haptic**), **Large text**, **Reduce motion**, and **Hide MCP connection details** (`Hides the MCP endpoint, port, flow diagram and setup snippets by default. Use Reveal endpoint on MCP Connections; reveal resets when you leave the app.`). App sound effects were removed completely; feedback is visual and optional haptics. Large text multiplies on top of Android's system font scale; **Reduce motion** and Android's animator duration scale disable spring feedback and skeleton animation.
 - **Vault & device**: **Security** (encryption, audit log and wipe), **Storage** (usage, files, trash and cache), **Backup & transfer** (encrypted backup and restore), **About**.
-- **Lock vault** locks now and clears privacy reveal; explanation notes the background MCP service keeps its separate handle until stopped.
+- **Lock vault** locks now and clears screen-level endpoint reveals; explanation notes the background MCP service keeps its separate handle until stopped.
 - Community card links to **Join Our Discord** (`discord.gg/csnXKkxdt`).
 
 ### About SecretVault
@@ -214,13 +214,13 @@ Other graph facts:
 ## 4. Advanced section
 
 ### Data protection in one paragraph
-Each field is encrypted with XChaCha20-Poly1305 using subkeys derived with HKDF-SHA256 from a random 256-bit vault master key. On Android the master key is wrapped by a non-exportable Android Keystore AES-GCM key. Blind indexes are HMAC-SHA256 tokens, and duplicate detection uses a keyed content hash. Attachments use the streaming `SVC1` chunked XChaCha20-Poly1305 format (1 MiB chunks; AAD binds domain, chunk size, index, final flag and plain length), and backups stream `SVK2` or encrypted `SVB2`. The SQLite file, attachments and backups are never uploaded. Locking clears the UI Rust handle, in-memory derived-document cache and privacy reveal; a running foreground MCP service has its own Rust handle so AI clients can keep working until you stop the service. Exported backups are local files you control; without a passphrase they are unencrypted streaming files. Locked and sensitive memories are included in full exports so a backup is complete; protect exports with a passphrase. **Privacy mode** masks on-screen text, previews and connection details by default; the eye button reveals them for the current session only, `FLAG_SECURE` blocks normal screenshots/recents, notifications omit endpoint/port/token, and sensitive clipboard copies carry Android's `IS_SENSITIVE` flag. Masking does not replace encryption at rest.
+Each field is encrypted with XChaCha20-Poly1305 using subkeys derived with HKDF-SHA256 from a random 256-bit vault master key. On Android the master key is wrapped by a non-exportable Android Keystore AES-GCM key. Blind indexes are HMAC-SHA256 tokens, and duplicate detection uses a keyed content hash. Attachments use the streaming `SVC1` chunked XChaCha20-Poly1305 format (1 MiB chunks; AAD binds domain, chunk size, index, final flag and plain length), and backups stream `SVK2` or encrypted `SVB2`. The SQLite file, attachments and backups are never uploaded. Locking clears the UI Rust handle, in-memory derived-document cache and screen-level MCP endpoint reveal; a running foreground MCP service has its own Rust handle so AI clients can keep working until you stop the service. Exported backups are local files you control; without a passphrase they are unencrypted streaming files. Locked and sensitive memories are included in full exports so a backup is complete; protect exports with a passphrase. **Hide MCP connection details** (privacy mode) masks only private MCP endpoint/port/setup-snippet/flow/test data by default with a screen-session **Reveal endpoint**; ordinary vault content and filenames are not masked. `FLAG_SECURE` blocks normal screenshots/recents, notifications omit endpoint/port/token, and sensitive clipboard copies carry Android's `IS_SENSITIVE` flag. Masking does not replace encryption at rest.
 
 ### MCP transport and privacy details
 - Endpoint: `POST /mcp` with `Content-Type: application/json`, `Content-Length` and `Authorization: Bearer <token>`. `GET /mcp` returns 405 (no SSE stream).
 - Default bind: `127.0.0.1` only. With **Allow same-Wi-Fi LAN access**, binds `0.0.0.0`, rejects non-private peers, checks `Host` matches the phone's local address and listener port, validates exact `Origin` authority/port if sent, and still requires a bearer token.
 - Limits: 4 HTTP workers, queue capacity 16, protocol/header/runtime bounds (no arbitrary 1 MiB request body cap), 60 failed auth attempts/minute per peer (`429` + `Retry-After`) and 120 requests/minute per token.
-- Endpoint/port/host/snippets are hidden by default (`[HIDDEN]`) with a dedicated session-only reveal and **Copy endpoint**. The foreground notification is silent/low-importance/private/no-badge and shows **Endpoint hidden · loopback only** or **private LAN mode**, never host/port/tokens.
+- MCP endpoint/port/host/snippets/flow/test details are hidden by default (`[HIDDEN]`) with a dedicated session-only reveal and **Copy endpoint**; **Connected clients** masks the endpoint while privacy is on. Ordinary vault content/filenames are not masked. The foreground notification is silent/low-importance/private/no-badge and shows **Endpoint hidden · loopback only** or **private LAN mode**, never host/port/tokens.
 - Never port-forward this server or put it behind a public tunnel. ChatGPT/Claude web and mobile apps use vendor cloud-brokered connectors and cannot reach your phone's local server; local/private-Wi-Fi terminal clients can.
 - Full setup and client limits: [AI_AGENT_SETUP.md](AI_AGENT_SETUP.md) and [MCP_SETUP.md](MCP_SETUP.md).
 
@@ -233,8 +233,8 @@ Each field is encrypted with XChaCha20-Poly1305 using subkeys derived with HKDF-
 - Host benchmark numbers and limits (host container, not a phone) are in [PERFORMANCE.md](PERFORMANCE.md).
 
 ### Verification limits
-- Automated: Rust unit/integration tests (**14 unit + 38 integration**, including streaming large files/backups/packages and rollback, malicious ZIP rejection, graph scale to thousands of nodes with persisted layouts and low overlap, schema v5/v6 migrations, operation progress/cancel/duplicate/commit conflict, long fields/offset paging without truncation, deletion progress/cancel, locked/sensitive read defaults and wipe cleanup), formatting, clippy, host benchmark (1,200 memories, 26 MiB streaming roundtrip), Android Kotlin compile and release APK assembly were run in this environment.
-- Not verified here: physical Android rendering/touch/gestures, multiple screen sizes/low-RAM behavior, device rotation/insets, privacy reveal/screenshots/clipboard/notifications, Keystore/JNI runtime, notifications/foreground-service lifecycle, system document picker/save flows, share sheet, battery/OEM behavior, real client connections and device performance. No Android device, emulator or display is available in this environment.
+- Automated: Rust unit/integration tests (**14 core unit + 39 integration + 1 JNI unit**, including streaming large files/backups/packages and rollback, malicious ZIP rejection, graph scale to thousands of nodes with persisted layouts and low overlap, imported packages with colliding project/memory/entity IDs opening a unique-node graph, JNI panic containment, schema v5/v6 migrations, operation progress/cancel/duplicate/commit conflict, long fields/offset paging without truncation, deletion progress/cancel, locked/sensitive read defaults and wipe cleanup), formatting, clippy, host benchmark (1,200 memories, 26 MiB streaming roundtrip), Android Kotlin compile and release APK assembly were run in this environment.
+- Not verified here: physical Android rendering/touch/gestures, multiple screen sizes/low-RAM behavior, device rotation/insets, MCP endpoint reveal/screenshots/clipboard/notifications, Keystore/JNI runtime, notifications/foreground-service lifecycle, system document picker/save flows, share sheet, battery/OEM behavior, real client connections and device performance. No Android device, emulator or display is available in this environment.
 
 ---
 
@@ -244,7 +244,7 @@ Each field is encrypted with XChaCha20-Poly1305 using subkeys derived with HKDF-
 |---|---|
 | Welcome screen says **Unlock vault** but I forgot what to do | The vault is local to this phone. Unlock with the Keystore-wrapped key; there is no password reset or account recovery. If the Android Keystore key is lost, an exported database copy can only be recovered with the raw vault master key shown under **Show recovery key** before the key was lost. |
 | **Create encrypted vault** or **Unlock vault** fails | Make sure you are on the same Android user/profile and the app data was not cleared or restored without the Keystore key. Clearing app data destroys the wrapped key by design. |
-| Memory text or connection details show `••••••` / `[HIDDEN]` | Privacy mode is on. Tap the eye button (**Reveal private content**) or **Reveal endpoint** for the current session, or turn off **Privacy mode** in **Account settings → Feedback & accessibility**. Reveal resets when you leave or lock the app. |
+| MCP endpoint, port, snippets, flow diagram or test details show `[HIDDEN]` | **Hide MCP connection details** is on. Tap **Reveal endpoint** for the current session, or turn off **Hide MCP connection details** in **Account settings → Feedback & accessibility**. Reveal resets when you leave the screen/app or lock the vault. Normal vault content and filenames are intentionally not masked. |
 | Search can't find a locked memory | Locked memories are hidden from search, graphs and AI by default. Open them from **Vault → All memories** or check whether they were locked. |
 | Project graph is empty | The project has no non-locked, non-sensitive memories yet. Assign memories to it from **Quick capture → Organize & privacy → Project** or edit a memory's project. |
 | Graph looks crowded | Use the zoom controls, pan, tap a node to select it, search or hide node types, or rely on the lazy memory list below the canvas. The appearance button can switch to Hierarchy/Radial/Clusters and adjust node size/labels. There is no built-in node cap; use project scope or filters if a huge graph feels heavy on low RAM. |

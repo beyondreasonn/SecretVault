@@ -24,6 +24,18 @@ import java.util.concurrent.atomic.AtomicLong
 
 class ApiException(val code: String, message: String) : Exception(message)
 
+/** Safely decodes a native JSON envelope, including a null/invalid JNI response. */
+private fun parseEnvelope(raw: String?): JSONObject {
+    if (raw.isNullOrBlank()) {
+        throw ApiException("jni_error", "Native core returned no response")
+    }
+    return try {
+        JSONObject(raw)
+    } catch (e: Exception) {
+        throw ApiException("jni_error", "Native core returned an invalid response")
+    }
+}
+
 /** Snapshot of a Rust-tracked long-running operation. */
 data class OperationProgress(
     val id: String,
@@ -184,7 +196,7 @@ class VaultRepository(private val context: Context) {
     }
 
     private fun openWithKey(key: String): JSONObject {
-        val res = JSONObject(NativeBridge.nativeOpen(dbPath, attachmentsDir, key))
+        val res = parseEnvelope(NativeBridge.nativeOpen(dbPath, attachmentsDir, key))
         if (!res.optBoolean("ok", false)) throw errorFrom(res)
         _locked.value = false
         _version.value = res.optJSONObject("data")?.optString("version") ?: "0.1.0"
@@ -225,13 +237,13 @@ class VaultRepository(private val context: Context) {
     /** For operations whose `data` is a JSON array (lists). */
     suspend fun callArray(op: String, args: JSONObject = JSONObject()): org.json.JSONArray = withContext(Dispatchers.IO) {
         if (_locked.value) throw ApiException("vault_locked", "Vault is locked")
-        val res = JSONObject(NativeBridge.nativeCall(op, args.toString()))
+        val res = parseEnvelope(NativeBridge.nativeCall(op, args.toString()))
         if (!res.optBoolean("ok", false)) throw errorFrom(res)
         res.optJSONArray("data") ?: org.json.JSONArray()
     }
 
     private fun callRaw(op: String, args: JSONObject): JSONObject {
-        val res = JSONObject(NativeBridge.nativeCall(op, args.toString()))
+        val res = parseEnvelope(NativeBridge.nativeCall(op, args.toString()))
         if (!res.optBoolean("ok", false)) throw errorFrom(res)
         return res.optJSONObject("data") ?: JSONObject()
     }
@@ -250,7 +262,7 @@ class VaultRepository(private val context: Context) {
 
     suspend fun operationList(): List<OperationProgress> = withContext(Dispatchers.IO) {
         if (_locked.value) throw ApiException("vault_locked", "Vault is locked")
-        val res = JSONObject(NativeBridge.nativeCall("operation.list", "{}"))
+        val res = parseEnvelope(NativeBridge.nativeCall("operation.list", "{}"))
         if (!res.optBoolean("ok", false)) throw errorFrom(res)
         val arr = res.optJSONArray("data") ?: org.json.JSONArray()
         (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseOperation) }

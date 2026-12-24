@@ -6,11 +6,11 @@ object NativeBridge {
         System.loadLibrary("secretvault_jni")
     }
 
-    external fun nativeOpen(dbPath: String, attachmentsDir: String, keyHex: String): String
-    external fun nativeCall(op: String, argsJson: String): String
+    external fun nativeOpen(dbPath: String, attachmentsDir: String, keyHex: String): String?
+    external fun nativeCall(op: String, argsJson: String): String?
     external fun nativeClose()
     external fun nativeIsOpen(): Boolean
-    external fun nativeVersion(): String
+    external fun nativeVersion(): String?
 
     /** Foreground-service owned vault + MCP server, independent of the UI handle. */
     external fun nativeServiceStart(
@@ -19,7 +19,7 @@ object NativeBridge {
         keyHex: String,
         port: Int,
         allowLan: Boolean,
-    ): String
-    external fun nativeServiceStatus(): String
-    external fun nativeServiceStop(): String
+    ): String?
+    external fun nativeServiceStatus(): String?
+    external fun nativeServiceStop(): String?
 }

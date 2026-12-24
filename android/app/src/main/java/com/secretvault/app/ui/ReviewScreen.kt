@@ -217,7 +217,7 @@ fun ReviewScreen(repo: VaultRepository, onBack: () -> Unit, onOpenMemory: (Strin
                         )
                         Column(Modifier.weight(1f)) {
                             Text(
-                                privateTextOr(m.str("title", ""), "Untitled"),
+                                m.str("title", "").ifBlank { "Untitled" },
                                 style = MaterialTheme.typography.titleMedium,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -226,7 +226,7 @@ fun ReviewScreen(repo: VaultRepository, onBack: () -> Unit, onOpenMemory: (Strin
                             if (summary.isNotBlank()) {
                                 Spacer(Modifier.height(3.dp))
                                 Text(
-                                    privateText(summary),
+                                    summary,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 4,

@@ -23,8 +23,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -133,13 +131,11 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onBack: 
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
-                val privacyMask = if (privacyHidden()) PasswordVisualTransformation() else VisualTransformation.None
                 SvSearchField(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = "Search memories and source references",
                     onSearch = { doSearch() },
-                    visualTransformation = privacyMask,
                 )
                 Spacer(Modifier.height(10.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -158,7 +154,7 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onBack: 
                         onClick = { includeSensitive = !includeSensitive },
                     )
                     SvFilterChip(
-                        text = if (project.isBlank()) "Project" else "Project · ${privateText(project).take(12)}",
+                        text = if (project.isBlank()) "Project" else "Project · ${project.take(12)}",
                         selected = project.isNotBlank(),
                         color = Cyan,
                         onClick = { showProject = !showProject },
@@ -174,7 +170,7 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onBack: 
                 }
                 if (showProject) {
                     Spacer(Modifier.height(8.dp))
-                    SvTextField(project, { project = it }, "Project name (optional)", visualTransformation = privacyMask)
+                    SvTextField(project, { project = it }, "Project name (optional)")
                 }
                 Spacer(Modifier.height(10.dp))
                 PrimaryButton("Search", modifier = Modifier.fillMaxWidth(), loading = loading || loadingMore, onClick = { doSearch() })
@@ -243,14 +239,14 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onBack: 
                         IconTile(icon = kindIcon(kind), tint = kindColor(kind), size = 42.dp, iconSize = 21.dp, corner = 13.dp)
                         Column(Modifier.weight(1f)) {
                             Text(
-                                privateTextOr(m.str("title"), "Untitled"),
+                                m.str("title").ifBlank { "Untitled" },
                                 style = MaterialTheme.typography.titleMedium,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                privateText(hit.str("snippet")),
+                                hit.str("snippet"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 3,
@@ -264,7 +260,7 @@ fun SearchScreen(repo: VaultRepository, onOpenMemory: (String) -> Unit, onBack: 
                                 Pill(m.str("layer").replace('_', ' '), layerColor(m.str("layer")))
                             }
                             val src = hit.obj("source")
-                            val label = privateText("Source: ${src.str("source_type")} ${src.str("source_ref")}".trim())
+                            val label = "Source: ${src.str("source_type")} ${src.str("source_ref")}".trim()
                             if (label != "Source:") {
                                 Spacer(Modifier.height(5.dp))
                                 Text(

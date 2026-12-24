@@ -1168,18 +1168,7 @@ fun SvScaffold(
                             )
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        val privacySettings = LocalAppSettings.current
-                        val privacyActions = LocalPrivacyActions.current
-                        if (privacySettings.privacyMode && privacyActions != null) {
-                            SvGlassIconButton(
-                                icon = if (privacyActions.revealed) SvIcons.eye_off else SvIcons.eye,
-                                contentDescription = if (privacyActions.revealed) "Hide private content" else "Reveal private content",
-                                onClick = { privacyActions.onRevealChange(!privacyActions.revealed) },
-                            )
-                        }
-                        actions()
-                    }
+                    actions()
                 }
             },
             content = content,

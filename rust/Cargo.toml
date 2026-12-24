@@ -34,5 +34,7 @@ jni = "0.21"
 opt-level = "s"
 lto = true
 codegen-units = 1
-panic = "abort"
+# Keep unwinding so the JNI facade can catch a panic and return a JSON error
+# envelope instead of aborting the whole Android process.
+panic = "unwind"
 strip = true

@@ -181,7 +181,7 @@ private fun DocumentLibrary(repo: VaultRepository, onBack: () -> Unit, onOpenDoc
                                 IconTile(icon = kindIcon(kind), tint = accent, size = 44.dp, iconSize = 22.dp, corner = 14.dp)
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        privateTextOr(d.str("title"), "Untitled"),
+                                        d.str("title").ifBlank { "Untitled" },
                                         style = MaterialTheme.typography.titleMedium,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
@@ -189,7 +189,7 @@ private fun DocumentLibrary(repo: VaultRepository, onBack: () -> Unit, onOpenDoc
                                     val summary = d.str("summary")
                                     if (summary.isNotBlank()) {
                                         Text(
-                                            privateText(summary),
+                                            summary,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 2,
@@ -200,7 +200,7 @@ private fun DocumentLibrary(repo: VaultRepository, onBack: () -> Unit, onOpenDoc
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                         Pill(kind, Violet)
                                         if (d.optInt("attachment_count") > 0) Pill("${d.optInt("attachment_count")} file", Cyan)
-                                        if (d.str("folder").isNotBlank()) Pill(privateText(d.str("folder")), VioletBright)
+                                        if (d.str("folder").isNotBlank()) Pill(d.str("folder"), VioletBright)
                                     }
                                     Spacer(Modifier.height(3.dp))
                                     Text(
@@ -248,7 +248,7 @@ private fun DocumentDetail(repo: VaultRepository, memoryId: String, onBack: () -
 
     SvScaffold(
         title = "Document Viewer",
-        subtitle = if (detail == null) "Loading" else privateTextOr(detail!!.str("title"), "Untitled"),
+        subtitle = if (detail == null) "Loading" else detail!!.str("title").ifBlank { "Untitled" },
         onBack = onBack,
         actions = {
             if (detail != null) {
@@ -282,12 +282,12 @@ private fun DocumentDetail(repo: VaultRepository, memoryId: String, onBack: () -
                     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         IconTile(icon = kindIcon(kind), tint = kindColor(kind), size = 48.dp, iconSize = 24.dp, corner = 15.dp)
                         Column(Modifier.weight(1f)) {
-                            Text(privateTextOr(d.str("title"), "Untitled"), style = MaterialTheme.typography.headlineSmall)
+                            Text(d.str("title").ifBlank { "Untitled" }, style = MaterialTheme.typography.headlineSmall)
                             Spacer(Modifier.height(6.dp))
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Pill(kind, Violet)
                                 Pill(layer.replace('_', ' '), layerColor(layer))
-                                if (d.str("folder").isNotBlank()) Pill(privateText(d.str("folder")), Cyan)
+                                if (d.str("folder").isNotBlank()) Pill(d.str("folder"), Cyan)
                                 if (d.optBoolean("locked")) Pill("locked", Amber)
                             }
                         }
@@ -302,8 +302,7 @@ private fun DocumentDetail(repo: VaultRepository, memoryId: String, onBack: () -
                     Spacer(Modifier.height(7.dp))
                     SelectionContainer {
                         Text(
-                            if (privacyHidden()) "••••••••••••••••••••••••••••••••"
-                            else d.str("content").ifBlank { "This document has no extracted text. See its attachments below." },
+                            d.str("content").ifBlank { "This document has no extracted text. See its attachments below." },
                             style = MaterialTheme.typography.bodyLarge,
                         )
                     }
@@ -333,7 +332,7 @@ private fun DocumentDetail(repo: VaultRepository, memoryId: String, onBack: () -
                                 IconTile(icon = SvIcons.attach, tint = TileCyan, size = 38.dp, iconSize = 18.dp, corner = 12.dp)
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        privateTextOr(a.str("filename", "attachment"), "attachment"),
+                                        a.str("filename", "attachment").ifBlank { "attachment" },
                                         style = MaterialTheme.typography.titleMedium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
