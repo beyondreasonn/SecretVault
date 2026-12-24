@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SecretVault — Private local-first Android vault</title>
+  <meta name="description" content="SecretVault is a free, local-first encrypted Android vault for notes, projects and documents, with a Rust core and an optional on-device MCP server for local AI clients.">
+  <meta name="theme-color" content="#07060b">
+  <meta property="og:title" content="SecretVault — Your private second brain, running on your phone">
+  <meta property="og:description" content="Encrypted local-first Android vault with a Rust core and optional on-device MCP server. Free, no account, no cloud.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://beyondreasonn.github.io/SecretVault/">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10"/><path d="M12 14v2.5"/></symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4"/></symbol>
+    <symbol id="i-graph" viewBox="0 0 24 24"><circle cx="6" cy="7" r="2.3"/><circle cx="18" cy="6" r="2.3"/><circle cx="12" cy="12" r="2.6"/><circle cx="7" cy="18" r="2.3"/><circle cx="18" cy="17" r="2.3"/><path d="m8 8.5 2 2M15.7 7.4l-2 2.8M10.7 13.7l-2.3 2.7M14.2 13.1l2.4 2.5"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></symbol>
+    <symbol id="i-package" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9M8 5.2l8 4.6"/></symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-5 5h0a5 5 0 0 1-5-5Z"/><path d="M12 16v5"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8M16 7l2 2M13.5 9.5l2 2"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.7 2.9 8 7 10 4.1-2 7-5.3 7-10V6Z"/><path d="m9 12 2 2 4-4.5"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7.5 10.5 12 15l4.5-4.5"/><path d="M4 18.5h16"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m4.5 12.5 5 5 10-11"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.2"/></symbol>
+    <symbol id="i-github" viewBox="0 0 24 24"><path d="M9 19c-4 1.3-4-2-5.5-2.5M15 21v-3.3c0-1 .1-1.4-.5-2 2.8-.3 5.7-1.4 5.7-6.2a4.8 4.8 0 0 0-1.3-3.3 4.4 4.4 0 0 0-.1-3.4s-1.1-.3-3.5 1.3a12 12 0 0 0-6.5 0C6.4 2.5 5.3 2.8 5.3 2.8a4.4 4.4 0 0 0-.1 3.4 4.8 4.8 0 0 0-1.3 3.3c0 4.8 2.9 5.9 5.7 6.2-.5.5-.6 1-.5 1.8V21"/></symbol>
+  </svg>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="#top" aria-label="SecretVault home">
+        <img src="icon.svg" alt="" width="34" height="34">
+        <span>SecretVault</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#security">Security</a>
+        <a href="#mcp">AI &amp; MCP</a>
+        <a href="#install">Install</a>
+        <a href="#faq">FAQ</a>
+        <a class="github" href="https://github.com/beyondreasonn/SecretVault" rel="noopener">
+          <svg class="icon" aria-hidden="true"><use href="#i-github"/></svg>
+          GitHub
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top">
+      <div class="wrap hero-grid">
+        <div>
+          <span class="eyebrow"><span class="dot"></span> v0.1.0 · Engineering preview</span>
+          <h1>Your private second brain, <span class="grad">running on your phone.</span></h1>
+          <p class="lead">SecretVault is a free, local-first Android vault for notes, projects and documents — encrypted on your device, powered by a Rust core, with an optional on-device MCP server for local AI clients.</p>
+          <div class="actions">
+            <a class="btn btn-primary" href="https://github.com/beyondreasonn/SecretVault/releases/download/v0.1.0/SecretVault-0.1.0-arm64-release.apk">
+              <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>
+              Download APK <small>5.0 MB</small>
+            </a>
+            <a class="btn btn-ghost" href="https://github.com/beyondreasonn/SecretVault" rel="noopener">
+              <svg class="icon" aria-hidden="true"><use href="#i-code"/></svg>
+              View source
+            </a>
+          </div>
+          <div class="chips" aria-label="App requirements and properties">
+            <span class="chip">Android 8.0+</span>
+            <span class="chip">arm64-v8a</span>
+            <span class="chip">No account</span>
+            <span class="chip">No cloud</span>
+            <span class="chip">Apache-2.0</span>
+          </div>
+        </div>
+
+        <div class="hero-art" aria-hidden="true">
+          <div class="orbit-card">
+            <div class="vault-mark">
+              <img src="icon.svg" alt="" width="116" height="116">
+            </div>
+            <div class="art-title">Encrypted vault, entirely on-device</div>
+            <div class="art-sub">Rust core · SQLite schema v6 · Android Keystore</div>
+            <div class="status-list">
+              <div class="status-row"><svg class="icon"><use href="#i-lock"/></svg><span><strong>Encrypted at rest</strong> — XChaCha20-Poly1305</span></div>
+              <div class="status-row"><svg class="icon"><use href="#i-graph"/></svg><span><strong>Bounded graphs</strong> — Rust scenes &amp; LOD</span></div>
+              <div class="status-row"><svg class="icon"><use href="#i-plug"/></svg><span><strong>Local MCP</strong> — scoped, audited tools</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="download">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="kicker">Download</p>
+          <h2>Get SecretVault 0.1.0</h2>
+          <p>Direct downloads from the verified GitHub release. No store account, sign-up or network connection is required to use the app.</p>
+        </div>
+
+        <div class="download-shell">
+          <div class="card download-main">
+            <div class="file-row">
+              <div class="file-icon"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></div>
+              <div>
+                <div class="file-name">SecretVault-0.1.0-arm64-release.apk</div>
+                <div class="file-meta">5,164,815 bytes · Android 8.0+ (API 26+) · arm64-v8a devices</div>
+              </div>
+            </div>
+            <div class="actions">
+              <a class="btn btn-primary" href="https://github.com/beyondreasonn/SecretVault/releases/download/v0.1.0/SecretVault-0.1.0-arm64-release.apk">
+                <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>
+                Download APK
+              </a>
+              <a class="btn btn-ghost" href="https://github.com/beyondreasonn/SecretVault/releases/tag/v0.1.0" rel="noopener">Release page</a>
+            </div>
+
+            <div class="hash-box">
+              <div class="hash-label">
+                <span>APK SHA-256</span>
+                <button class="copy-btn" type="button" data-copy="9dd42281127778f089efabf37462c1b86e8304d347eabd1c697f7820417ef726">Copy</button>
+              </div>
+              <div class="hash">9dd42281127778f089efabf37462c1b86e8304d347eabd1c697f7820417ef726</div>
+            </div>
+
+            <p class="note">
+              <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
+              <span>Engineering preview signed with the Android debug key, not a production release key. Android will show an unknown/development signer warning when sideloading.</span>
+            </p>
+          </div>
+
+          <div class="card">
+            <h3 style="margin:0 0 .75rem;font-size:1.08rem;letter-spacing:-.02em;">Other release files</h3>
+            <div class="alt-links">
+              <a class="alt-link" href="https://github.com/beyondreasonn/SecretVault/releases/download/v0.1.0/SecretVault-0.1.0-source.tar.gz">
+                <span>Source archive (.tar.gz)</span><span>2.2 MB</span>
+              </a>
+              <a class="alt-link" href="https://github.com/beyondreasonn/SecretVault/releases/download/v0.1.0/SHA256SUMS.txt">
+                <span>SHA256SUMS.txt</span><span>Checksums</span>
+              </a>
+              <a class="alt-link" href="https://github.com/beyondreasonn/SecretVault" rel="noopener">
+                <span>Source code on GitHub</span><span>master</span>
+              </a>
+              <a class="alt-link" href="https://github.com/beyondreasonn/SecretVault/blob/master/LICENSE" rel="noopener">
+                <span>License</span><span>Apache-2.0</span>
+              </a>
+            </div>
+            <p class="note">
+              <svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>
+              <span>Verify the download on your computer or phone using the checksum before installing.</span>
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="kicker">Features</p>
+          <h2>A private vault that works offline</h2>
+          <p>SecretVault keeps substantive logic in Rust and uses Kotlin/Jetpack Compose only as a thin Android shell.</p>
+        </div>
+        <div class="feature-grid">
+          <article class="feature">
+            <div class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg></div>
+            <h3>Encrypted on your phone</h3>
+            <p>Fields use XChaCha20-Poly1305 with HKDF-derived subkeys; the 256-bit master key is wrapped by Android Keystore. Attachments stream in 1 MiB encrypted chunks.</p>
+          </article>
+          <article class="feature">
+            <div class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-cpu"/></svg></div>
+            <h3>Rust-owned core</h3>
+            <p>Crypto, SQLite schema v6, validation, search, graph layout, streaming backups/packages, MCP protocol/HTTP and progress/cancellation live in the Rust core.</p>
+          </article>
+          <article class="feature">
+            <div class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-graph"/></svg></div>
+            <h3>Project knowledge graphs</h3>
+            <p>Isolated per-project graphs plus an optional global overview. Rust serves bounded viewport/LOD scene packets and paged lists, so large vaults stay responsive.</p>
+          </article>
+          <article class="feature">
+            <div class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></div>
+            <h3>Offline search</h3>
+            <p>Keyword, semantic-style and hybrid retrieval run locally and deterministically. Paged results with explicit <strong>Load more</strong> controls and no arbitrary app-level caps.</p>
+          </article>
+          <article class="feature">
+            <div class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-package"/></svg></div>
+            <h3>Portable packages &amp; backups</h3>
+            <p>Import and export project ZIPs with validation, preview and rollback. Stream encrypted <code>SVB2</code> backups or clearly labelled plain backups with progress and cancel.</p>
+          </article>
+          <article class="feature">
+            <div class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg></div>
+            <h3>On-device MCP server</h3>
+            <p>Loopback by default, with optional private-Wi-Fi LAN mode. Per-client bearer tokens, least-privilege scopes, expiry, rotation, revocation, rate limits and content-free audit logs.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="security">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="kicker">Security &amp; privacy</p>
+          <h2>Designed for local ownership</h2>
+          <p>No account, no subscription, no automatic cloud sync, no analytics and no remote MCP gateway. Your vault database, attachments and keys stay in app-private storage.</p>
+        </div>
+        <div class="split">
+          <div class="panel">
+            <h3>Privacy controls</h3>
+            <ul class="check-list">
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><strong>MCP details hidden by default.</strong> Endpoint, port, setup snippets, flow diagram and connection-test output render as <code>[HIDDEN]</code> until revealed for the current session.</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><strong>Scoped access.</strong> Locked memories are hidden from AI, search and graphs by default; sensitive memories require the explicit <code>memory:read:sensitive</code> scope.</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><strong>Quiet notifications.</strong> The MCP foreground notification omits endpoint, host, port and tokens, and uses a private, low-importance channel.</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><strong>Sensitive clipboard flag.</strong> Copies of token/recovery secrets use Android's <code>IS_SENSITIVE</code> clipboard extra.</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><strong>Screenshots allowed.</strong> SecretVault does not block screenshots or screen recordings; hidden MCP details remain masked until you choose to reveal them.</span></li>
+            </ul>
+          </div>
+          <div class="panel">
+            <h3>Honest limits</h3>
+            <ul class="check-list">
+              <li><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>Encryption protects data at rest and does not defend against a rooted or compromised device while the app is unlocked.</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>Masking is a visual privacy layer; it cannot prevent a screenshot or recording of anything currently visible or revealed.</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>This preview APK is signed with the Android debug key and is not a production release key.</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>Automated Rust tests, clippy/formatting, host benchmarks and the release build passed, but physical-device UI, gesture, notification, Keystore/JNI, picker and battery behavior were not validated in the build environment.</span></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="mcp">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="kicker">AI without the cloud</p>
+          <h2>Bring your own local AI client</h2>
+          <p>SecretVault can host a Streamable HTTP MCP server on the phone so compatible clients on the same device or private network can use your vault through explicit, revocable permissions.</p>
+        </div>
+        <div class="split">
+          <div class="panel">
+            <h3>How it works</h3>
+            <div class="flow">
+              <div class="flow-step"><div class="flow-num">1</div><div><strong>Start the local MCP service</strong><span>Loopback 127.0.0.1 is the default. Private-Wi-Fi LAN mode is opt-in and still requires a token.</span></div></div>
+              <div class="flow-step"><div class="flow-num">2</div><div><strong>Generate a scoped token</strong><span>Choose scopes and optional expiry. The secret is shown once and stored only as a hash.</span></div></div>
+              <div class="flow-step"><div class="flow-num">3</div><div><strong>Configure your client</strong><span>Reveal or copy the endpoint only when configuring a trusted local client.</span></div></div>
+              <div class="flow-step"><div class="flow-num">4</div><div><strong>Revoke anytime</strong><span>Rotate, revoke, revoke all or delete tokens permanently; every call is audited without memory content.</span></div></div>
+            </div>
+          </div>
+          <div class="panel">
+            <h3>Compatibility, honestly</h3>
+            <p style="color:var(--muted);font-size:.9rem;margin:0 0 .8rem;">Official Claude and ChatGPT consumer mobile apps are cloud-brokered and do not connect directly to a phone-local MCP server. Local on-device clients and desktop/CLI clients on private Wi-Fi can work.</p>
+            <ul class="check-list">
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>No public listener, tunnel or cloud gateway is included.</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Host/Origin/port checks, bearer authentication, rate limits and duplicate security-header rejection protect the HTTP server.</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>No AI provider or API key is bundled; the core's local summarization/entity heuristics are deterministic and non-neural.</span></li>
+            </ul>
+            <div class="callout"><strong>Setup guide:</strong> read the <a href="https://github.com/beyondreasonn/SecretVault/blob/master/docs/AI_AGENT_SETUP.md">AI agent / MCP setup guide</a> for verified mobile limits, working local/private-Wi-Fi clients and offline alternatives.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="install">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="kicker">Installation</p>
+          <h2>Install the APK in a few steps</h2>
+          <p>SecretVault is distributed directly as an arm64 Android APK. It is not on Google Play.</p>
+        </div>
+        <div class="split">
+          <div class="panel">
+            <h3>On your Android phone</h3>
+            <ol class="steps">
+              <li><strong>Download the APK</strong> using the button on this page.</li>
+              <li><strong>Allow install from this source</strong> when Android asks — for example, your browser or file manager.</li>
+              <li><strong>Confirm the developer/unknown signer warning</strong> (the preview uses a debug key).</li>
+              <li><strong>Open SecretVault and create a vault.</strong> A random key is generated on-device; no account or sign-in is needed.</li>
+              <li><strong>Optional:</strong> create an encrypted backup from <em>Account settings → Backup &amp; restore</em> before storing important data.</li>
+            </ol>
+          </div>
+          <div class="panel">
+            <h3>Verify before installing</h3>
+            <p style="color:var(--muted);font-size:.9rem;margin:0 0 .8rem;">Compare the downloaded file's SHA-256 with the published checksum:</p>
+            <div class="hash-box" style="margin-top:0;">
+              <div class="hash-label">
+                <span>Source archive SHA-256</span>
+                <button class="copy-btn" type="button" data-copy="142f6524825d9914e6360aed247593a059114855654023882f0f65fe97513e18">Copy</button>
+              </div>
+              <div class="hash">142f6524825d9914e6360aed247593a059114855654023882f0f65fe97513e18</div>
+            </div>
+            <div class="callout"><strong>Not sure how to verify?</strong> The <a href="https://github.com/beyondreasonn/SecretVault/blob/master/docs/USER_GUIDE.md">user guide</a> covers setup, backups, project import/export, graphs, MCP tokens and troubleshooting step by step.</div>
+            <p class="note"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>Only install builds from this site or the official GitHub release. The app has no automatic updates.</span></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="status">
+      <div class="wrap">
+        <div class="panel" style="background:linear-gradient(150deg,rgba(38,25,72,.6),rgba(14,10,27,.75));border-color:var(--line-strong);">
+          <p class="kicker" style="margin-bottom:.4rem;">Release status</p>
+          <h2 style="font-size:clamp(1.55rem,2.6vw,2rem);">v0.1.0 engineering preview</h2>
+          <p style="color:var(--muted);margin:.4rem 0 0;max-width:76ch;">Version 0.1.0 (versionCode 1), package <code>com.secretvault.app</code>. Built and checked on a Linux host; no Android device, emulator or display was available for physical validation.</p>
+          <div class="status-grid">
+            <div class="stat"><strong>15</strong><span>core unit tests</span></div>
+            <div class="stat"><strong>41</strong><span>integration tests</span></div>
+            <div class="stat"><strong>1 JNI</strong><span>unit test</span></div>
+            <div class="stat"><strong>API 26+</strong><span>Android 8.0+, arm64</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="kicker">FAQ</p>
+          <h2>Common questions</h2>
+        </div>
+        <div class="faq">
+          <details open>
+            <summary>Is SecretVault free?</summary>
+            <p>Yes. It is Apache-2.0 licensed and free to use, inspect and modify. There is no subscription, account or cloud service.</p>
+          </details>
+          <details>
+            <summary>Does it upload my vault anywhere?</summary>
+            <p>No. The vault database, attachments and backups stay on your device unless you explicitly export or share them. The optional MCP server listens on loopback by default and only on private Wi-Fi when you opt in.</p>
+          </details>
+          <details>
+            <summary>Why does Android warn about the signer?</summary>
+            <p>The 0.1.0 preview APK is signed with the Android debug key rather than a production release key. That is expected for this engineering preview; verify the SHA-256 checksum and only get builds from this site or the official release.</p>
+          </details>
+          <details>
+            <summary>Can ChatGPT or Claude on my phone connect directly?</summary>
+            <p>No. Their official consumer mobile apps are cloud-brokered and do not connect to a phone-local MCP endpoint. Use compatible local on-device clients or desktop/CLI clients over private Wi-Fi; the setup guide documents what works and offline copy/share/backup alternatives.</p>
+          </details>
+          <details>
+            <summary>Which Android devices are supported?</summary>
+            <p>Android 8.0 (API 26) or newer on arm64-v8a. The project is built for arm64-v8a only. Physical-device performance and OEM background-service behavior have not been validated in the build environment.</p>
+          </details>
+          <details>
+            <summary>Where can I read the technical details?</summary>
+            <p>See the repository's <a href="https://github.com/beyondreasonn/SecretVault/blob/master/docs/ARCHITECTURE.md">architecture</a>, <a href="https://github.com/beyondreasonn/SecretVault/blob/master/docs/SECURITY.md">security &amp; threat model</a>, <a href="https://github.com/beyondreasonn/SecretVault/blob/master/docs/USER_GUIDE.md">user guide</a>, <a href="https://github.com/beyondreasonn/SecretVault/blob/master/docs/PERFORMANCE.md">performance notes</a> and <a href="https://github.com/beyondreasonn/SecretVault/blob/master/CHANGELOG.md">changelog</a>.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <div class="cta-band">
+        <div>
+          <h2>Own your notes, projects and knowledge.</h2>
+          <p>Download the SecretVault 0.1.0 preview APK or inspect the source on GitHub.</p>
+        </div>
+        <div class="actions">
+          <a class="btn btn-primary" href="https://github.com/beyondreasonn/SecretVault/releases/download/v0.1.0/SecretVault-0.1.0-arm64-release.apk">
+            <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>
+            Download APK
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/beyondreasonn/SecretVault" rel="noopener">
+            <svg class="icon" aria-hidden="true"><use href="#i-github"/></svg>
+            GitHub
+          </a>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <img src="icon.svg" alt="" width="30" height="30">
+          <span>SecretVault — a local-first encrypted vault for Android. Version 0.1.0 engineering preview.</span>
+        </div>
+        <nav class="footer-links" aria-label="Footer">
+          <a href="https://github.com/beyondreasonn/SecretVault" rel="noopener">GitHub</a>
+          <a href="https://github.com/beyondreasonn/SecretVault/releases/tag/v0.1.0" rel="noopener">Release</a>
+          <a href="https://github.com/beyondreasonn/SecretVault/issues" rel="noopener">Issues</a>
+          <a href="https://github.com/beyondreasonn/SecretVault/blob/master/docs/USER_GUIDE.md" rel="noopener">User guide</a>
+          <a href="https://github.com/beyondreasonn/SecretVault/blob/master/docs/SECURITY.md" rel="noopener">Security</a>
+          <a href="https://discord.gg/csnXKkxdt" rel="noopener">Support</a>
+        </nav>
+      </div>
+      <p class="footer-note">Apache License 2.0. This site is a static download and information page with no analytics or tracking. SecretVault is not affiliated with Anthropic, OpenAI or Google. Screenshots and screen recordings are allowed; encryption, masking and local-only operation are described in the documentation. © <span data-year>2026</span> SecretVault contributors.</p>
+    </div>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
