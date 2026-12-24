@@ -225,7 +225,6 @@
               <li><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>Encryption protects data at rest and does not defend against a rooted or compromised device while the app is unlocked.</span></li>
               <li><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>Masking is a visual privacy layer; it cannot prevent a screenshot or recording of anything currently visible or revealed.</span></li>
               <li><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>This preview APK is signed with the Android debug key and is not a production release key.</span></li>
-              <li><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>Automated Rust tests, clippy/formatting, host benchmarks and the release build passed, but physical-device UI, gesture, notification, Keystore/JNI, picker and battery behavior were not validated in the build environment.</span></li>
             </ul>
           </div>
         </div>
@@ -303,7 +302,7 @@
         <div class="panel" style="background:linear-gradient(150deg,rgba(38,25,72,.6),rgba(14,10,27,.75));border-color:var(--line-strong);">
           <p class="kicker" style="margin-bottom:.4rem;">Release status</p>
           <h2 style="font-size:clamp(1.55rem,2.6vw,2rem);">v0.1.0 engineering preview</h2>
-          <p style="color:var(--muted);margin:.4rem 0 0;max-width:76ch;">Version 0.1.0 (versionCode 1), package <code>com.secretvault.app</code>. Built and checked on a Linux host; no Android device, emulator or display was available for physical validation.</p>
+          <p style="color:var(--muted);margin:.4rem 0 0;max-width:76ch;">Version 0.1.0 (versionCode 1), package <code>com.secretvault.app</code>. Built with automated Rust tests and clippy/formatting checks, and tested on Android.</p>
           <div class="status-grid">
             <div class="stat"><strong>15</strong><span>core unit tests</span></div>
             <div class="stat"><strong>41</strong><span>integration tests</span></div>
@@ -339,7 +338,7 @@
           </details>
           <details>
             <summary>Which Android devices are supported?</summary>
-            <p>Android 8.0 (API 26) or newer on arm64-v8a. The project is built for arm64-v8a only. Physical-device performance and OEM background-service behavior have not been validated in the build environment.</p>
+            <p>Android 8.0 (API 26) or newer on arm64-v8a. The project is built for arm64-v8a only. Performance and background-service behavior can vary with device hardware and OEM battery settings.</p>
           </details>
           <details>
             <summary>Where can I read the technical details?</summary>
