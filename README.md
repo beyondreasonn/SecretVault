@@ -4,6 +4,8 @@
 
 SecretVault is a free, local-first Android app for capturing notes, projects and documents in an encrypted vault you own. It is built around a Rust core with an on-device MCP server, so compatible AI clients on the same phone or private Wi-Fi can read and write your vault through scoped, audited tools — without an account, subscription, cloud gateway or public internet listener.
 
+**Website & downloads:** https://beyondreasonn.github.io/SecretVault/
+
 
 ## What it does
 
@@ -44,7 +46,7 @@ The complete step-by-step guide with explanations of every term, actual screen/b
 - **Source archive:** `SecretVault-0.1.0-source.tar.gz`
 - **Checksums:** `SHA256SUMS.txt`
 
-All release files live on the [v0.1.0 release page](https://github.com/beyondreasonn/SecretVault/releases/tag/v0.1.0). Only artifacts verified by the build and tests are published. The old Starter Vault ZIP is no longer part of the app, repository or release.
+All release files live on the [v0.1.0 release page](https://github.com/beyondreasonn/SecretVault/releases/tag/v0.1.0) and the [download website](https://beyondreasonn.github.io/SecretVault/). Only artifacts verified by the build and tests are published. The old Starter Vault ZIP is no longer part of the app, repository or release.
 
 ## Documentation
 
