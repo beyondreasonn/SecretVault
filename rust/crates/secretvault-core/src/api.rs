@@ -132,6 +132,17 @@ fn graph_scope_args(args: &Value) -> Result<(String, Option<String>, Option<Stri
 fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
     let actor = "user";
     match op {
+        // ---------- stateless utilities (also available through nativeUtil) ----------
+        "util.operation_id"
+        | "util.sanitize_filename"
+        | "util.unique_export_path"
+        | "util.temp_path"
+        | "util.cancel_marker"
+        | "cache.cleanup"
+        | "settings.normalize"
+        | "mcp.service_status"
+        | "updates.evaluate" => crate::util::dispatch_data(op, args),
+
         // ---------- system ----------
         "ping" => Ok(json!({"pong": true, "version": env!("CARGO_PKG_VERSION")})),
         "vault.info" => Ok(json!({
@@ -543,8 +554,9 @@ fn dispatch_inner(vault: &Arc<Vault>, op: &str, args: &Value) -> Result<Value> {
         "attachments.export" => {
             let id = arg_str(args, "id")?;
             let dest = arg_str(args, "dest")?;
+            let overwrite = opt_bool(args, "overwrite").unwrap_or(false);
             let att = run_operation(vault, args, "attachment_export", &id, 0, |op| {
-                vault.export_attachment_with_op(&id, Path::new(&dest), Some(op))
+                vault.export_attachment_with_options(&id, Path::new(&dest), overwrite, Some(op))
             })?;
             Ok(serde_json::to_value(att)?)
         }

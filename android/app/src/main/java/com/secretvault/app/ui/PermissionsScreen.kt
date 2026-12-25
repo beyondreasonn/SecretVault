@@ -85,7 +85,6 @@ fun PermissionsScreen(
         ) {
             ErrorBanner(error) { error = null }
             Box(modifier = Modifier.fillMaxWidth()) {
-                HeroGlow(modifier = Modifier.size(160.dp).align(Alignment.TopEnd), color = Violet)
                 GlassCard(accent = Violet, padding = 16.dp) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         ShieldIllustration(modifier = Modifier.size(72.dp))

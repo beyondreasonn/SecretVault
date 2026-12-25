@@ -87,13 +87,12 @@ fun BackupScreen(repo: VaultRepository, onBack: () -> Unit) {
             var dest: File? = null
             try {
                 val encrypted = passphrase.isNotEmpty()
-                val dir = File(context.cacheDir, "exported").apply { mkdirs() }
-                var file = File(dir, "secretvault-backup-${System.currentTimeMillis()}.${if (encrypted) "svbak" else "svk"}")
-                var attempts = 0
-                while (file.exists() && attempts < 20) {
-                    attempts++
-                    file = File(dir, "secretvault-backup-${System.currentTimeMillis()}_$attempts.${if (encrypted) "svbak" else "svk"}")
-                }
+                val file = repo.newExportFile(
+                    suggestedName = "secretvault-backup",
+                    fallback = "backup",
+                    extension = if (encrypted) ".svbak" else ".svk",
+                    prefix = "",
+                )
                 dest = file
                 val res = repo.exportBackupFile(
                     dest = file,

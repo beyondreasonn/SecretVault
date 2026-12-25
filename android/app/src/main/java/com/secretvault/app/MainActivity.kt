@@ -88,7 +88,6 @@ import com.secretvault.app.ui.SearchScreen
 import com.secretvault.app.ui.SecretVaultTheme
 import com.secretvault.app.ui.SecurityScreen
 import com.secretvault.app.ui.StorageScreen
-import com.secretvault.app.ui.SvGradients
 import com.secretvault.app.ui.SvIcon
 import com.secretvault.app.ui.SvIcons
 import com.secretvault.app.ui.SynchronizationScreen
@@ -608,19 +607,18 @@ private fun SvBottomBar(
     onSelect: (String) -> Unit,
     onCapture: () -> Unit,
 ) {
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val barColor = if (dark) Color(0xFF0A0715) else MaterialTheme.colorScheme.surface
+    val colors = MaterialTheme.colorScheme
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(barColor)
+            .background(colors.background)
             .navigationBarsPadding(),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(1.dp)
-                .background(Brush.horizontalGradient(listOf(Color.Transparent, Violet.copy(alpha = 0.55f), Color.Transparent))),
+                .background(colors.outlineVariant),
         )
         Row(
             modifier = Modifier
@@ -652,15 +650,14 @@ private fun SvBottomBar(
                 Box(
                     modifier = Modifier
                         .offset(y = (-4).dp)
-                        .size(56.dp)
-                        .shadow(14.dp, shape, ambientColor = Violet, spotColor = Violet)
+                        .size(54.dp)
                         .clip(shape)
-                        .background(SvGradients.primaryDiagonal)
-                        .border(2.dp, Color.White.copy(alpha = 0.24f), shape)
+                        .background(colors.primary)
+                        .border(1.dp, colors.outline.copy(alpha = 0.6f), shape)
                         .clickable(onClick = onCapture),
                     contentAlignment = Alignment.Center,
                 ) {
-                    SvIcon(SvIcons.add, "Capture", Modifier.size(28.dp), tint = Color.White)
+                    SvIcon(SvIcons.add, "Capture", Modifier.size(28.dp), tint = colors.onPrimary)
                 }
             }
             Row(

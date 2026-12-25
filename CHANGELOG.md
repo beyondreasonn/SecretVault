@@ -1,8 +1,37 @@
 # Changelog
 
-All notable changes to SecretVault. Version stays **0.1.0** (`versionCode 1`) for this overhaul.
+All notable changes to SecretVault. Current release: **v0.2.0** (`versionCode 2`).
 
-## v0.1.0 — bounded graph scenes, snapshot cache & stability audit (current)
+## v0.2.0 — update checker, faster search, safer file I/O & minimalist redesign
+
+### Added
+
+- **In-app update check:** Account settings → **Updates** now has **Check for Updates**. It fetches the public GitHub releases list over HTTPS (`api.github.com`, 8 s connect/read timeouts, 512 KiB response cap), then Rust `updates.evaluate` parses/compares semantic versions using `BuildConfig.VERSION_NAME`. Drafts are ignored; the highest stable semver release wins when any stable release exists, otherwise the highest prerelease is used. Release/asset links are restricted to the official repository; the UI reports **Update available** (with **Open release page**), **You're up to date**, **Newer local build**, **No public release yet**, or a clear timeout/network/HTTP/rate-limit error. Only a generic User-Agent is sent; no vault data, identifiers or tokens. Installation remains manual—there is no automatic download.
+- **Rust stateless utilities + JNI facade:** new `secretvault-core::util` dispatcher (also routed through `api::dispatch`) and `NativeBridge.nativeUtil` cover cache cleanup, operation/cancel identifiers, safe filename/path generation, settings normalization, update evaluation and honest MCP service status composition. Android keeps only SharedPreferences, Keystore, content-resolver, service and UI glue.
+- **Measured search optimization:** search now scans a lean candidate metadata query and defers body decryption/scoring to the returned page, uses mode-specific candidate scoring (semantic skips lexical/phrase work; keyword skips vector work for candidates), batches page body fetch, throttles progress locking, reuses tokenization for features, and uses an `Arc`-backed byte-bounded LRU cache (12 MiB). Search output equivalence for 8 keyword/semantic/hybrid queries was checked against the pre-optimization build (same ordering/fields/snippets/scores within 1e-5). Controlled host A/B benchmark (`benchmark --count 1200 --queries 60`, 3 alternating runs each, aarch64 Linux container, **not a phone**) median p50:
+  - Local keyword: 6.68 → 4.79 ms (~1.4× faster); local semantic: 4.07 → 1.50 ms (~2.7×); local hybrid: 4.07 → 2.05 ms (~2.0×)
+  - Global keyword: 20.56 → 12.20 ms (~1.7×); global semantic: 11.90 → 3.08 ms (~3.9×); global hybrid: 11.96 → 6.05 ms (~2.0×)
+- **Atomic, non-overwriting exports:** attachment, backup and project-package file exports write to private sibling temp files and move into place atomically. Existing destinations are refused by default (hard-link/create-new fallback avoids clobber races); `attachments.export` accepts explicit `overwrite`. Attachment exports verify size and SHA-256 before publishing; temp files are removed on every error path.
+- **Regression coverage:** version-gated/idempotent transaction migration, rollback and future-schema rejection; attachment export overwrite refusal/atomicity/temp cleanup; update-check semver evaluation and URL validation; utility dispatch, settings normalization, cache cleanup, MCP status honesty and HTTP 413 body cap.
+- **Minimalist flat design system:** refined neutral dark palette with restrained violet accents, hairline borders and consistent radii; removed cosmic backdrop, star fields, glows, gradient buttons/chips/toggles and illustration gradients. Illustrations were simplified to flat geometric artwork while preserving screens and features.
+
+### Changed
+
+- **Version 0.2.0 / versionCode 2** across Rust workspace, CLI banner and Android; app/About version reads `BuildConfig.VERSION_NAME`. Upgrade keeps schema v6 compatibility and preserves existing vault data.
+- **Migration hardening:** `db::migrate` is a no-op at the current schema (pragmas still applied), wraps upgrades in a transaction, and rejects newer unsupported schemas without modifying the database.
+- **HTTP server hardening:** start/cleanup is serialized with rollback on partial startup failure; request bodies over 16 MiB return `413`; local probe responses are capped at 64 KiB.
+- **Operation registry bounds:** finished history evicts oldest entries first and new work is refused only when all slots are genuinely running.
+- **Staged attachment cleanup:** active uploads are tracked process-wide and excluded from orphan-file cleanup; `Vault::open_hex` decodes the key once.
+- **Account settings:** added the **Updates** card with installed version, check button, status/error blocks and an **Open release page** action when an update is available.
+
+### Verification (host-only)
+
+- `cargo fmt --all -- --check`, `cargo clippy --release --workspace --all-targets --offline -- -D warnings` clean.
+- `cargo test --release --workspace --offline -- --test-threads=1`: **27 core unit + 43 integration + 1 JNI unit tests pass**.
+- arm64-v8a JNI `.so` rebuilt; `:app:assembleRelease` succeeds offline; APK manifest reports `versionCode=2`, `versionName=0.2.0`; APK v2 signature verifies. Release APK: `SecretVault-0.2.0-arm64-release.apk`, 5,239,100 bytes, SHA-256 `706eb22fa2c22bdcf27cf38072ac14d3e775925465cf2b8eff3b59700927cec5`.
+- No Android device/emulator/display was available: on-device install/upgrade, gestures, Keystore/JNI runtime, notifications, system pickers, update-check network behavior and visual screenshot review remain unverified. Search benchmark numbers are host-container measurements, not phone results.
+
+## v0.1.0 — bounded graph scenes, snapshot cache & stability audit
 
 ### Added
 

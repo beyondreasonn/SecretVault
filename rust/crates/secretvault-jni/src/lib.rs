@@ -8,6 +8,7 @@ use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jint, jstring};
 use jni::JNIEnv;
 use secretvault_core::api::dispatch;
+use secretvault_core::util::dispatch as dispatch_util;
 use secretvault_core::Vault;
 
 struct Handle {
@@ -149,6 +150,32 @@ pub extern "system" fn Java_com_secretvault_app_core_NativeBridge_nativeCall(
             Err(e) => {
                 // get_string may leave a pending Java exception; clear it so
                 // Kotlin receives the JSON error instead of an exception.
+                let _ = env.exception_clear();
+                error_json("jni_error", e)
+            }
+        }
+    });
+    to_jstring(&mut env, response)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_secretvault_app_core_NativeBridge_nativeUtil(
+    mut env: JNIEnv,
+    _class: JClass,
+    op: JString,
+    args_json: JString,
+) -> jstring {
+    let response = guard_response(|| {
+        let result = (|| -> Result<String, jni::errors::Error> {
+            let op: String = env.get_string(&op)?.into();
+            let args_json: String = env.get_string(&args_json)?.into();
+            let args: serde_json::Value =
+                serde_json::from_str(&args_json).unwrap_or(serde_json::json!({}));
+            Ok(dispatch_util(&op, &args).to_string())
+        })();
+        match result {
+            Ok(s) => s,
+            Err(e) => {
                 let _ = env.exception_clear();
                 error_json("jni_error", e)
             }

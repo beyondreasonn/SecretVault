@@ -911,7 +911,7 @@ fun ProjectDetailScreen(
 
     if (showExportWarning) {
         val rawProjectName = context?.obj("project")?.str("name").orEmpty().ifBlank { "project" }
-        val exportBaseName = rawProjectName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "project" }
+        val exportBaseName = remember(rawProjectName) { repo.sanitizeFilename(rawProjectName, "project") }
         ConfirmDialog(
             title = "Export portable ZIP?",
             message = "This ZIP is not encrypted and is readable by anyone who has it. It includes this project's memories (including locked, sensitive and soft-deleted ones), attachments, folders, graph and view preferences. Tokens, keys and other projects are excluded.",

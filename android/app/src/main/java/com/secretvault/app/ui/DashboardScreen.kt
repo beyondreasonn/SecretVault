@@ -248,7 +248,7 @@ private fun VaultPulseCard(d: JSONObject) {
                 modifier = Modifier
                     .size(38.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Brush.linearGradient(listOf(Color(0xFF2A1B55), Color(0xFF120B26)))),
+                    .background(Violet.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center,
             ) {
                 GemLogo(modifier = Modifier.size(28.dp))

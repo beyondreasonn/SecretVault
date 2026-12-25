@@ -1,8 +1,8 @@
 # SecretVault User Guide
 
-This guide is written for everyday use first, then explains the more technical parts. Every button and setting name in **bold** matches the text shown in the app (`v0.1.0`).
+This guide is written for everyday use first, then explains the more technical parts. Every button and setting name in **bold** matches the text shown in the app (`v0.2.0`).
 
-> **What was verified:** Rust unit/integration tests (15 core unit + 41 integration + 1 JNI unit), formatting/clippy, the host benchmark and the Android compile/release build passed in the development environment. There is no Android device, emulator or display there, so no in-app screenshots were captured and on-device taps, MCP endpoint reveal/screen capture/clipboard, notifications, Keystore wrapping, share-sheet handling, large-file pickers, screen-size/low-RAM behavior and battery behavior were not physically exercised. Screenshots should be added from a real device before a store release.
+> **What was verified:** Rust unit/integration tests (27 core unit + 43 integration + 1 JNI unit), formatting/clippy, controlled host search benchmarks and the Android compile/release build passed in the development environment. There is no Android device, emulator or display there, so no in-app screenshots were captured and on-device taps/install-upgrade, update-check networking, MCP endpoint reveal/screen capture/clipboard, notifications, Keystore wrapping, share-sheet handling, large-file pickers, screen-size/low-RAM behavior and battery behavior were not physically exercised. Screenshots should be added from a real device before a store release.
 
 ---
 
@@ -35,7 +35,7 @@ This guide is written for everyday use first, then explains the more technical p
 ## 2. Beginner quick start (10 minutes)
 
 ### Step 1 — Install the preview APK
-1. Download `SecretVault-0.1.0-arm64-release.apk` from the [v0.1.0 release](https://github.com/beyondreasonn/SecretVault/releases/tag/v0.1.0).
+1. Download `SecretVault-0.2.0-arm64-release.apk` from the [v0.2.0 release](https://github.com/beyondreasonn/SecretVault/releases/tag/v0.2.0). Upgrading over v0.1.0 keeps your vault data and schema v6 compatibility.
 2. It is an arm64 Android build (Android 8.0 / API 26 or newer). It is signed with the Android debug key as an engineering preview, so Android will warn about an unknown/development signer. Install only if you accept that this is a preview, not a production-signed store app.
 3. Open **SecretVault**.
 
@@ -67,6 +67,10 @@ This guide is written for everyday use first, then explains the more technical p
 3. **Copy endpoint** and snippet copy buttons still copy the real value to a clipboard marked sensitive. Token and recovery-key reveals are separate, dedicated controls.
 4. Toggle this privacy setting at **Account settings → Feedback & accessibility → Hide MCP connection details** (`Hides the MCP endpoint, port, flow diagram and setup snippets by default. Use Reveal endpoint on MCP Connections; reveal resets when you leave the app.`).
 5. Masking is a visual privacy layer for MCP connection data; the vault remains encrypted at rest with or without it. Screenshots and screen recordings are allowed (the app does not set `FLAG_SECURE`), so revealed details or visible vault content can be captured.
+
+### Step 5b — Check for app updates (optional)
+1. Open **Account settings → Updates** and tap **Check for Updates**. The app asks the public GitHub releases API over HTTPS for the latest release and compares its version with the installed version in Rust. No vault content is sent, and nothing is downloaded or installed automatically.
+2. The card shows **Update available** with an **Open release page** button, **You're up to date**, **Newer local build**, **No public release yet**, or a clear error (for example timeout, network unavailable or GitHub API rate limit). Tap **Open release page** to download a newer APK in your browser, then install it manually; existing vault data is preserved.
 
 ### Step 6 — See the two kinds of graphs
 1. **Isolated project graph:** open **Projects**, tap a project, then tap **View graph**.
@@ -202,6 +206,7 @@ Other graph facts:
 ### Account settings
 - **Appearance**: **Dark**, **Light** or **System** theme; Outfit typography.
 - **Feedback & accessibility**: **Haptic feedback** (with **Test haptic**), **Large text**, **Reduce motion**, and **Hide MCP connection details** (`Hides the MCP endpoint, port, flow diagram and setup snippets by default. Use Reveal endpoint on MCP Connections; reveal resets when you leave the app.`). App sound effects were removed completely; feedback is visual and optional haptics. Large text multiplies on top of Android's system font scale; **Reduce motion** and Android's animator duration scale disable spring feedback and skeleton animation.
+- **Updates**: shows the installed version, **Check for Updates** (manual HTTPS check of public GitHub releases, parsed/compared in Rust), status/error blocks and **Open release page** when an update is available. Updates are never downloaded or installed automatically.
 - **Vault & device**: **Security** (encryption, audit log and wipe), **Storage** (usage, files, trash and cache), **Backup & transfer** (encrypted backup and restore), **About**.
 - **Lock vault** locks now and clears screen-level endpoint reveals; explanation notes the background MCP service keeps its separate handle until stopped.
 - Community card links to **Join Our Discord** (`discord.gg/csnXKkxdt`).
@@ -219,13 +224,13 @@ Each field is encrypted with XChaCha20-Poly1305 using subkeys derived with HKDF-
 ### MCP transport and privacy details
 - Endpoint: `POST /mcp` with `Content-Type: application/json`, `Content-Length` and `Authorization: Bearer <token>`. `GET /mcp` returns 405 (no SSE stream).
 - Default bind: `127.0.0.1` only. With **Allow same-Wi-Fi LAN access**, binds `0.0.0.0`, rejects non-private peers, checks `Host` matches the phone's local address and listener port, validates exact `Origin` authority/port if sent, and still requires a bearer token.
-- Limits: 4 HTTP workers, queue capacity 16, protocol/header/runtime bounds (no arbitrary 1 MiB request body cap), 60 failed auth attempts/minute per peer (`429` + `Retry-After`) and 120 requests/minute per token.
+- Limits: 4 HTTP workers, queue capacity 16, protocol/header/runtime bounds, request bodies over 16 MiB rejected with `413`, local probe responses capped at 64 KiB, 60 failed auth attempts/minute per peer (`429` + `Retry-After`) and 120 requests/minute per token.
 - MCP endpoint/port/host/snippets/flow/test details are hidden by default (`[HIDDEN]`) with a dedicated session-only reveal and **Copy endpoint**; **Connected clients** masks the endpoint while privacy is on. Ordinary vault content/filenames are not masked. The foreground notification is silent/low-importance/private/no-badge and shows **Endpoint hidden · loopback only** or **private LAN mode**, never host/port/tokens.
 - Never port-forward this server or put it behind a public tunnel. ChatGPT/Claude web and mobile apps use vendor cloud-brokered connectors and cannot reach your phone's local server; local/private-Wi-Fi terminal clients can.
 - Full setup and client limits: [AI_AGENT_SETUP.md](AI_AGENT_SETUP.md) and [MCP_SETUP.md](MCP_SETUP.md).
 
 ### Performance and progress notes
-- Folder and document lists are paginated in Rust (`folders.list`, `documents.list`, search `offset`, audit, storage, project context) instead of shipping entire lists or truncating.
+- Search uses a lean candidate metadata scan, mode-specific scoring, batched page-body fetch, throttled progress updates and a 12 MiB byte-bounded LRU cache; the controlled host A/B (not a phone benchmark) measured 1.4×–3.9× faster median p50 across keyword, semantic and hybrid modes. Folder and document lists are paginated in Rust (`folders.list`, `documents.list`, search `offset`, audit, storage, project context) instead of shipping entire lists or truncating.
 - Graph queries are scoped and bulk-loaded in SQL with no default node cap. Rust owns organic spiral initialization, spatial-grid Force/Hierarchy/Radial/Clusters layouts, LOD/degree metadata and persisted coordinates in schema v6 (`graph_layout`), so navigation does not jump or recompute saved layouts. Graph generation exposes progress/cancel.
 - Storage stats/inventory, individual file deletion, trash purge and project deletion execute in Rust/SQLite with schema v5 boundary triggers and v6 layout persistence. Deletions register in the Rust `OperationRegistry`, report progress and reject duplicate running operation IDs; cancellation is checked before commit, with a late cancel after commit returning an honest conflict.
 - Project ZIP import/export, archive safety validation, checksum verification, PDF/DOCX preview extraction and graph-preference/token lifecycle persistence all run in Rust. ZIPs are streamed and never extracted to disk; there are no arbitrary archive/entry/count/path/ID caps, only disk capacity, ZIP constraints and 8 MiB preview extraction bounds. See [PACKAGE_FORMAT.md](PACKAGE_FORMAT.md).
@@ -233,8 +238,8 @@ Each field is encrypted with XChaCha20-Poly1305 using subkeys derived with HKDF-
 - Host benchmark numbers and limits (host container, not a phone) are in [PERFORMANCE.md](PERFORMANCE.md).
 
 ### Verification limits
-- Automated: Rust unit/integration tests (**15 core unit + 41 integration + 1 JNI unit**, including streaming large files/backups/packages and rollback, malicious ZIP rejection, graph scale to thousands of nodes with persisted layouts and low overlap, imported packages with colliding project/memory/entity IDs opening a unique-node graph, JNI panic containment, schema v5/v6 migrations, operation progress/cancel/duplicate/commit conflict, long fields/offset paging without truncation, deletion progress/cancel, locked/sensitive read defaults and wipe cleanup), formatting, clippy, host benchmark (1,200 memories, 26 MiB streaming roundtrip), Android Kotlin compile and release APK assembly were run in this environment.
-- Not verified here: physical Android rendering/touch/gestures, multiple screen sizes/low-RAM behavior, device rotation/insets, MCP endpoint reveal/screen capture/clipboard/notifications, Keystore/JNI runtime, notifications/foreground-service lifecycle, system document picker/save flows, share sheet, battery/OEM behavior, real client connections and device performance. No Android device, emulator or display is available in this environment.
+- Automated: Rust unit/integration tests (**27 core unit + 43 integration + 1 JNI unit**, including streaming large files/backups/packages and rollback, atomic non-overwriting exports, update-check semver evaluation/URL validation, stateless utility dispatch, malicious ZIP rejection, graph scale to thousands of nodes with persisted layouts and low overlap, imported packages with colliding project/memory/entity IDs opening a unique-node graph, JNI panic containment, transactional schema v5/v6 migration, operation progress/cancel/duplicate/commit conflict, long fields/offset paging without truncation, deletion progress/cancel, locked/sensitive read defaults and wipe cleanup), formatting, clippy, controlled host search A/B and snapshot benchmarks (1,200 memories, 26 MiB streaming roundtrip), Android Kotlin compile and release APK assembly were run in this environment.
+- Not verified here: physical Android rendering/touch/gestures, on-device install/upgrade, update-check network behavior, multiple screen sizes/low-RAM behavior, device rotation/insets, MCP endpoint reveal/screen capture/clipboard/notifications, Keystore/JNI runtime, notifications/foreground-service lifecycle, system document picker/save flows, share sheet, battery/OEM behavior, real client connections and device performance. No Android device, emulator or display is available in this environment. Host benchmark numbers are container measurements, not phone results.
 
 ---
 
@@ -259,6 +264,8 @@ Each field is encrypted with XChaCha20-Poly1305 using subkeys derived with HKDF-
 | Notification disappears / client disconnects later | Android/OEM battery management can stop foreground services. Reopen SecretVault and **Start service**; optionally enable **Resume after restart** and allow background operation where you accept the tradeoff. No 24/7 uptime is guaranteed. |
 | Backup import asks for a passphrase or fails | Use the exact passphrase from export. If the backup was exported blank, it is plain streaming `SVK2` and needs no passphrase. Corrupted or wrong-passphrase files fail authentication and nothing is written; legacy JSON backups also import. |
 | Large operation seems stuck | Check the progress card (**OperationProgressCard**) for stage/bytes/percent and tap **Cancel** if needed; duplicate starts are blocked until the running operation finishes or is cancelled. |
+| **Check for Updates** fails or shows a rate limit | Check the phone's connection and try again later. GitHub's unauthenticated API allows limited requests per hour; a timeout/network/HTTP/rate-limit error is shown in the Updates card and never affects vault data. |
+| **Check for Updates** says an update is available | Tap **Open release page**, download the newer APK in your browser and install it manually over the existing app. Vault data is preserved; nothing installs automatically. |
 | Text or buttons look too big/small | Use **Account settings → Large text** and Android system font size. Layouts wrap and stack key rows at narrow widths and large font scales. |
 | Screen feels too animated | Enable **Account settings → Reduce motion** or Android's remove-animations setting. |
 | Wipe did not remove an exported backup | Wipe removes local vault data and keys only; exported files are ordinary files you saved and must be deleted separately. |

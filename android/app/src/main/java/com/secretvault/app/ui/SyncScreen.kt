@@ -43,7 +43,6 @@ fun SynchronizationScreen(
                 .padding(horizontal = 16.dp),
         ) {
             Box(modifier = Modifier.fillMaxWidth()) {
-                HeroGlow(modifier = Modifier.size(170.dp).align(Alignment.TopEnd), color = Mint)
                 GlassCard(accent = Mint, padding = 16.dp) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         LocalTransferIllustration(modifier = Modifier.size(104.dp))

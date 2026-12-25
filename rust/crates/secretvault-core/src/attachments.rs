@@ -120,6 +120,15 @@ struct StagedAttachment {
     storage_name: String,
     size: i64,
     sha256: String,
+    path: PathBuf,
+}
+
+impl Drop for StagedAttachment {
+    fn drop(&mut self) {
+        if let Ok(mut active) = crate::vault::active_staged_files().lock() {
+            active.remove(&self.path);
+        }
+    }
 }
 
 fn unbounded(text: &str) -> String {
@@ -200,6 +209,9 @@ impl Vault {
     ) -> Result<StagedAttachment> {
         let storage_name = format!("{}.sv", crate::crypto::new_id());
         let dest = self.attachments_dir.join(&storage_name);
+        if let Ok(mut active) = crate::vault::active_staged_files().lock() {
+            active.insert(dest.clone());
+        }
         if let Some(op) = op {
             op.set_stage("encrypting", "Encrypting file in chunks");
             if let Some(total) = total_hint {
@@ -237,10 +249,14 @@ impl Vault {
                 storage_name,
                 size: size_i64,
                 sha256,
+                path: dest.clone(),
             })
         })();
         if result.is_err() {
             let _ = fs::remove_file(&dest);
+            if let Ok(mut active) = crate::vault::active_staged_files().lock() {
+                active.remove(&dest);
+            }
         }
         result
     }
@@ -268,8 +284,8 @@ impl Vault {
                 self.enc(&filename)?,
                 mime,
                 staged.size,
-                staged.sha256,
-                staged.storage_name,
+                &staged.sha256,
+                &staged.storage_name,
                 created_at
             ],
         ) {
@@ -294,7 +310,7 @@ impl Vault {
             filename,
             mime,
             size: staged.size,
-            sha256: staged.sha256,
+            sha256: staged.sha256.clone(),
             created_at,
             local_path: None,
         })
@@ -627,13 +643,26 @@ impl Vault {
     }
 
     pub fn export_attachment(&self, attachment_id: &str, dest_path: &Path) -> Result<Attachment> {
-        self.export_attachment_with_op(attachment_id, dest_path, None)
+        self.export_attachment_with_options(attachment_id, dest_path, false, None)
     }
 
     pub fn export_attachment_with_op(
         &self,
         attachment_id: &str,
         dest_path: &Path,
+        op: Option<&OperationGuard>,
+    ) -> Result<Attachment> {
+        self.export_attachment_with_options(attachment_id, dest_path, false, op)
+    }
+
+    /// Decrypts an attachment to a temporary sibling file, verifies its size and
+    /// SHA-256, then atomically moves it into place. Existing files are never
+    /// truncated or deleted unless the caller explicitly opts into overwrite.
+    pub fn export_attachment_with_options(
+        &self,
+        attachment_id: &str,
+        dest_path: &Path,
+        overwrite: bool,
         op: Option<&OperationGuard>,
     ) -> Result<Attachment> {
         let row = {
@@ -648,6 +677,14 @@ impl Vault {
             )
             .map_err(|_| SvError::not_found("attachment"))?
         };
+        if dest_path.as_os_str().is_empty() {
+            return Err(SvError::invalid("destination path is required"));
+        }
+        if dest_path.exists() && !overwrite {
+            return Err(SvError::conflict(
+                "a file already exists at that destination; choose another name or approve overwrite",
+            ));
+        }
         let filename = self.dec(&row.2)?;
         let source = self.safe_attachment_path(&row.6)?;
         if let Some(op) = op {
@@ -656,20 +693,26 @@ impl Vault {
                 op.set_bytes(0, Some(row.4 as u64));
             }
         }
-        if let Some(parent) = dest_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
-        }
+        let parent = dest_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)?;
+        let base_name = dest_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("attachment");
+        let temp_path = parent.join(format!(".{base_name}.{}.tmp", crate::crypto::new_id()));
         let result = (|| -> Result<()> {
             let mut opts = fs::OpenOptions::new();
-            opts.create(true).truncate(true).write(true);
+            opts.create_new(true).write(true);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
                 opts.mode(0o600);
             }
-            let file = opts.open(dest_path)?;
+            let file = opts.open(&temp_path)?;
             let mut writer = BufWriter::with_capacity(256 * 1024, file);
             let mut hashing = HashingWriter::new(&mut writer);
             self.crypto
@@ -702,11 +745,13 @@ impl Vault {
                     "attachment integrity check failed (size mismatch)",
                 ));
             }
+            restrict_file(&temp_path);
+            crate::util::finalize_export_file(&temp_path, dest_path, overwrite)?;
             restrict_file(dest_path);
             Ok(())
         })();
         if let Err(e) = result {
-            let _ = fs::remove_file(dest_path);
+            let _ = fs::remove_file(&temp_path);
             if let Some(op) = op {
                 op.fail(&e);
             }

@@ -846,18 +846,31 @@ impl Vault {
         let mut done_steps: u64 = 0;
         let mut done_bytes: u64 = 0;
 
-        let parent = dest.parent().filter(|p| !p.as_os_str().is_empty());
-        if let Some(p) = parent {
-            fs::create_dir_all(p).map_err(SvError::io)?;
-        }
-        let temp_path = dest.with_extension(format!("svtmp-{}", new_id()));
+        let parent_dir = dest
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent_dir).map_err(SvError::io)?;
+        let base_name = dest
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("package");
+        let temp_path = parent_dir.join(format!(".{base_name}.{}.tmp", new_id()));
         let mut names: Vec<String> = vec!["manifest.json".into()];
         let mut memory_count = 0usize;
         let mut version_count = 0usize;
         let mut relationship_count = 0usize;
         let mut folders: HashSet<String> = HashSet::new();
         let result = (|| -> Result<()> {
-            let file = File::create(&temp_path).map_err(SvError::io)?;
+            let mut opts = fs::OpenOptions::new();
+            opts.create_new(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let file = opts.open(&temp_path).map_err(SvError::io)?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -1079,15 +1092,9 @@ impl Vault {
             return Err(e);
         }
         check_cancel(op, cancel_file)?;
-        if dest.exists() && !overwrite {
+        if let Err(e) = crate::util::finalize_export_file(&temp_path, dest, overwrite) {
             let _ = fs::remove_file(&temp_path);
-            return Err(SvError::conflict(
-                "destination already exists; overwrite was not approved",
-            ));
-        }
-        if let Err(e) = fs::rename(&temp_path, dest) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(SvError::io(e));
+            return Err(e);
         }
         let bytes = fs::metadata(dest).map(|m| m.len() as i64).unwrap_or(0);
         let sha256 = sha256_file(dest)?;

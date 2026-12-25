@@ -139,7 +139,6 @@ fun ReviewScreen(repo: VaultRepository, onBack: () -> Unit, onOpenMemory: (Strin
             item {
                 ErrorBanner(error) { error = null }
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    HeroGlow(modifier = Modifier.size(150.dp).align(Alignment.TopEnd), color = Amber)
                     GlassCard(accent = if (tab == "decisions") Mint else Amber, padding = 16.dp) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             IconTile(

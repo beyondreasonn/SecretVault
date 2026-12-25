@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
@@ -60,42 +60,58 @@ pub(crate) struct CachedDoc {
 /// memory for the lifetime of the open vault on a low-RAM phone.
 pub(crate) const SEARCH_CACHE_BUDGET_BYTES: usize = 12 * 1024 * 1024;
 
+struct CacheEntry {
+    id: Arc<str>,
+    doc: Arc<CachedDoc>,
+    tick: u64,
+}
+
+/// Keys and LRU values are shared `Arc<str>` handles, so a cache hit bumps the
+/// recency order by refcount only instead of allocating two strings per
+/// candidate row on every search pass.
 #[derive(Default)]
 pub(crate) struct SearchCache {
-    pub(crate) entries: HashMap<String, Arc<CachedDoc>>,
+    entries: HashMap<Arc<str>, CacheEntry>,
     pub(crate) bytes: usize,
-    ticks: HashMap<String, u64>,
-    order: BTreeMap<u64, String>,
+    order: BTreeMap<u64, Arc<str>>,
     next_tick: u64,
 }
 
 impl SearchCache {
     pub(crate) fn get(&mut self, id: &str) -> Option<Arc<CachedDoc>> {
-        let doc = self.entries.get(id).cloned()?;
-        let tick = self.next_tick();
-        if let Some(old_tick) = self.ticks.remove(id) {
-            self.order.remove(&old_tick);
-        }
-        self.ticks.insert(id.to_string(), tick);
-        self.order.insert(tick, id.to_string());
+        self.next_tick = self.next_tick.wrapping_add(1);
+        let new_tick = self.next_tick;
+        let entry = self.entries.get_mut(id)?;
+        let old_tick = entry.tick;
+        entry.tick = new_tick;
+        let doc = entry.doc.clone();
+        let key = entry.id.clone();
+        self.order.remove(&old_tick);
+        self.order.insert(new_tick, key);
         Some(doc)
     }
 
     pub(crate) fn insert(&mut self, id: String, doc: Arc<CachedDoc>, budget_bytes: usize) {
-        if let Some(old) = self.entries.remove(&id) {
-            self.bytes = self.bytes.saturating_sub(old.bytes);
-        }
-        if let Some(old_tick) = self.ticks.remove(&id) {
-            self.order.remove(&old_tick);
+        let key: Arc<str> = Arc::from(id);
+        if let Some(old) = self.entries.remove(key.as_ref()) {
+            self.bytes = self.bytes.saturating_sub(old.doc.bytes);
+            self.order.remove(&old.tick);
         }
         if doc.bytes > budget_bytes {
             return;
         }
-        let tick = self.next_tick();
+        self.next_tick = self.next_tick.wrapping_add(1);
+        let tick = self.next_tick;
         self.bytes = self.bytes.saturating_add(doc.bytes);
-        self.ticks.insert(id.clone(), tick);
-        self.order.insert(tick, id.clone());
-        self.entries.insert(id, doc);
+        self.entries.insert(
+            key.clone(),
+            CacheEntry {
+                id: key.clone(),
+                doc,
+                tick,
+            },
+        );
+        self.order.insert(tick, key);
         while self.bytes > budget_bytes {
             let Some((&old_tick, _)) = self.order.iter().next() else {
                 break;
@@ -103,26 +119,27 @@ impl SearchCache {
             let Some(old_id) = self.order.remove(&old_tick) else {
                 break;
             };
-            self.ticks.remove(&old_id);
-            if let Some(old) = self.entries.remove(&old_id) {
-                self.bytes = self.bytes.saturating_sub(old.bytes);
+            if let Some(old) = self.entries.remove(old_id.as_ref()) {
+                self.bytes = self.bytes.saturating_sub(old.doc.bytes);
             }
         }
     }
 
     pub(crate) fn remove(&mut self, id: &str) {
         if let Some(old) = self.entries.remove(id) {
-            self.bytes = self.bytes.saturating_sub(old.bytes);
-        }
-        if let Some(tick) = self.ticks.remove(id) {
-            self.order.remove(&tick);
+            self.bytes = self.bytes.saturating_sub(old.doc.bytes);
+            self.order.remove(&old.tick);
         }
     }
+}
 
-    fn next_tick(&mut self) -> u64 {
-        self.next_tick = self.next_tick.wrapping_add(1);
-        self.next_tick
-    }
+/// Attachment blobs currently being encrypted before their database row is
+/// committed. Opening a second handle to the same vault must not treat these
+/// live staged files as crash leftovers.
+static ACTIVE_STAGED_FILES: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+pub(crate) fn active_staged_files() -> &'static Mutex<HashSet<PathBuf>> {
+    ACTIVE_STAGED_FILES.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
 pub struct Vault {
@@ -323,14 +340,23 @@ impl Vault {
                     referenced.insert(r?);
                 }
             }
+            // Keep the active-staging lock while scanning so a concurrent
+            // upload cannot register its file between the check and removal.
+            let active = active_staged_files()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if let Ok(entries) = fs::read_dir(&vault.attachments_dir) {
                 for entry in entries.flatten() {
-                    if !entry.path().is_file() {
+                    let path = entry.path();
+                    if !path.is_file() {
                         continue;
                     }
                     let name = entry.file_name().to_string_lossy().to_string();
-                    if name.ends_with(".sv") && !referenced.contains(&name) {
-                        let _ = fs::remove_file(entry.path());
+                    if name.ends_with(".sv")
+                        && !referenced.contains(&name)
+                        && !active.contains(&path)
+                    {
+                        let _ = fs::remove_file(path);
                     }
                 }
             }
@@ -343,13 +369,15 @@ impl Vault {
         attachments_dir: impl AsRef<Path>,
         key_hex: &str,
     ) -> Result<Self> {
-        let crypto = VaultCrypto::from_hex(key_hex)?;
-        // Reuse open() after validating the key length by decoding again.
         let bytes =
             hex::decode(key_hex.trim()).map_err(|_| SvError::invalid("master key must be hex"))?;
+        if bytes.len() != 32 {
+            return Err(SvError::invalid(
+                "master key must be 32 bytes (64 hex characters)",
+            ));
+        }
         let mut master = [0u8; 32];
         master.copy_from_slice(&bytes);
-        let _ = crypto;
         Self::open(db_path, attachments_dir, master)
     }
 

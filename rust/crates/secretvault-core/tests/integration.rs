@@ -1947,6 +1947,17 @@ fn http_rejects_missing_content_type_bad_origin_prefix_and_bruteforce() {
     );
     assert_eq!(code, 200);
 
+    // Oversized bodies are rejected before reading or dispatching.
+    let (code, _) = http_raw(
+        port,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            created.token,
+            16 * 1024 * 1024 + 1
+        ),
+    );
+    assert_eq!(code, 413);
+
     // Brute-force throttling: many failed bearer tokens eventually return 429.
     let mut saw_429 = false;
     for i in 0..80 {
@@ -5541,4 +5552,138 @@ fn imported_package_colliding_ids_open_graph_with_unique_nodes() {
     assert!(page_ids.contains("proj_collide"));
     assert!(page_ids.contains("graph_canvas"));
     assert!(page_ids.contains("selected_node"));
+}
+
+#[test]
+fn attachment_export_never_overwrites_or_leaves_temp_files() {
+    let dir = TempDir::new().unwrap();
+    let vault = Arc::new(open_vault(dir.path()));
+    let memory = capture(&vault, "Export safety", "attachment export safety");
+    let source = dir.path().join("source.txt");
+    fs::write(&source, b"fresh attachment bytes").unwrap();
+    let added = dispatch(
+        &vault,
+        "attachments.add",
+        &json!({
+            "memory_id": memory.summary.id,
+            "path": source,
+            "filename": "source.txt",
+            "mime": "text/plain"
+        }),
+    );
+    assert_eq!(added["ok"], true, "{added}");
+    let att_id = added["data"]["id"].as_str().unwrap().to_string();
+    let dest = dir.path().join("existing.txt");
+    fs::write(&dest, b"do not replace me").unwrap();
+
+    let refused = dispatch(
+        &vault,
+        "attachments.export",
+        &json!({"id": att_id, "dest": dest}),
+    );
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"]["code"], "conflict");
+    assert_eq!(fs::read(&dest).unwrap(), b"do not replace me");
+
+    let overwritten = dispatch(
+        &vault,
+        "attachments.export",
+        &json!({"id": att_id, "dest": dest, "overwrite": true}),
+    );
+    assert_eq!(overwritten["ok"], true, "{overwritten}");
+    assert_eq!(fs::read(&dest).unwrap(), b"fresh attachment bytes");
+
+    let missing = dispatch(
+        &vault,
+        "attachments.export",
+        &json!({"id": "missing", "dest": dest}),
+    );
+    assert_eq!(missing["ok"], false);
+    assert_eq!(fs::read(&dest).unwrap(), b"fresh attachment bytes");
+
+    let leftover_temps: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(leftover_temps.is_empty(), "temporary export files leaked");
+}
+
+#[test]
+fn stateless_utility_operations_work_through_both_dispatchers() {
+    let dir = TempDir::new().unwrap();
+    let cache = dir.path().join("cache");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("import_stale"), b"abc").unwrap();
+    fs::write(cache.join("keep.txt"), b"keep").unwrap();
+    let vault = Arc::new(open_vault(dir.path()));
+
+    let settings = dispatch(
+        &vault,
+        "settings.normalize",
+        &json!({"theme": " SYSTEM ", "haptics": false, "unknown": 1}),
+    );
+    assert_eq!(settings["ok"], true, "{settings}");
+    assert_eq!(settings["data"]["theme"], "system");
+    assert_eq!(settings["data"]["haptics"], false);
+    assert_eq!(settings["data"]["privacy_mode"], true);
+
+    let sanitized = dispatch(
+        &vault,
+        "util.sanitize_filename",
+        &json!({"filename": "../../My Report (final).pdf"}),
+    );
+    assert_eq!(sanitized["ok"], true, "{sanitized}");
+    assert_eq!(sanitized["data"]["filename"], "My_Report__final_.pdf");
+
+    let cleanup = dispatch(
+        &vault,
+        "cache.cleanup",
+        &json!({"cache_dir": cache, "max_age_ms": 86400000, "all": false}),
+    );
+    assert_eq!(cleanup["ok"], true, "{cleanup}");
+    assert!(!cache.join("import_stale").exists());
+    assert!(cache.join("keep.txt").exists());
+
+    let status = secretvault_core::util::dispatch(
+        "mcp.service_status",
+        &json!({
+            "native": {"ok": true, "data": {"running": false, "port": 8765}},
+            "enabled": true,
+            "boot_recovery": false,
+            "last_error": ""
+        }),
+    );
+    assert_eq!(status["ok"], true, "{status}");
+    assert_eq!(status["data"]["running"], false);
+    assert_eq!(status["data"]["port"], 0);
+    assert!(status["data"]["note"]
+        .as_str()
+        .unwrap()
+        .contains("starting or was stopped"));
+
+    let update = dispatch(
+        &vault,
+        "updates.evaluate",
+        &json!({
+            "current_version": "0.2.0",
+            "releases_json": r#"[{"tag_name":"v0.3.0","name":"SecretVault v0.3.0","draft":false,"prerelease":false,"published_at":"2027-01-01T00:00:00Z","assets":[{"name":"SecretVault-0.3.0-arm64-release.apk","browser_download_url":"https://github.com/beyondreasonn/SecretVault/releases/download/v0.3.0/SecretVault-0.3.0-arm64-release.apk","size":42}]}]"#
+        }),
+    );
+    assert_eq!(update["ok"], true, "{update}");
+    assert_eq!(update["data"]["update_available"], true);
+    assert_eq!(update["data"]["latest_version"], "0.3.0");
+    assert_eq!(
+        update["data"]["apk_name"],
+        "SecretVault-0.3.0-arm64-release.apk"
+    );
+
+    let op = secretvault_core::util::dispatch(
+        "util.operation_id",
+        &json!({"prefix": "file capture/../"}),
+    );
+    let id = op["data"]["id"].as_str().unwrap();
+    assert!(id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'));
 }

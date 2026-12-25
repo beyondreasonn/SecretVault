@@ -18,6 +18,8 @@ use crate::vault::Vault;
 
 const HTTP_WORKERS: usize = 4;
 const HTTP_QUEUE: usize = 16;
+const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PROBE_RESPONSE_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 struct ServerConfig {
@@ -59,14 +61,14 @@ impl Vault {
         requested_port: u16,
         allow_lan: bool,
     ) -> Result<McpServerStatus> {
-        {
-            let guard = self
-                .http_server
-                .lock()
-                .map_err(|_| SvError::storage("server lock poisoned"))?;
-            if let Some(h) = guard.as_ref() {
-                return Ok(self.http_status_with(Some(h)));
-            }
+        // Hold the server slot lock across bind/spawn/store so two concurrent
+        // starts cannot both bind listeners and leak the overwritten handle.
+        let mut server_guard = self
+            .http_server
+            .lock()
+            .map_err(|_| SvError::storage("server lock poisoned"))?;
+        if let Some(h) = server_guard.as_ref() {
+            return Ok(self.http_status_with(Some(h)));
         }
         let bind_addr = if allow_lan {
             format!("0.0.0.0:{requested_port}")
@@ -87,7 +89,7 @@ impl Vault {
             let vault = Arc::clone(self);
             let rx = Arc::clone(&receiver);
             let stop_worker = Arc::clone(&stop);
-            let join = std::thread::Builder::new()
+            match std::thread::Builder::new()
                 .name(format!("secretvault-mcp-worker-{idx}"))
                 .spawn(move || loop {
                     if stop_worker.load(Ordering::SeqCst) {
@@ -104,14 +106,22 @@ impl Vault {
                         Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
-                })
-                .map_err(SvError::io)?;
-            workers.push(join);
+                }) {
+                Ok(join) => workers.push(join),
+                Err(e) => {
+                    stop.store(true, Ordering::SeqCst);
+                    drop(sender);
+                    for j in workers.drain(..) {
+                        let _ = j.join();
+                    }
+                    return Err(SvError::io(e));
+                }
+            }
         }
 
         let stop_thread = Arc::clone(&stop);
         let accept_sender = sender.clone();
-        let join = std::thread::Builder::new()
+        let join = match std::thread::Builder::new()
             .name("secretvault-mcp-accept".into())
             .spawn(move || {
                 while !stop_thread.load(Ordering::SeqCst) {
@@ -134,8 +144,17 @@ impl Vault {
                         Err(_) => std::thread::sleep(Duration::from_millis(35)),
                     }
                 }
-            })
-            .map_err(SvError::io)?;
+            }) {
+            Ok(join) => join,
+            Err(e) => {
+                stop.store(true, Ordering::SeqCst);
+                drop(sender);
+                for j in workers.drain(..) {
+                    let _ = j.join();
+                }
+                return Err(SvError::io(e));
+            }
+        };
 
         let handle = HttpServerHandle {
             port,
@@ -151,13 +170,9 @@ impl Vault {
             accept_join: Some(join),
             workers,
         };
-        let mut guard = self
-            .http_server
-            .lock()
-            .map_err(|_| SvError::storage("server lock poisoned"))?;
-        *guard = Some(handle);
-        drop(guard);
-        self.audit_conn(
+        *server_guard = Some(handle);
+        drop(server_guard);
+        if let Err(e) = self.audit_conn(
             &self.conn.lock().unwrap_or_else(|e| e.into_inner()),
             "user",
             "mcp.server.start",
@@ -167,15 +182,15 @@ impl Vault {
                 "port={port};mode={}",
                 if allow_lan { "lan" } else { "loopback" }
             ),
-        )?;
-        let status = {
-            let guard = self
-                .http_server
-                .lock()
-                .map_err(|_| SvError::storage("server lock poisoned"))?;
-            self.http_status_with(guard.as_ref())
-        };
-        Ok(status)
+        ) {
+            let _ = self.stop_http_server();
+            return Err(e);
+        }
+        let guard = self
+            .http_server
+            .lock()
+            .map_err(|_| SvError::storage("server lock poisoned"))?;
+        Ok(self.http_status_with(guard.as_ref()))
     }
 
     pub fn stop_http_server(&self) -> Result<McpServerStatus> {
@@ -283,8 +298,7 @@ pub fn probe_local_mcp(port: u16, token: Option<&str>) -> Result<serde_json::Val
     stream
         .write_all(health_req.as_bytes())
         .map_err(SvError::io)?;
-    let mut health_resp = Vec::new();
-    let _ = stream.read_to_end(&mut health_resp);
+    let health_resp = read_http_response_capped(&mut stream);
     let health_text = String::from_utf8_lossy(&health_resp);
     let health_status = parse_http_status(&health_text);
     if health_status != Some(200) {
@@ -320,8 +334,7 @@ pub fn probe_local_mcp(port: u16, token: Option<&str>) -> Result<serde_json::Val
     let _ = auth_stream.set_read_timeout(Some(timeout));
     let _ = auth_stream.set_write_timeout(Some(timeout));
     auth_stream.write_all(req.as_bytes()).map_err(SvError::io)?;
-    let mut auth_resp = Vec::new();
-    let _ = auth_stream.read_to_end(&mut auth_resp);
+    let auth_resp = read_http_response_capped(&mut auth_stream);
     let auth_text = String::from_utf8_lossy(&auth_resp);
     let auth_status = parse_http_status(&auth_text).unwrap_or(0);
     let auth_ok = auth_status == 200 && auth_text.contains("\"result\"");
@@ -341,6 +354,12 @@ pub fn probe_local_mcp(port: u16, token: Option<&str>) -> Result<serde_json::Val
         "token_tested": true,
         "message": message
     }))
+}
+
+fn read_http_response_capped(stream: &mut TcpStream) -> Vec<u8> {
+    let mut out = Vec::new();
+    let _ = stream.take(MAX_PROBE_RESPONSE_BYTES).read_to_end(&mut out);
+    out
 }
 
 fn parse_http_status(response: &str) -> Option<u16> {
@@ -619,6 +638,14 @@ fn handle_connection(vault: &Vault, mut stream: TcpStream, config: ServerConfig)
             )
         }
     };
+    if content_length > MAX_HTTP_BODY_BYTES {
+        return respond(
+            &mut stream,
+            413,
+            "application/json",
+            br#"{"error":"request body too large"}"#,
+        );
+    }
     let content_type_ok = headers
         .get("content-type")
         .map(|ct| {

@@ -6,7 +6,7 @@ SecretVault project packages are **unencrypted ZIP archives** with a documented 
 |---|---|
 | Format identifier | `secretvault-project-package` |
 | Current format version | `1` |
-| Application version | `0.1.0` (informational; stored in the manifest) |
+| Application version | `0.2.0` (informational; stored in the manifest) |
 | Archive type | Standard ZIP (`deflate` or stored), no encryption or ZIP64-specific extensions required |
 | Owner / implementation | Rust `secretvault-core::packages` |
 | Live vault schema | SQLite schema **v6** (independent of package format version) |
@@ -61,7 +61,7 @@ Example (matching the current serializer):
   "format_version": 1,
   "package_id": "pkg_6f0e...",
   "project_id": "proj_01...",
-  "app_version": "0.1.0",
+  "app_version": "0.2.0",
   "exported_at": 1798000000000,
   "counts": {
     "memories": 12,
@@ -272,4 +272,4 @@ Rust builds the export under a read snapshot of the project:
 
 ## 10. Practical limits and verification
 
-The package format is covered by Rust integration tests in `rust/crates/secretvault-core/tests/integration.rs` (15 core unit + 41 integration + 1 JNI unit tests overall): full project roundtrip (memories, folders, attachments, relationships, graph preferences, isolation, edit/re-export), empty projects, minimal older/minimal v1 packages with missing optional fields, generic ZIP import (Markdown/wiki links/images/unsupported files/OS metadata), malicious archives (traversal, absolute path, symlink, duplicate entry), future format rejection, tampered checksum rejection, imported packages with colliding project/memory/entity IDs opening a unique-node graph, large streaming attachments/backup/package rollback and cancellation, long fields without arbitrary truncation, and dense graph totals. The Android import/export UI compiles in the release build; real-device document-picker/save interactions, large-file staging, cancellation UX and low-RAM behavior have not been physically exercised in this environment (see [PERFORMANCE.md](PERFORMANCE.md) and [RELEASE_GUIDE.md](RELEASE_GUIDE.md)).
+The package format is covered by Rust integration tests in `rust/crates/secretvault-core/tests/integration.rs` (27 core unit + 43 integration + 1 JNI unit tests overall): full project roundtrip (memories, folders, attachments, relationships, graph preferences, isolation, edit/re-export), empty projects, minimal older/minimal v1 packages with missing optional fields, generic ZIP import (Markdown/wiki links/images/unsupported files/OS metadata), malicious archives (traversal, absolute path, symlink, duplicate entry), future format rejection, tampered checksum rejection, imported packages with colliding project/memory/entity IDs opening a unique-node graph, large streaming attachments/backup/package rollback and cancellation, long fields without arbitrary truncation, and dense graph totals. The Android import/export UI compiles in the release build; real-device document-picker/save interactions, large-file staging, cancellation UX and low-RAM behavior have not been physically exercised in this environment (see [PERFORMANCE.md](PERFORMANCE.md) and [RELEASE_GUIDE.md](RELEASE_GUIDE.md)).

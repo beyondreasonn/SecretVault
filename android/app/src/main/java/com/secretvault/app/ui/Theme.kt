@@ -21,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -31,65 +30,51 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.secretvault.app.R
 
-// Cosmic violet palette derived from the 17-screen visual reference. Violet is
-// the brand and action colour; mint / amber / rose / cyan carry state meaning.
-val Violet = Color(0xFF8B5CF6)
-val VioletBright = Color(0xFFC4A7FF)
-val VioletDeep = Color(0xFF5B2BD9)
-val VioletPink = Color(0xFFC084FC)
-val Mint = Color(0xFF4ADEA0)
-val Amber = Color(0xFFF7B955)
-val Rose = Color(0xFFFB7185)
-val Cyan = Color(0xFF5AD8F5)
-val Gold = Color(0xFFF8C45B)
+// Minimalist dark palette with a restrained violet accent. State colours stay
+// muted and purposeful rather than neon; surfaces are flat with hairline borders.
+val Violet = Color(0xFF8B7CF6)
+val VioletBright = Color(0xFFC7BFFF)
+val VioletDeep = Color(0xFF5B4BD6)
+val VioletPink = Color(0xFFB794F6)
+val Mint = Color(0xFF5BD6A2)
+val Amber = Color(0xFFE8B15C)
+val Rose = Color(0xFFF07A8A)
+val Cyan = Color(0xFF63C5DA)
+val Gold = Color(0xFFE8C36A)
 
-val Ink = Color(0xFF07050E)
-val InkSurface = Color(0xFF0D091A)
-val InkCard = Color(0xFF151026)
-val InkCardHigh = Color(0xFF1D1536)
-val InkOutline = Color(0xFF3C2A66)
-val InkOutlineSoft = Color(0xFF281D47)
-val InkText = Color(0xFFF7F3FF)
-val InkMuted = Color(0xFFA79BC7)
+val Ink = Color(0xFF0A0A0E)
+val InkSurface = Color(0xFF101014)
+val InkCard = Color(0xFF17171D)
+val InkCardHigh = Color(0xFF1E1E26)
+val InkOutline = Color(0xFF34343F)
+val InkOutlineSoft = Color(0xFF23232C)
+val InkText = Color(0xFFF4F2F8)
+val InkMuted = Color(0xFF9B98A8)
 
-// Colourful rounded icon tiles used for folders, documents, projects and nav.
-val TileOrange = Color(0xFFFF9F5A)
-val TileBlue = Color(0xFF4EA8FF)
-val TileYellow = Color(0xFFFFD166)
-val TileCyan = Color(0xFF38D6E8)
-val TileMint = Color(0xFF4ADEA0)
-val TilePurple = Color(0xFFA66BFF)
-val TilePink = Color(0xFFF472B6)
-val TileIndigo = Color(0xFF7C83FF)
+// Muted icon accents used for folders, documents, projects and navigation.
+val TileOrange = Color(0xFFE39A63)
+val TileBlue = Color(0xFF6FA6E8)
+val TileYellow = Color(0xFFDFC069)
+val TileCyan = Color(0xFF63C5DA)
+val TileMint = Color(0xFF5BD6A2)
+val TilePurple = Color(0xFF9F8CF5)
+val TilePink = Color(0xFFDD8BB5)
+val TileIndigo = Color(0xFF838CE8)
 
 object SvPalette {
     val folderTones = listOf(TileYellow, TileBlue, TileOrange, TileCyan, TileCyan, TileOrange, TileMint, TilePink, TileBlue, TilePurple, TileYellow)
     val allTones = listOf(TilePurple, TileBlue, TileCyan, TileMint, TileYellow, TileOrange, TilePink, TileIndigo)
 }
 
-object SvGradients {
-    val primary = listOf(Color(0xFFA66BFF), Color(0xFF6D3DF5))
-    val primaryBrush = Brush.horizontalGradient(primary)
-    val primaryDiagonal = Brush.linearGradient(listOf(Color(0xFFB27CFF), Color(0xFF6D3DF5)))
-    val pinkViolet = Brush.horizontalGradient(listOf(Color(0xFFD08CFF), Color(0xFFA66BFF)))
-    val card = Brush.linearGradient(listOf(Color(0xFF1B1334), Color(0xFF110B21)))
-    val hero = Brush.linearGradient(listOf(Color(0xFF2A1B55), Color(0xFF160F2C)))
-    val mint = Brush.horizontalGradient(listOf(Color(0xFF56E3A8), Color(0xFF2FBF87)))
-    val cyan = Brush.horizontalGradient(listOf(Color(0xFF6FE4FA), Color(0xFF3BA8F5)))
-    val amber = Brush.horizontalGradient(listOf(Color(0xFFFFCC6B), Color(0xFFF59E42)))
-    val rose = Brush.horizontalGradient(listOf(Color(0xFFFF8AA0), Color(0xFFEF5A78)))
-    val darkBlue = Brush.linearGradient(listOf(Color(0xFF182448), Color(0xFF0F1830)))
-}
-
 private val DarkColors = darkColorScheme(
     primary = Violet,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF2A1D52),
+    onPrimary = Color(0xFF0D0B17),
+    primaryContainer = Color(0xFF262040),
     onPrimaryContainer = VioletBright,
     secondary = VioletPink,
-    onSecondary = Color(0xFF1B102F),
-    secondaryContainer = Color(0xFF281A48),
-    onSecondaryContainer = Color(0xFFEEE4FF),
+    onSecondary = Color(0xFF17111F),
+    secondaryContainer = Color(0xFF242033),
+    onSecondaryContainer = Color(0xFFEAE4F5),
     tertiary = Cyan,
     background = Ink,
     onBackground = InkText,
@@ -100,7 +85,7 @@ private val DarkColors = darkColorScheme(
     outline = InkOutline,
     outlineVariant = InkOutlineSoft,
     error = Rose,
-    onError = Color(0xFF260A11),
+    onError = Color(0xFF22090D),
     surfaceContainer = InkCard,
     surfaceContainerHigh = InkCardHigh,
     surfaceContainerLow = InkSurface,
@@ -108,28 +93,28 @@ private val DarkColors = darkColorScheme(
 )
 
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF6A43E8),
+    primary = Color(0xFF6250D9),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFEDE5FF),
-    onPrimaryContainer = Color(0xFF2B1467),
-    secondary = Color(0xFF8B4FE8),
+    primaryContainer = Color(0xFFECE8FB),
+    onPrimaryContainer = Color(0xFF241A5C),
+    secondary = Color(0xFF7A5FBF),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFF3EAFE),
-    onSecondaryContainer = Color(0xFF2B1467),
-    tertiary = Color(0xFF147C93),
-    background = Color(0xFFF7F4FD),
-    onBackground = Color(0xFF1A132B),
+    secondaryContainer = Color(0xFFF0ECF8),
+    onSecondaryContainer = Color(0xFF241A5C),
+    tertiary = Color(0xFF2E7F92),
+    background = Color(0xFFF6F5FA),
+    onBackground = Color(0xFF15131D),
     surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF1A132B),
+    onSurface = Color(0xFF15131D),
     surfaceVariant = Color(0xFFFFFFFF),
-    onSurfaceVariant = Color(0xFF675C7D),
-    outline = Color(0xFFD9D0EA),
-    outlineVariant = Color(0xFFEAE3F5),
-    error = Color(0xFFC22D4A),
+    onSurfaceVariant = Color(0xFF656170),
+    outline = Color(0xFFD9D6E2),
+    outlineVariant = Color(0xFFE8E6EF),
+    error = Color(0xFFB83A4C),
     onError = Color.White,
     surfaceContainer = Color(0xFFFFFFFF),
-    surfaceContainerHigh = Color(0xFFF2EDFA),
-    surfaceContainerLow = Color(0xFFFBF9FE),
+    surfaceContainerHigh = Color(0xFFF1EFF7),
+    surfaceContainerLow = Color(0xFFFAF9FD),
     surfaceContainerLowest = Color.White,
 )
 
@@ -159,11 +144,11 @@ object SvSpacing {
 /** Corner radii: rounded reference cards, rows and fully rounded pills. */
 object SvRadius {
     val chip = 50.dp
-    val tile = 15.dp
-    val control = 18.dp
-    val card = 22.dp
-    val pane = 26.dp
-    val sheet = 30.dp
+    val tile = 12.dp
+    val control = 14.dp
+    val card = 16.dp
+    val pane = 20.dp
+    val sheet = 24.dp
 }
 
 /** Semantic palette roles, documented in docs/DESIGN_SYSTEM.md. */
@@ -279,11 +264,11 @@ private val SvTypography = Typography(
 )
 
 private val SvShapes = Shapes(
-    extraSmall = RoundedCornerShape(10.dp),
-    small = RoundedCornerShape(14.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(22.dp),
 )
 
 @Composable

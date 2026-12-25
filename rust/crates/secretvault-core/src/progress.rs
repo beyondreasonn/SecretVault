@@ -135,18 +135,27 @@ impl OperationRegistry {
                 ));
             }
         }
-        // Keep the registry bounded but large enough for recent history.
+        // Keep the registry bounded. Evict the oldest finished operations
+        // first; refuse new work only when every slot is genuinely running.
         if ops.len() >= MAX_OPERATION_HISTORY {
-            let finished: Vec<String> = ops
+            let mut finished: Vec<(i64, String)> = ops
                 .iter()
-                .filter(|(_, s)| s.snapshot().status != "running")
-                .map(|(k, _)| k.clone())
+                .filter_map(|(key, state)| {
+                    let info = state.snapshot();
+                    (info.status != "running").then_some((info.started_at, key.clone()))
+                })
                 .collect();
-            for key in finished
-                .into_iter()
-                .take(ops.len() - MAX_OPERATION_HISTORY + 8)
-            {
+            finished.sort_by_key(|(started_at, _)| *started_at);
+            for (_, key) in finished {
                 ops.remove(&key);
+                if ops.len() < MAX_OPERATION_HISTORY {
+                    break;
+                }
+            }
+            if ops.len() >= MAX_OPERATION_HISTORY {
+                return Err(SvError::conflict(
+                    "too many operations are currently running; wait for one to finish",
+                ));
             }
         }
         let now = now_ms();

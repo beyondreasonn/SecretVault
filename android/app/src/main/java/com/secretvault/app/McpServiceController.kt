@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import com.secretvault.app.core.NativeBridge
+import com.secretvault.app.data.NativeUtil
 import org.json.JSONObject
 
 /** Small state/prefs controller shared by screens, notification actions and boot recovery. */
@@ -57,9 +58,9 @@ object McpServiceController {
     }
 
     /**
-     * Combines the live JNI service handle with persisted state. A stale
-     * "enabled" flag from a killed process is shown as stopped with an honest
-     * note instead of claiming the server is running.
+     * Combines the live JNI service handle with persisted state through the
+     * Rust status composer so a stale "enabled" flag never claims the server
+     * is running and the honest note text lives in one place.
      */
     fun status(context: Context): JSONObject {
         val p = prefs(context)
@@ -69,27 +70,27 @@ object McpServiceController {
         } catch (_: Throwable) {
             JSONObject()
         }
-        val data = native.optJSONObject("data")?.let { JSONObject(it.toString()) } ?: JSONObject()
-        val live = data.optBoolean("running", false)
-        val enabled = p.getBoolean("enabled", false)
-        data.put("running", live)
-        data.put("service_enabled", enabled)
-        data.put("boot_recovery", p.getBoolean("boot_recovery", false))
-        data.put("last_error", p.getString("last_error", "") ?: "")
-        if (!live) {
-            data.put("port", 0)
-            data.put("endpoint", "")
-            val lastError = p.getString("last_error", "") ?: ""
-            data.put(
-                "note",
-                when {
-                    lastError.isNotBlank() -> "Service could not start: $lastError"
-                    enabled -> "Service is starting or was stopped by Android. Open SecretVault and start it again."
-                    else -> "Background MCP service is stopped. AI clients cannot connect until it is started."
-                }
-            )
+        val args = JSONObject()
+            .put("native", native)
+            .put("enabled", p.getBoolean("enabled", false))
+            .put("boot_recovery", p.getBoolean("boot_recovery", false))
+            .put("last_error", p.getString("last_error", "") ?: "")
+        return try {
+            NativeUtil.call("mcp.service_status", args)
+        } catch (_: Throwable) {
+            JSONObject()
+                .put("running", false)
+                .put("port", 0)
+                .put("endpoint", "")
+                .put("active_clients", 0)
+                .put("mode", "loopback")
+                .put("bind_address", "")
+                .put("lan_enabled", false)
+                .put("service_enabled", p.getBoolean("enabled", false))
+                .put("boot_recovery", p.getBoolean("boot_recovery", false))
+                .put("last_error", p.getString("last_error", "") ?: "")
+                .put("note", "Background MCP service is stopped. AI clients cannot connect until it is started.")
         }
-        return data
     }
 
     fun shouldBoot(context: Context): Boolean {

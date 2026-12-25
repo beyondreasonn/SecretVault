@@ -16,6 +16,7 @@ pub mod packages;
 pub mod processing;
 pub mod progress;
 pub mod tokenize;
+pub mod util;
 pub mod vault;
 pub mod vault_clients;
 pub mod vault_memories;

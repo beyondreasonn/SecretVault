@@ -1,6 +1,6 @@
 //! Listing, hybrid/keyword/vector search, dashboard, and tag queries.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use rusqlite::types::Value as SqlValue;
@@ -11,6 +11,76 @@ use crate::models::*;
 use crate::now_ms;
 use crate::tokenize;
 use crate::vault::{contains_ci, RawMemory, Vault, MEMORY_SELECT, SEARCH_CACHE_BUDGET_BYTES};
+
+/// Lean search-scoring row. Candidate scans avoid encrypted bodies, document
+/// metadata, project joins and per-row attachment subqueries; only fields
+/// needed to score cached document features are selected from SQLite.
+struct SearchCandidate {
+    id: String,
+    updated_at: i64,
+    importance: f64,
+    fingerprint: u64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_fingerprint(
+    updated_at: i64,
+    revision: i64,
+    content_hash: &str,
+    title_enc_len: usize,
+    summary_enc_len: usize,
+    sensitivity: &str,
+) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut mix = |bytes: &[u8]| {
+        for b in bytes {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    mix(&updated_at.to_le_bytes());
+    mix(&revision.to_le_bytes());
+    mix(content_hash.as_bytes());
+    mix(&(title_enc_len as u64).to_le_bytes());
+    mix(&(summary_enc_len as u64).to_le_bytes());
+    mix(sensitivity.as_bytes());
+    h
+}
+
+#[inline]
+fn lexical_and_phrase(
+    q_set: &HashSet<String>,
+    q_norm: &str,
+    doc: &crate::vault::CachedDoc,
+) -> (f64, f64) {
+    let matched = q_set
+        .iter()
+        .filter(|t| doc.tokens.binary_search(t).is_ok())
+        .count();
+    let mut lexical = if q_set.is_empty() {
+        0.0
+    } else {
+        matched as f64 / q_set.len() as f64
+    };
+    let mut phrase_bonus: f64 = 0.0;
+    if doc.title_l == q_norm {
+        phrase_bonus += 0.5;
+    } else if doc.title_l.contains(q_norm) {
+        phrase_bonus += 0.35;
+    } else if doc.summary_l.contains(q_norm) {
+        phrase_bonus += 0.2;
+    } else if doc.content_l.contains(q_norm) {
+        phrase_bonus += 0.15;
+    }
+    lexical = (lexical
+        + if lexical > 0.0 {
+            phrase_bonus.min(0.4)
+        } else {
+            0.0
+        })
+    .clamp(0.0, 1.0);
+    (lexical, phrase_bonus)
+}
 
 impl Vault {
     pub(crate) fn list_memories_conn(
@@ -259,9 +329,12 @@ impl Vault {
         project_id: Option<&str>,
         token_hashes: &[String],
         use_token_filter: bool,
-    ) -> Result<Vec<RawMemory>> {
-        let mut sql = String::from(crate::vault::MEMORY_SELECT_LIGHT);
-        sql.push_str(" WHERE m.deleted_at IS NULL");
+    ) -> Result<Vec<SearchCandidate>> {
+        let mut sql = String::from(
+            "SELECT m.id,m.updated_at,m.importance,m.revision,m.content_hash,\
+             length(m.title_enc),length(m.summary_enc),m.sensitivity \
+             FROM memories m WHERE m.deleted_at IS NULL",
+        );
         let mut vals: Vec<SqlValue> = Vec::new();
         if !q.include_sensitive {
             sql.push_str(" AND m.sensitivity = 'normal'");
@@ -303,7 +376,30 @@ impl Vault {
         }
         sql.push_str(" ORDER BY m.updated_at DESC");
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(vals.iter()), RawMemory::from_row)?;
+        let rows = stmt.query_map(params_from_iter(vals.iter()), |r| {
+            let id: String = r.get(0)?;
+            let updated_at: i64 = r.get(1)?;
+            let importance: f64 = r.get(2)?;
+            let revision: i64 = r.get(3)?;
+            let content_hash: String = r.get(4)?;
+            let title_len: i64 = r.get(5)?;
+            let summary_len: i64 = r.get(6)?;
+            let sensitivity: String = r.get(7)?;
+            let fingerprint = search_fingerprint(
+                updated_at,
+                revision,
+                &content_hash,
+                title_len.max(0) as usize,
+                summary_len.max(0) as usize,
+                &sensitivity,
+            );
+            Ok(SearchCandidate {
+                id,
+                updated_at,
+                importance,
+                fingerprint,
+            })
+        })?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
@@ -312,20 +408,72 @@ impl Vault {
     }
 
     fn doc_fingerprint(raw: &RawMemory) -> u64 {
-        let mut h: u64 = 0xcbf29ce484222325;
-        let mut mix = |bytes: &[u8]| {
-            for b in bytes {
-                h ^= *b as u64;
-                h = h.wrapping_mul(0x100000001b3);
+        search_fingerprint(
+            raw.updated_at,
+            raw.revision,
+            &raw.content_hash,
+            raw.title_enc.chars().count(),
+            raw.summary_enc.chars().count(),
+            &raw.sensitivity,
+        )
+    }
+
+    fn build_doc_features(
+        &self,
+        conn: &Connection,
+        raw: &RawMemory,
+    ) -> Result<std::sync::Arc<crate::vault::CachedDoc>> {
+        let fingerprint = Self::doc_fingerprint(raw);
+        let title = self.dec(&raw.title_enc)?;
+        let summary = self.dec(&raw.summary_enc)?;
+        let content = self.dec(&raw.content_enc)?;
+        let tags = self.load_tags(conn, &raw.id)?;
+        let title_l = title.to_lowercase();
+        let summary_l = summary.to_lowercase();
+        let content_l = content.to_lowercase();
+        // Tokenize each field once; reuse the same token sequence for the
+        // lexical set and hashed vector instead of re-tokenizing a joined copy.
+        let mut all_tokens = tokenize::tokens(&title);
+        all_tokens.extend(tokenize::tokens(&summary));
+        all_tokens.extend(tokenize::tokens(&content));
+        let mut token_set: HashSet<String> = all_tokens.iter().cloned().collect();
+        for tag in &tags {
+            for t in tokenize::tokens(tag) {
+                token_set.insert(t);
             }
-        };
-        mix(&raw.updated_at.to_le_bytes());
-        mix(&raw.revision.to_le_bytes());
-        mix(raw.content_hash.as_bytes());
-        mix(&raw.title_enc.len().to_le_bytes());
-        mix(&raw.summary_enc.len().to_le_bytes());
-        mix(&raw.sensitivity.len().to_le_bytes());
-        h
+        }
+        let mut tokens: Vec<String> = token_set.into_iter().collect();
+        tokens.sort_unstable();
+        let vector = tokenize::vectorize_tokens(&all_tokens);
+        let bytes = title.capacity()
+            + summary.capacity()
+            + content.capacity()
+            + title_l.capacity()
+            + summary_l.capacity()
+            + content_l.capacity()
+            + tags
+                .iter()
+                .map(|t| t.capacity() + std::mem::size_of::<String>())
+                .sum::<usize>()
+            + tokens
+                .iter()
+                .map(|t| t.capacity() + std::mem::size_of::<String>())
+                .sum::<usize>()
+            + vector.capacity() * std::mem::size_of::<f32>()
+            + std::mem::size_of::<crate::vault::CachedDoc>();
+        Ok(std::sync::Arc::new(crate::vault::CachedDoc {
+            fingerprint,
+            title,
+            summary,
+            content,
+            title_l,
+            summary_l,
+            content_l,
+            tags,
+            tokens,
+            vector,
+            bytes,
+        }))
     }
 
     pub(crate) fn doc_features(
@@ -354,59 +502,40 @@ impl Vault {
         } else {
             raw
         };
-        let title = self.dec(&raw.title_enc)?;
-        let summary = self.dec(&raw.summary_enc)?;
-        let content = self.dec(&raw.content_enc)?;
-        let tags = self.load_tags(conn, &raw.id)?;
-        let title_l = title.to_lowercase();
-        let summary_l = summary.to_lowercase();
-        let content_l = content.to_lowercase();
-        let mut token_set = HashSet::new();
-        for t in tokenize::tokens(&format!("{title} {summary} {}", tags.join(" "))) {
-            token_set.insert(t);
-        }
-        for t in tokenize::tokens(&content) {
-            token_set.insert(t);
-        }
-        let mut tokens: Vec<String> = token_set.into_iter().collect();
-        tokens.sort_unstable();
-        let vector_src = format!("{title} {summary} {content}");
-        let vector = tokenize::vectorize(&vector_src);
-        let bytes = title.capacity()
-            + summary.capacity()
-            + content.capacity()
-            + title_l.capacity()
-            + summary_l.capacity()
-            + content_l.capacity()
-            + tags
-                .iter()
-                .map(|t| t.capacity() + std::mem::size_of::<String>())
-                .sum::<usize>()
-            + tokens
-                .iter()
-                .map(|t| t.capacity() + std::mem::size_of::<String>())
-                .sum::<usize>()
-            + vector.capacity() * std::mem::size_of::<f32>()
-            + std::mem::size_of::<crate::vault::CachedDoc>();
-        let doc = std::sync::Arc::new(crate::vault::CachedDoc {
-            fingerprint,
-            title,
-            summary,
-            content,
-            title_l,
-            summary_l,
-            content_l,
-            tags,
-            tokens,
-            vector,
-            bytes,
-        });
+        let doc = self.build_doc_features(conn, raw)?;
         let mut cache = self
             .search_cache
             .lock()
             .map_err(|_| SvError::storage("search cache lock poisoned"))?;
         cache.insert(raw.id.clone(), doc.clone(), SEARCH_CACHE_BUDGET_BYTES);
         Ok(doc)
+    }
+
+    /// Fetches all search-result bodies in one SQL statement instead of one
+    /// prepared query per hit, preserving the caller's result order.
+    fn fetch_page_raws(&self, conn: &Connection, ids: &[String]) -> Result<Vec<RawMemory>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = vec!["?"; ids.len()].join(",");
+        let sql = format!("{MEMORY_SELECT} WHERE m.id IN ({placeholders})");
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(ids.iter()), RawMemory::from_row)?;
+        let mut by_id: HashMap<String, RawMemory> = HashMap::with_capacity(ids.len());
+        for row in rows {
+            let raw = row?;
+            if raw.deleted_at.is_none() {
+                by_id.insert(raw.id.clone(), raw);
+            }
+        }
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let raw = by_id
+                .remove(id)
+                .ok_or_else(|| SvError::not_found("memory"))?;
+            out.push(raw);
+        }
+        Ok(out)
     }
 
     fn summary_from_cached(
@@ -489,10 +618,6 @@ impl Vault {
             }
         }
         let q_tokens = tokenize::unique_tokens(&query_clean);
-        let q_token_hashes: Vec<String> = q_tokens
-            .iter()
-            .map(|t| self.crypto.blind_token(t))
-            .collect();
         let q_set: HashSet<String> = q_tokens.iter().cloned().collect();
         let q_vec = tokenize::vectorize(&query_clean);
         let q_norm = query_clean.to_lowercase();
@@ -501,15 +626,23 @@ impl Vault {
         // Keyword search can use the blind-token index as a prefilter; semantic
         // and hybrid scan every eligible memory so older records are never
         // silently excluded by a recent-window cap.
+        let q_token_hashes: Vec<String> = if mode == "keyword" {
+            q_tokens
+                .iter()
+                .map(|t| self.crypto.blind_token(t))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let use_token_filter = mode == "keyword" && !q_token_hashes.is_empty();
-        let raws = self.search_candidate_rows(
+        let candidates = self.search_candidate_rows(
             &conn,
             q,
             project_id.as_deref(),
             &q_token_hashes,
             use_token_filter,
         )?;
-        let total_candidates = raws.len();
+        let total_candidates = candidates.len();
         if let Some(op) = op {
             op.set_stage("scoring", "Scoring accessible memories");
             op.set_progress(0, total_candidates as u64);
@@ -520,78 +653,99 @@ impl Vault {
             score: f64,
             lexical: f64,
             vector: f64,
-            id: String,
-            updated_at: i64,
+            candidate_index: usize,
         }
-        let mut scored: Vec<Scored> = Vec::new();
-        for (candidate_index, raw) in raws.iter().enumerate() {
+        let mut scored: Vec<Scored> = Vec::with_capacity(candidates.len());
+        // Hold the cache lock for the whole candidate pass on this connection;
+        // document features are resolved or built one candidate at a time so
+        // oversized vaults cannot pin all decrypted memories in memory.
+        let mut cache = self
+            .search_cache
+            .lock()
+            .map_err(|_| SvError::storage("search cache lock poisoned"))?;
+        for (candidate_index, candidate) in candidates.iter().enumerate() {
             if let Some(op) = op {
                 if candidate_index % 8 == 0 {
                     op.check_cancel()?;
                 }
-                op.set_progress(candidate_index as u64, total_candidates as u64);
+                // Polling clients refresh at ~120 ms; writing the progress mutex
+                // on every candidate is unnecessary overhead on large scans.
+                if candidate_index % 16 == 0 {
+                    op.set_progress(candidate_index as u64, total_candidates as u64);
+                }
             }
-            let doc = self.doc_features(&conn, raw)?;
-            let matched = q_set
-                .iter()
-                .filter(|t| doc.tokens.binary_search(t).is_ok())
-                .count();
-            let mut lexical = if q_set.is_empty() {
-                0.0
-            } else {
-                matched as f64 / q_set.len() as f64
-            };
-            let mut phrase_bonus: f64 = 0.0;
-            if doc.title_l == q_norm {
-                phrase_bonus += 0.5;
-            } else if doc.title_l.contains(&q_norm) {
-                phrase_bonus += 0.35;
-            } else if doc.summary_l.contains(&q_norm) {
-                phrase_bonus += 0.2;
-            } else if doc.content_l.contains(&q_norm) {
-                phrase_bonus += 0.15;
-            }
-            lexical = (lexical
-                + if lexical > 0.0 {
-                    phrase_bonus.min(0.4)
-                } else {
-                    0.0
-                })
-            .clamp(0.0, 1.0);
-            let vector = tokenize::cosine(&q_vec, &doc.vector).clamp(0.0, 1.0) as f64;
-            let age_days = ((now - raw.updated_at).max(0) as f64) / 86_400_000.0;
-            let recency = 1.0 / (1.0 + age_days / 30.0);
-            let score = match mode {
-                "keyword" => lexical * 0.85 + recency * 0.08 + raw.importance * 0.07,
-                "semantic" => vector * 0.82 + recency * 0.1 + raw.importance * 0.08,
+            let doc = match cache.get(&candidate.id) {
+                Some(hit) if hit.fingerprint == candidate.fingerprint => hit,
                 _ => {
-                    lexical * 0.5
+                    let full = self.fetch_raw_memory(&conn, &candidate.id, false)?;
+                    let doc = self.build_doc_features(&conn, &full)?;
+                    cache.insert(candidate.id.clone(), doc.clone(), SEARCH_CACHE_BUDGET_BYTES);
+                    doc
+                }
+            };
+            let age_days = ((now - candidate.updated_at).max(0) as f64) / 86_400_000.0;
+            let recency = 1.0 / (1.0 + age_days / 30.0);
+            match mode {
+                "semantic" => {
+                    // Semantic scoring only depends on the vector. Lexical and
+                    // phrase fields are computed for the final page below.
+                    let vector = tokenize::cosine(&q_vec, &doc.vector).clamp(0.0, 1.0) as f64;
+                    if vector <= 0.001 {
+                        continue;
+                    }
+                    let score = vector * 0.82 + recency * 0.1 + candidate.importance * 0.08;
+                    if score <= 0.001 {
+                        continue;
+                    }
+                    scored.push(Scored {
+                        score,
+                        lexical: 0.0,
+                        vector,
+                        candidate_index,
+                    });
+                }
+                "keyword" => {
+                    let (lexical, _phrase_bonus) = lexical_and_phrase(&q_set, &q_norm, &doc);
+                    if lexical == 0.0 {
+                        continue;
+                    }
+                    let score = lexical * 0.85 + recency * 0.08 + candidate.importance * 0.07;
+                    if score <= 0.001 {
+                        continue;
+                    }
+                    // Keyword ranking ignores vector similarity; it is computed
+                    // for the returned page only.
+                    scored.push(Scored {
+                        score,
+                        lexical,
+                        vector: 0.0,
+                        candidate_index,
+                    });
+                }
+                _ => {
+                    let (lexical, phrase_bonus) = lexical_and_phrase(&q_set, &q_norm, &doc);
+                    let vector = tokenize::cosine(&q_vec, &doc.vector).clamp(0.0, 1.0) as f64;
+                    let score = lexical * 0.5
                         + vector * 0.32
                         + phrase_bonus.min(0.25)
                         + recency * 0.09
-                        + raw.importance * 0.09
+                        + candidate.importance * 0.09;
+                    if lexical == 0.0 && phrase_bonus == 0.0 && vector < 0.12 {
+                        continue;
+                    }
+                    if score <= 0.001 {
+                        continue;
+                    }
+                    scored.push(Scored {
+                        score,
+                        lexical,
+                        vector,
+                        candidate_index,
+                    });
                 }
-            };
-            if mode == "keyword" && lexical == 0.0 {
-                continue;
             }
-            if mode == "hybrid" && lexical == 0.0 && phrase_bonus == 0.0 && vector < 0.12 {
-                continue;
-            }
-            if mode == "semantic" && vector <= 0.001 {
-                continue;
-            }
-            if score <= 0.001 {
-                continue;
-            }
-            scored.push(Scored {
-                score,
-                lexical,
-                vector,
-                id: raw.id.clone(),
-                updated_at: raw.updated_at,
-            });
         }
+        drop(cache);
         if let Some(op) = op {
             op.set_progress(total_candidates as u64, total_candidates as u64);
             op.set_stage("ranking", "Ranking results");
@@ -601,15 +755,35 @@ impl Vault {
             b.score
                 .partial_cmp(&a.score)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| b.updated_at.cmp(&a.updated_at))
-                .then_with(|| a.id.cmp(&b.id))
+                .then_with(|| {
+                    candidates[b.candidate_index]
+                        .updated_at
+                        .cmp(&candidates[a.candidate_index].updated_at)
+                })
+                .then_with(|| {
+                    candidates[a.candidate_index]
+                        .id
+                        .cmp(&candidates[b.candidate_index].id)
+                })
         });
         let page: Vec<Scored> = scored.into_iter().skip(offset).take(limit).collect();
+        let page_ids: Vec<String> = page
+            .iter()
+            .map(|s| candidates[s.candidate_index].id.clone())
+            .collect();
+        let page_raws = self.fetch_page_raws(&conn, &page_ids)?;
 
         let mut hits: Vec<SearchHit> = Vec::with_capacity(page.len());
-        for s in page {
-            let raw = self.fetch_raw_memory(&conn, &s.id, false)?;
+        for (s, raw) in page.into_iter().zip(page_raws) {
             let doc = self.doc_features(&conn, &raw)?;
+            let (lexical_score, vector_score) = match mode {
+                "semantic" => (lexical_and_phrase(&q_set, &q_norm, &doc).0, s.vector),
+                "keyword" => (
+                    s.lexical,
+                    tokenize::cosine(&q_vec, &doc.vector).clamp(0.0, 1.0) as f64,
+                ),
+                _ => (s.lexical, s.vector),
+            };
             let snippet_src = if doc.content.trim().is_empty() {
                 &doc.summary
             } else {
@@ -629,8 +803,8 @@ impl Vault {
                 },
                 memory: summary_model,
                 score: s.score,
-                lexical_score: s.lexical,
-                vector_score: s.vector,
+                lexical_score,
+                vector_score,
                 snippet,
             });
         }

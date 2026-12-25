@@ -20,7 +20,7 @@ struct Cli {
 }
 
 fn usage() -> &'static str {
-    "SecretVault 0.1.0 — local-first encrypted memory vault
+    "SecretVault 0.2.0 — local-first encrypted memory vault
 
 USAGE:
   secretvault [--db PATH] [--attachments DIR] [--key HEX | --key-file PATH] <command> [options]

@@ -3,6 +3,7 @@ package com.secretvault.app.data
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.secretvault.app.BuildConfig
 import com.secretvault.app.McpServiceController
 import com.secretvault.app.core.NativeBridge
 import com.secretvault.app.core.VaultKeys
@@ -22,7 +23,6 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 
 class ApiException(val code: String, message: String) : Exception(message)
 
@@ -87,37 +87,66 @@ class VaultRepository(private val context: Context) {
     private val dbPath: String = File(rootDir, "vault.db").absolutePath
     private val attachmentsDir: String = File(rootDir, "attachments").apply { mkdirs() }.absolutePath
     private val cacheDir: File = File(context.cacheDir, "exported").apply { mkdirs() }
-    private val opCounter = AtomicLong(0)
 
     init {
         cleanupStaleCache()
     }
 
+    /** Runs a stateless Rust utility without needing an open vault handle. */
+    private fun util(op: String, args: JSONObject = JSONObject()): JSONObject = NativeUtil.call(op, args)
+
     private fun cleanupStaleCache() {
         try {
-            val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
-            context.cacheDir.listFiles()?.forEach { entry ->
-                val expired = entry.lastModified() < cutoff
-                val tempName = entry.name.startsWith("import_") ||
-                    entry.name.startsWith("attach_") ||
-                    entry.name.startsWith("backup_") ||
-                    entry.name.startsWith("package_") ||
-                    entry.name.startsWith("export_") ||
-                    entry.name.startsWith("cancel_")
-                if (entry.isFile && (tempName || expired)) {
-                    entry.delete()
-                } else if (entry.isDirectory && entry.name == "exported") {
-                    entry.listFiles()?.forEach { f -> if (f.lastModified() < cutoff) f.delete() }
-                }
-            }
+            util(
+                "cache.cleanup",
+                JSONObject()
+                    .put("cache_dir", context.cacheDir.absolutePath)
+                    .put("max_age_ms", 24L * 60L * 60L * 1000L)
+                    .put("all", false),
+            )
         } catch (_: Exception) {
         }
     }
 
     /** Creates a fresh Rust-valid operation id for duplicate-operation prevention. */
-    fun newOperationId(prefix: String): String {
-        val safe = prefix.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40).ifBlank { "op" }
-        return "${safe}_${System.currentTimeMillis()}_${opCounter.incrementAndGet()}"
+    fun newOperationId(prefix: String): String =
+        util("util.operation_id", JSONObject().put("prefix", prefix)).optString("id")
+
+    /** Sanitizes a user-facing filename in Rust into one safe path segment. */
+    fun sanitizeFilename(raw: String, fallback: String = "file"): String =
+        util(
+            "util.sanitize_filename",
+            JSONObject().put("filename", raw).put("fallback", fallback),
+        ).optString("filename", fallback)
+
+    /** Reserves a fresh, not-yet-existing cache path through the Rust utility. */
+    fun newExportFile(
+        suggestedName: String,
+        fallback: String,
+        extension: String = "",
+        prefix: String = "export_",
+    ): File {
+        cacheDir.mkdirs()
+        val data = util(
+            "util.unique_export_path",
+            JSONObject()
+                .put("dir", cacheDir.absolutePath)
+                .put("suggested", suggestedName)
+                .put("fallback", fallback)
+                .put("prefix", prefix)
+                .put("extension", extension),
+        )
+        return File(data.getString("path"))
+    }
+
+    private fun tempCacheFile(prefix: String): File {
+        val data = util(
+            "util.temp_path",
+            JSONObject()
+                .put("dir", context.cacheDir.absolutePath)
+                .put("prefix", prefix),
+        )
+        return File(data.getString("path"))
     }
 
     /** Copies a stream with no arbitrary byte cap; callers can cancel via coroutine. */
@@ -168,7 +197,10 @@ class VaultRepository(private val context: Context) {
     }
 
     /** Returns a not-yet-existing marker path that Rust checks between package steps. */
-    fun newCancelMarker(): File = File(context.cacheDir, "cancel_${System.currentTimeMillis()}_${System.nanoTime()}")
+    fun newCancelMarker(): File = File(
+        util("util.cancel_marker", JSONObject().put("cache_dir", context.cacheDir.absolutePath))
+            .getString("path"),
+    )
     fun clearCancelMarker(marker: File?) { if (marker != null) runCatching { marker.delete() } }
     fun requestCancel(marker: File?) {
         if (marker != null) runCatching { marker.parentFile?.mkdirs(); marker.createNewFile() }
@@ -180,7 +212,7 @@ class VaultRepository(private val context: Context) {
     // process death when the native handle is gone.
     private val _locked = MutableStateFlow(!NativeBridge.nativeIsOpen())
     val locked: StateFlow<Boolean> = _locked
-    private val _version = MutableStateFlow("0.1.0")
+    private val _version = MutableStateFlow(BuildConfig.VERSION_NAME)
     val version: StateFlow<String> = _version
 
     val isInitialized: Boolean get() = VaultKeys.isInitialized(context)
@@ -201,9 +233,16 @@ class VaultRepository(private val context: Context) {
         val res = parseEnvelope(NativeBridge.nativeOpen(dbPath, attachmentsDir, key))
         if (!res.optBoolean("ok", false)) throw errorFrom(res)
         _locked.value = false
-        _version.value = res.optJSONObject("data")?.optString("version") ?: "0.1.0"
+        _version.value = res.optJSONObject("data")?.optString("version")
+            ?.takeIf { it.isNotBlank() } ?: BuildConfig.VERSION_NAME
         return res.optJSONObject("data") ?: JSONObject()
     }
+
+    /** Checks the public GitHub releases feed; parsing/comparison runs in Rust. */
+    suspend fun checkForUpdates(currentVersion: String = BuildConfig.VERSION_NAME): JSONObject =
+        withContext(Dispatchers.IO) {
+            UpdateChecker.check(currentVersion)
+        }
 
     fun lock() {
         NativeBridge.nativeClose()
@@ -222,7 +261,12 @@ class VaultRepository(private val context: Context) {
             rootDir.deleteRecursively()
             rootDir.mkdirs()
             File(attachmentsDir).mkdirs()
-            context.cacheDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+            runCatching {
+                util(
+                    "cache.cleanup",
+                    JSONObject().put("cache_dir", context.cacheDir.absolutePath).put("all", true),
+                )
+            }
             cacheDir.mkdirs()
             VaultKeys.reset(context)
             McpServiceController.reset(context)
@@ -391,7 +435,7 @@ class VaultRepository(private val context: Context) {
         onProgress: ((OperationProgress) -> Unit)? = null,
     ): File = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
-        val tmp = File(context.cacheDir, "${prefix}_${System.currentTimeMillis()}_${System.nanoTime()}")
+        val tmp = tempCacheFile(prefix)
         try {
             resolver.openInputStream(uri)?.use { input ->
                 tmp.outputStream().use { out ->
@@ -416,7 +460,7 @@ class VaultRepository(private val context: Context) {
         val name = queryDisplayName(uri) ?: "attachment"
         val mime = resolver.getType(uri) ?: "application/octet-stream"
         val opId = operationId ?: newOperationId("file_capture")
-        val tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}_${System.nanoTime()}")
+        val tmp = tempCacheFile("import")
         try {
             resolver.openInputStream(uri)?.use { input ->
                 tmp.outputStream().use { out ->
@@ -445,7 +489,7 @@ class VaultRepository(private val context: Context) {
         val name = queryDisplayName(uri) ?: "attachment"
         val mime = resolver.getType(uri) ?: "application/octet-stream"
         val opId = operationId ?: newOperationId("attachment_add")
-        val tmp = File(context.cacheDir, "attach_${System.currentTimeMillis()}_${System.nanoTime()}")
+        val tmp = tempCacheFile("attach")
         try {
             resolver.openInputStream(uri)?.use { input ->
                 tmp.outputStream().use { out ->
@@ -474,7 +518,7 @@ class VaultRepository(private val context: Context) {
     ): PackageInspection = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         val name = queryDisplayName(uri) ?: "package.zip"
-        val tmp = File(context.cacheDir, "package_inspect_${System.currentTimeMillis()}_${System.nanoTime()}")
+        val tmp = tempCacheFile("package_inspect")
         try {
             resolver.openInputStream(uri)?.use { input ->
                 tmp.outputStream().use { out ->
@@ -535,15 +579,7 @@ class VaultRepository(private val context: Context) {
         operationId: String? = null,
         onProgress: ((OperationProgress) -> Unit)? = null,
     ): File = withContext(Dispatchers.IO) {
-        val safe = suggestedName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "project" }
-        cacheDir.mkdirs()
-        var dest = File(cacheDir, "export_${System.currentTimeMillis()}_${safe}.zip")
-        var attempts = 0
-        while (dest.exists() && attempts < 20) {
-            attempts++
-            dest = File(cacheDir, "export_${System.currentTimeMillis()}_${attempts}_${safe}.zip")
-        }
-        if (dest.exists()) dest = File.createTempFile("export_", ".zip", cacheDir).also { it.delete() }
+        val dest = newExportFile(suggestedName, "project", ".zip", "export_")
         val opId = operationId ?: newOperationId("package_export")
         val args = JSONObject()
             .put("project_id", projectId)
@@ -554,7 +590,7 @@ class VaultRepository(private val context: Context) {
             callTracked("project_package.export", args, opId, onProgress)
             dest
         } catch (e: Exception) {
-            dest.delete()
+            if (e !is ApiException || e.code != "conflict") dest.delete()
             if (e is ApiException && e.code == "cancelled") {
                 throw ApiException("cancelled", "Export cancelled. No file was saved.")
             }
@@ -586,9 +622,7 @@ class VaultRepository(private val context: Context) {
         operationId: String? = null,
         onProgress: ((OperationProgress) -> Unit)? = null,
     ): File = withContext(Dispatchers.IO) {
-        val safe = filename.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "attachment" }
-        cacheDir.mkdirs()
-        val dest = File(cacheDir, "${System.currentTimeMillis()}_$safe")
+        val dest = newExportFile(filename, "attachment", "", "")
         val opId = operationId ?: newOperationId("attachment_export")
         try {
             callTracked(
@@ -599,7 +633,7 @@ class VaultRepository(private val context: Context) {
             )
             dest
         } catch (e: Exception) {
-            dest.delete()
+            if (e !is ApiException || e.code != "conflict") dest.delete()
             throw e
         }
     }

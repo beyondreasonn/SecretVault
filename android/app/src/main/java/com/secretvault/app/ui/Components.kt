@@ -14,7 +14,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -61,12 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
@@ -103,85 +97,13 @@ fun haptic(context: Context, kind: Int = 1) {
     }
 }
 
-private fun Modifier.cosmicBackdrop(dark: Boolean, base: Color, topGlow: Color, bottomGlow: Color): Modifier =
-    drawBehind {
-        drawRect(base)
-        val w = size.width
-        val h = size.height
-        if (dark) {
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(topGlow.copy(alpha = 0.42f), topGlow.copy(alpha = 0.14f), Color.Transparent),
-                    center = Offset(w * 0.12f, h * 0.04f),
-                    radius = w * 1.05f,
-                ),
-            )
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(bottomGlow.copy(alpha = 0.34f), bottomGlow.copy(alpha = 0.10f), Color.Transparent),
-                    center = Offset(w * 0.95f, h * 0.80f),
-                    radius = w * 0.95f,
-                ),
-            )
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0xFF4B2AA8).copy(alpha = 0.16f), Color.Transparent),
-                    center = Offset(w * 0.50f, h * 0.48f),
-                    radius = w * 0.75f,
-                ),
-            )
-            // Restrained static star dust. No animation loop.
-            val stars = listOf(
-                0.08f to 0.07f, 0.22f to 0.13f, 0.35f to 0.05f, 0.58f to 0.09f,
-                0.76f to 0.06f, 0.91f to 0.15f, 0.14f to 0.24f, 0.47f to 0.20f,
-                0.65f to 0.27f, 0.86f to 0.32f, 0.06f to 0.44f, 0.93f to 0.50f,
-                0.18f to 0.62f, 0.80f to 0.68f, 0.10f to 0.82f, 0.90f to 0.90f,
-            )
-            stars.forEachIndexed { index, (x, y) ->
-                drawCircle(
-                    color = Color.White.copy(alpha = if (index % 3 == 0) 0.24f else 0.12f),
-                    radius = if (index % 4 == 0) 1.5.dp.toPx() else 1.dp.toPx(),
-                    center = Offset(w * x, h * y),
-                )
-            }
-            drawRect(
-                brush = Brush.verticalGradient(
-                    listOf(Color.Transparent, Color(0xFF04030A).copy(alpha = 0.55f)),
-                    startY = h * 0.62f,
-                    endY = h,
-                ),
-            )
-        } else {
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(topGlow.copy(alpha = 0.20f), Color.Transparent),
-                    center = Offset(w * 0.1f, h * 0.05f),
-                    radius = w,
-                ),
-            )
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(bottomGlow.copy(alpha = 0.16f), Color.Transparent),
-                    center = Offset(w * 0.95f, h * 0.85f),
-                    radius = w * 0.9f,
-                ),
-            )
-        }
-    }
-
+/** Flat app background. Kept under its original name for call sites. */
 @Composable
 fun GradientBackground(content: @Composable () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val dark = colors.background.luminance() < 0.5f
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .cosmicBackdrop(
-                dark = dark,
-                base = colors.background,
-                topGlow = if (dark) Color(0xFF6D3DF5) else Violet,
-                bottomGlow = if (dark) Color(0xFF4A238F) else VioletPink,
-            ),
+            .background(MaterialTheme.colorScheme.background),
     ) { content() }
 }
 
@@ -194,23 +116,17 @@ fun GlassCard(
     content: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val dark = colors.background.luminance() < 0.5f
     val shape = RoundedCornerShape(SvRadius.card)
-    val start = when {
-        accent != null -> accent.copy(alpha = if (dark) 0.20f else 0.11f).compositeOver(colors.surfaceVariant)
-        dark -> Color(0xFF1C1336)
-        else -> colors.surfaceVariant
+    val surface = if (accent != null) {
+        accent.copy(alpha = 0.09f).compositeOver(colors.surfaceVariant)
+    } else {
+        colors.surfaceVariant
     }
-    val end = if (dark) Color(0xFF100B1F) else colors.surfaceContainerLow
-    val borderColor = when {
-        accent != null -> accent.copy(alpha = 0.42f)
-        dark -> Violet.copy(alpha = 0.22f)
-        else -> colors.outlineVariant
-    }
+    val borderColor = if (accent != null) accent.copy(alpha = 0.32f) else colors.outlineVariant
     val base = modifier
         .fillMaxWidth()
         .clip(shape)
-        .background(Brush.linearGradient(listOf(start, end)))
+        .background(surface)
         .border(1.dp, borderColor, shape)
     if (onClick != null) {
         val interaction = remember { MutableInteractionSource() }
@@ -235,14 +151,13 @@ fun GlassCard(
 @Composable
 fun GradientPillSurface(
     modifier: Modifier = Modifier,
-    brush: Brush = SvGradients.primaryBrush,
     shape: RoundedCornerShape = RoundedCornerShape(50),
     content: @Composable () -> Unit,
 ) {
     Box(
         modifier = modifier
             .clip(shape)
-            .background(brush),
+            .background(MaterialTheme.colorScheme.primary),
         contentAlignment = Alignment.Center,
     ) { content() }
 }
@@ -330,17 +245,16 @@ fun PrimaryButton(
     loading: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(50)
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(SvRadius.control)
     val interaction = remember { MutableInteractionSource() }
     val clickable = enabled && !loading
-    val brush = if (clickable) SvGradients.primaryBrush else SolidColor(MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
     Box(
         modifier = modifier
-            .heightIn(min = 52.dp)
-            .then(if (clickable) Modifier.shadow(10.dp, shape, ambientColor = Violet, spotColor = Violet) else Modifier)
+            .heightIn(min = 50.dp)
             .clip(shape)
-            .background(brush)
-            .border(1.dp, if (clickable) Color.White.copy(alpha = 0.18f) else Color.Transparent, shape)
+            .background(if (clickable) colors.primary else colors.surfaceContainerHigh)
+            .border(1.dp, if (clickable) Color.Transparent else colors.outlineVariant, shape)
             .svPressScale(enabled = clickable, interactionSource = interaction)
             .clickable(
                 interactionSource = interaction,
@@ -353,13 +267,13 @@ fun PrimaryButton(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
             if (loading) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.onPrimary)
                 Spacer(Modifier.width(8.dp))
             }
             Text(
                 text,
                 style = MaterialTheme.typography.labelLarge,
-                color = if (clickable) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (clickable) colors.onPrimary else colors.onSurfaceVariant,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
@@ -376,14 +290,14 @@ fun SecondaryButton(
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(50)
+    val shape = RoundedCornerShape(SvRadius.control)
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
-            .heightIn(min = 50.dp)
+            .heightIn(min = 48.dp)
             .clip(shape)
-            .background(colors.surfaceVariant.copy(alpha = if (enabled) 0.85f else 0.4f))
-            .border(1.dp, if (enabled) Violet.copy(alpha = 0.48f) else colors.outlineVariant, shape)
+            .background(if (enabled) colors.surfaceContainerHigh else colors.surfaceVariant.copy(alpha = 0.5f))
+            .border(1.dp, if (enabled) colors.outline else colors.outlineVariant, shape)
             .svPressScale(enabled = enabled, interactionSource = interaction)
             .clickable(
                 interactionSource = interaction,
@@ -447,15 +361,12 @@ fun SvFilterChip(text: String, selected: Boolean, color: Color = Violet, modifie
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(50)
     val interaction = remember { MutableInteractionSource() }
-    val selectedBrush = Brush.horizontalGradient(
-        listOf(color, color.copy(alpha = 0.78f).compositeOver(colors.surface))
-    )
     Box(
         modifier = modifier
             .heightIn(min = 44.dp)
             .clip(shape)
-            .background(if (selected) selectedBrush else SolidColor(colors.surfaceVariant.copy(alpha = 0.82f)))
-            .border(1.dp, if (selected) Color.White.copy(alpha = 0.20f) else colors.outline.copy(alpha = 0.55f), shape)
+            .background(if (selected) color else colors.surfaceVariant)
+            .border(1.dp, if (selected) color else colors.outlineVariant, shape)
             .svPressScale(interactionSource = interaction)
             .clickable(interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 9.dp),
@@ -464,7 +375,7 @@ fun SvFilterChip(text: String, selected: Boolean, color: Color = Violet, modifie
         Text(
             text,
             style = MaterialTheme.typography.labelLarge,
-            color = if (selected) Color.White else colors.onSurfaceVariant,
+            color = if (selected) onTintColor(color) else colors.onSurfaceVariant,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
@@ -489,11 +400,11 @@ fun IconTile(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(Brush.linearGradient(listOf(tint, tint.copy(alpha = 0.72f).compositeOver(Color(0xFF120B26)))))
-            .border(1.dp, Color.White.copy(alpha = 0.18f), shape),
+            .background(tint.copy(alpha = 0.14f))
+            .border(1.dp, tint.copy(alpha = 0.22f), shape),
         contentAlignment = Alignment.Center,
     ) {
-        SvIcon(icon, null, Modifier.size(iconSize), tint = onTintColor(tint))
+        SvIcon(icon, null, Modifier.size(iconSize), tint = tint)
     }
 }
 
@@ -599,7 +510,8 @@ fun EmptyState(
             modifier = Modifier
                 .size(68.dp)
                 .clip(CircleShape)
-                .background(Brush.radialGradient(listOf(Violet.copy(alpha = 0.36f), Color(0xFF1B1336)))),
+                .background(Violet.copy(alpha = 0.12f))
+                .border(1.dp, Violet.copy(alpha = 0.24f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             SvIcon(icon, null, Modifier.size(30.dp), tint = VioletBright)
@@ -807,8 +719,8 @@ fun SvTextField(
             focusedBorderColor = Violet,
             unfocusedBorderColor = colors.outline.copy(alpha = 0.65f),
             disabledBorderColor = colors.outlineVariant,
-            focusedContainerColor = colors.surfaceVariant.copy(alpha = 0.82f),
-            unfocusedContainerColor = colors.surfaceVariant.copy(alpha = 0.62f),
+            focusedContainerColor = colors.surfaceContainerHigh,
+            unfocusedContainerColor = colors.surfaceContainerHigh,
             disabledContainerColor = colors.surfaceVariant.copy(alpha = 0.35f),
             cursorColor = VioletBright,
             focusedLabelColor = VioletBright,
@@ -850,14 +762,14 @@ fun SvSearchField(
                 }
             }
         },
-        shape = RoundedCornerShape(50),
+        shape = RoundedCornerShape(SvRadius.control),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { onSearch() }),
         colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = Violet.copy(alpha = 0.8f),
-            unfocusedBorderColor = colors.outline.copy(alpha = 0.65f),
-            focusedContainerColor = colors.surfaceVariant.copy(alpha = 0.92f),
-            unfocusedContainerColor = colors.surfaceVariant.copy(alpha = 0.82f),
+            focusedBorderColor = Violet,
+            unfocusedBorderColor = colors.outline,
+            focusedContainerColor = colors.surfaceContainerHigh,
+            unfocusedContainerColor = colors.surfaceContainerHigh,
             cursorColor = VioletBright,
             focusedTextColor = colors.onSurface,
             unfocusedTextColor = colors.onSurface,
@@ -879,8 +791,8 @@ fun SvToggle(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Mod
             .width(48.dp)
             .height(28.dp)
             .clip(shape)
-            .background(if (checked) SvGradients.primaryBrush else SolidColor(MaterialTheme.colorScheme.surfaceVariant))
-            .border(1.dp, if (checked) Color.White.copy(alpha = 0.28f) else MaterialTheme.colorScheme.outline, shape)
+            .background(if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh)
+            .border(1.dp, if (checked) Color.Transparent else MaterialTheme.colorScheme.outline, shape)
             .minimumInteractiveComponentSize()
             .clickable { onCheckedChange(!checked) },
         contentAlignment = Alignment.CenterStart,
@@ -890,8 +802,7 @@ fun SvToggle(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Mod
                 .offset(x = thumbOffset)
                 .size(22.dp)
                 .clip(CircleShape)
-                .background(Color.White)
-                .border(1.dp, Color.Black.copy(alpha = 0.06f), CircleShape),
+                .background(if (checked) Color.White else MaterialTheme.colorScheme.onSurfaceVariant),
         )
     }
 }
@@ -1033,8 +944,8 @@ fun SegmentedToggle(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(50))
-            .background(colors.surfaceVariant.copy(alpha = 0.85f))
-            .border(1.dp, colors.outline.copy(alpha = 0.55f), RoundedCornerShape(50))
+            .background(colors.surfaceVariant)
+            .border(1.dp, colors.outlineVariant, RoundedCornerShape(50))
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -1045,7 +956,7 @@ fun SegmentedToggle(
                     .weight(1f)
                     .heightIn(min = 40.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(if (isSelected) SvGradients.primaryBrush else SolidColor(Color.Transparent))
+                    .background(if (isSelected) colors.primary else Color.Transparent)
                     .clickable { onSelect(option) }
                     .padding(horizontal = 16.dp, vertical = 9.dp),
                 contentAlignment = Alignment.Center,
@@ -1053,7 +964,7 @@ fun SegmentedToggle(
                 Text(
                     option,
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (isSelected) Color.White else colors.onSurfaceVariant,
+                    color = if (isSelected) colors.onPrimary else colors.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,

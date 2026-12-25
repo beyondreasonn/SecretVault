@@ -14,50 +14,75 @@
 - **Portable ZIP handling in Rust:** package export/import and generic ZIP ingestion live in Rust (`packages.rs`) using `zip` with only the `deflate-flate2-zlib-rs` feature. ZIP entries are validated from the central directory and streamed for every entry's size/CRC; entries are **never extracted to disk**. There are no arbitrary archive-size, entry-count, extracted-size, file-count, path/segment-length, memory/attachment/relationship/version count, override-count or note-link caps; limits are disk capacity, ZIP format constraints and the intentional 8 MiB preview extraction bound. Export streams directly to a temp archive, verifies it with the same scan/checksum path and atomically renames it; attachments are decrypted/verified/encrypted one at a time. Peak memory stays bounded by streaming buffers, but no on-device peak-RAM measurement was possible here.
 - **Token lifecycle in Rust:** tokens are `sv_` + 256 random bits. Only a SHA-256 hash and token prefix are stored; secrets are never logged or written to audit entries. Rotation atomically replaces the hash/prefix, clears last-used and returns a new secret once; revocation, bulk revocation and permanent deletion invalidate immediately; deletion also removes related rate-limit buckets. Android clears the one-time secret state and clipboard (when copied) on dismiss/dispose/revoke/rotate.
 - **Graph rendering budget:** Rust supplies layout coordinates, degrees, LOD metadata and bounded scene packets; four layouts (Force, Hierarchy, Radial, Clusters) are supported. Force layout uses spatial-grid neighborhood lookup (visiting only nearby cells per node per iteration) instead of scanning every grid cell and checks cancellation; colliding import IDs are resolved once before layout so node/layout keys stay unique. The Android canvas never receives the full graph: `graph.scene` packets are bounded by node/edge budgets and viewport/LOD sampling, and the accessible memory list is paged through `graph.nodes` (50 rows, automatic near-end load plus explicit **Load more memories**). Pan/zoom state lives in an isolated holder consumed by dedicated canvas/zoom composables so gesture recomposition does not rebuild the whole screen; viewport reloads are debounced 160 ms and quantized. Parsed scene models are bounded, colors/labels/related sets are derived on demand, the canvas caches Paint/objects and uses LOD/label thinning and low-cost straight/curved edges. Appearance settings open in a modal dialog; preferences/layouts are debounced and persisted in Rust per project/global scope; animation respects reduced motion. No device-side Compose profiler measurement was possible here.
-- **Search completeness with bounded LRU caching:** previous recency-window candidate caps were removed; older memories are included. The candidate scan selects lightweight metadata (no encrypted body) and loads/decrypts bodies only on cache miss, stops scanning after `offset + limit`, and folder-only views skip tag decryption. The derived-doc feature cache is a byte-bounded LRU (`12 MiB` per open vault, entries larger than the budget are not retained, least-recently-used documents evicted, updates invalidate immediately) so a global semantic scan cannot retain every decrypted memory on a low-RAM device. The derived-doc feature-cache hash no longer depends on ciphertext length.
+- **Search performance with bounded LRU caching:** previous recency-window candidate caps were removed; older memories are included. Search scans a lean `SearchCandidate` metadata query (no encrypted body, no project join or attachment subquery), stops after `offset + limit`, and fetches/decrypts bodies only for the returned page in one batched query (cache misses only). Scoring is mode-specific: semantic candidate scoring skips lexical/phrase work; keyword candidates skip vector work and vector computation runs only for the returned page; tokenization is reused once per document for token set + vector; progress mutex updates are throttled to every 16 candidates; query token hashes are computed only for keyword lexical work. The derived-doc feature cache uses shared `Arc<str>` keys/values and remains a byte-bounded LRU (`12 MiB` per open vault, entries larger than the budget are not retained, least-recently-used documents evicted, updates invalidate immediately) so a global semantic scan cannot retain every decrypted memory on a low-RAM device. The cache fingerprint does not depend on ciphertext length.
 - **UI lifecycle/cancellation:** `ActionRunner` cancels superseded work and suppresses stale results so rapid tab/screen switching cannot queue stale JNI work. Operations use unique operation IDs and Rust progress/cancel; legacy marker-file cancellation remains supported. Imports roll back and delete newly written attachment files on cancellation/error; exports delete their temp archive; screen disposal requests cancellation and startup cleanup removes stale temp files.
 - **Visual/asset budget:** five static Outfit subsets total **170,548 bytes (~167 KiB)** and 101 compact vector drawables total **78,362 bytes (~77 KiB)**; illustrations are Compose Canvas (no bitmap assets); launcher icon layers are vectors; static cosmic background/star field avoids animation loops.
-- **Startup:** Compose graph is in-process over a single JNI JSON dispatcher; Rust vault opens only on unlock; service starting is deferred to user action unless boot recovery was explicitly enabled. MCP connection-detail masking happens at render time and endpoint reveal is session-only.
+- **Startup and updates:** Compose graph is in-process over a single JNI JSON dispatcher; Rust vault opens only on unlock; service starting is deferred to user action unless boot recovery was explicitly enabled. MCP connection-detail masking happens at render time and endpoint reveal is session-only. The update check runs only on an explicit **Check for Updates** tap, with 8 s timeouts and a 512 KiB response cap; there is no background polling.
 
-## Host benchmark: current code snapshot
+## Controlled search A/B benchmark (host container, not a phone)
 
-Captured with the release CLI benchmark after the bounded graph-scene and bounded search-cache changes in the same **aarch64 Linux host container** (not an Android phone; shared-container noise applies, including one capture max outlier):
+The v0.2.0 search optimizations were measured against the v0.2.0 build before the search changes (same toolchain, same synthetic workload, same host) using 3 alternating runs per build:
+
+```bash
+# pre-optimization binary: /tmp/opencode/secretvault-v020-preopt
+# final binary: rust/target/release/secretvault
+benchmark --count 1200 --queries 60
+```
+
+Each run: 1,200 deterministic synthetic memories; 60 timed samples per local search mode (project-filtered `limit=10`), 15 samples per global mode; search cache warm after the first (cold) query. The table reports the **median of the 3 run-level p50 values** (raw runs: `/tmp/opencode/bench2-preopt-{1,2,3}.json`, `/tmp/opencode/bench2-final-{1,2,3}.json`):
+
+| Search mode (1,200 memories, host) | Pre-optimization median p50 | Final median p50 | Speedup (pre/final) |
+|---|---:|---:|---:|
+| Local keyword | 6.68 ms | 4.79 ms | **1.40× faster** |
+| Local semantic | 4.07 ms | 1.50 ms | **2.71× faster** |
+| Local hybrid | 4.07 ms | 2.05 ms | **1.99× faster** |
+| Global keyword | 20.56 ms | 12.20 ms | **1.69× faster** |
+| Global semantic | 11.90 ms | 3.08 ms | **3.86× faster** |
+| Global hybrid | 11.96 ms | 6.05 ms | **1.98× faster** |
+
+Search output equivalence was also checked against the pre-optimization binary across 8 keyword/semantic/hybrid queries (global and project-scoped): ordering, fields, snippets and scores matched within 1e-5 (only recency timestamps drifted between runs).
+
+**Limits:** these are **aarch64 Linux host-container** measurements, not Android phone results; the container is shared, so absolute values and run-to-run noise vary. They support the relative speedup claim for the Rust search path only; on-device latency, JNI/Compose frame time, battery and RAM were not measured because no device/emulator/display is available. Do not extrapolate the multipliers to every vault size or device.
+
+## Host benchmark: v0.2.0 final snapshot
+
+One final release-CLI snapshot after all v0.2.0 changes in the same **aarch64 Linux host container** (not an Android phone; shared-container noise applies). This is a single-run snapshot, not an A/B; the controlled search comparison is above.
 
 ```bash
 rust/target/release/secretvault benchmark --count 1200 --queries 60
 ```
 
-Workload: 1,200 synthetic deterministic memories with tags, projects and decision lines; 60 timed queries per search mode (local project-filtered `limit=10` and global, 15 samples each for global); 20 samples each for `folders.list`/`documents.list`; 10 samples each for project and global full-scope graph queries with no node cap; 3 package exports of the 300-memory `Alpha` project plus one import into a fresh target vault; 10 graph-preference save/get samples; a **26 MiB** streaming attachment add/export and encrypted backup export/import roundtrip; token create/list/rotate/revoke-all/delete operations. Search cache is warm after the first (cold) query. This is a **single host snapshot**, not a phone measurement or an optimization A/B.
+Workload: 1,200 synthetic deterministic memories with tags, projects and decision lines; 60 timed queries per local search mode and 15 per global mode; 20 samples each for `folders.list`/`documents.list`; 10 samples each for project and global full-scope graph queries with no node cap; 3 package exports of the 300-memory `Alpha` project plus one import into a fresh target vault; 10 graph-preference save/get samples; a **26 MiB** streaming attachment add/export and encrypted backup export/import roundtrip; token create/list/rotate/revoke-all/delete operations. Search cache is warm after the first (cold) query.
 
 | Metric (1,200 memories, host) | Result |
 |---|---:|
-| Memories / total storage | 1,200 memories; 46,302,515 bytes total (19,038,208 DB + 27,264,307 attachments); 38,585 bytes/memory |
-| Capture mean / p50 / p95 / max | 21.57 / 17.03 / 37.09 / 1,049.48 ms |
-| Indexing total (1,200 captures) | 25,882 ms |
-| Local search hybrid p50 / p95 (cold) | 3.56 / 4.08 ms (3.55 ms cold) |
-| Local search keyword p50 / p95 (cold) | 6.37 / 21.32 ms (19.94 ms cold) |
-| Local search semantic p50 / p95 (cold) | 3.59 / 4.08 ms (3.78 ms cold) |
-| Global search hybrid p50 / p95 (cold) | 10.61 / 11.24 ms (10.54 ms cold) |
-| Global search keyword p50 / p95 (cold) | 19.69 / 20.83 ms (20.84 ms cold) |
-| Global search semantic p50 / p95 (cold) | 10.56 / 10.80 ms (12.45 ms cold) |
-| `folders.list` p50 / p95 | 1.49 / 1.60 ms (1 item, 118-byte payload) |
-| `documents.list` (0 items) p50 / p95 | 0.78 / 0.84 ms (21-byte payload) |
-| Project graph (301 nodes, 1,194 edges, no cap) p50 / p95 | 18.89 / 43.89 ms (359,272-byte payload) |
-| Global graph (1,204 nodes, 4,776 edges, no cap) p50 / p95 | 52.77 / 75.22 ms (1,439,357-byte payload) |
-| Graph preferences get p50 / p95 | 0.055 / 0.081 ms |
-| Graph preferences save p50 / p95 | 0.188 / 0.750 ms |
-| Package export (300 memories, 132,675-byte ZIP) p50 / p95 (3 samples) | 101.56 / 103.00 ms |
-| Package import (same ZIP into fresh vault) | 265.22 ms |
-| Streaming 26 MiB attachment add / export | 375.52 / 410.06 ms roundtrip stages |
-| Streaming encrypted backup export / import (29,615,584-byte file, 27,262,976 attachment bytes) | 711.62 / 1,564.24 ms |
-| Tokens: create 10 total / list / rotate / revoke all / delete | 2.10 / 0.16 / 0.24 / 0.14 / 0.41 ms |
-| Database size | 19,038,208 bytes |
-| Peak RSS (`VmHWM` of benchmark process) | 40,288 KB |
+| Memories / total storage | 1,200 memories; 46,322,995 bytes total (19,058,688 DB + 27,264,307 attachments); 38,602 bytes/memory |
+| Capture mean / p50 / p95 / max | 19.03 / 17.75 / 39.52 / 78.98 ms |
+| Indexing total (1,200 captures) | 22,832 ms |
+| Local search hybrid p50 / p95 (cold) | 2.05 / 2.85 ms (2.84 ms cold) |
+| Local search keyword p50 / p95 (cold) | 4.81 / 5.80 ms (4.12 ms cold) |
+| Local search semantic p50 / p95 (cold) | 1.50 / 2.47 ms (1.69 ms cold) |
+| Global search hybrid p50 / p95 (cold) | 6.05 / 6.65 ms (5.62 ms cold) |
+| Global search keyword p50 / p95 (cold) | 12.20 / 13.45 ms (11.42 ms cold) |
+| Global search semantic p50 / p95 (cold) | 3.08 / 3.66 ms (4.18 ms cold) |
+| `folders.list` p50 / p95 | 1.60 / 1.82 ms (1 item, 118-byte payload) |
+| `documents.list` (0 items) p50 / p95 | 1.29 / 1.69 ms (21-byte payload) |
+| Project graph (301 nodes, 1,194 edges, no cap) p50 / p95 | 8.16 / 19.10 ms (359,103-byte payload) |
+| Global graph (1,204 nodes, 4,776 edges, no cap) p50 / p95 | 38.05 / 68.70 ms (1,439,178-byte payload) |
+| Graph preferences get p50 / p95 | 0.078 / 0.169 ms |
+| Graph preferences save p50 / p95 | 0.267 / 0.565 ms |
+| Package export (300 memories, 132,387-byte ZIP) p50 / p95 (3 samples) | 96.50 / 109.12 ms |
+| Package import (same ZIP into fresh vault) | 263.51 ms |
+| Streaming 26 MiB attachment add / export | 351.07 / 385.93 ms roundtrip stages |
+| Streaming encrypted backup export / import (29,615,584-byte file, 27,262,976 attachment bytes) | 631.43 / 1,531.12 ms |
+| Tokens: create 10 total / list / rotate / revoke all / delete | 2.46 / 0.16 / 0.29 / 0.17 / 0.24 ms |
+| Database size | 19,058,688 bytes |
+| Peak RSS (`VmHWM` of benchmark process) | 40,824 KB |
 
 Notes and limits:
 
 - These are **host** measurements in a shared container, **not Android phone measurements**. Absolute latency, RAM, battery, thermal behavior and UI/JNI startup time depend on device, Android version and state and were **not measured** here (no device/emulator/adb/display available).
-- The CLI benchmark uses full-scope legacy `graph` queries with no node cap (`include_sensitive=true` for the synthetic workload); the Android interactive graph now sends `include_sensitive=false`, `include_locked=false` and uses bounded `graph.scene`/`graph.nodes` (see the host scene probe above). Graph layout correctness, persisted positions, collision-safe imported IDs, bounded scene budgets, paging, cache invalidation, cancellation and increasing-dataset reloads are covered by Rust integration tests (`graph_scales_to_thousands_with_persisted_layout_and_low_overlap`, `graph_scene_filters_privacy_cache_invalidation_and_cancellation`, `graph_scene_stays_bounded_across_increasing_datasets_and_reloads`, `imported_package_colliding_ids_open_graph_with_unique_nodes`), not by on-device perceived smoothness. Timings are host snapshots; differences from earlier snapshots include container noise and are not a controlled A/B result, and no on-device measurement is claimed.
+- The CLI benchmark uses full-scope legacy `graph` queries with no node cap (`include_sensitive=true` for the synthetic workload); the Android interactive graph now sends `include_sensitive=false`, `include_locked=false` and uses bounded `graph.scene`/`graph.nodes` (see the host scene probe below). Graph layout correctness, persisted positions, collision-safe imported IDs, bounded scene budgets, paging, cache invalidation, cancellation and increasing-dataset reloads are covered by Rust integration tests (`graph_scales_to_thousands_with_persisted_layout_and_low_overlap`, `graph_scene_filters_privacy_cache_invalidation_and_cancellation`, `graph_scene_stays_bounded_across_increasing_datasets_and_reloads`, `imported_package_colliding_ids_open_graph_with_unique_nodes`), not by on-device perceived smoothness. Timings are host snapshots; differences from earlier snapshots include container noise and are not a controlled A/B result, and no on-device measurement is claimed.
 - The synthetic notes-only workload has no document-kind memories, so `documents.list` returns zero items. Package timings cover streaming JSON memories/relationships/preferences and attachment-free 300-memory project export/import; attachment streaming is covered by the separate 26 MiB streaming attachment/backup roundtrip and integration tests.
 - Peak RSS includes the benchmark's second vault used for package import and ZIP/token work; database size is consistent with schema v6 and the benchmark's 1,200 memories/attachments plus run-to-run variation. Do not extrapolate linear RAM from this to arbitrary vault sizes; streaming work is chunk-bounded but UI/Compose and SQLite page caches still consume device memory.
 - Token timings are local Rust API calls; Android Keystore wrapping and file-picker/save interactions are platform work outside this benchmark.

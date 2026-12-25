@@ -1723,16 +1723,13 @@ impl Vault {
                 return Err(e);
             }
         };
-        if dest.exists() && !overwrite {
+        if let Err(e) = crate::util::finalize_export_file(&temp_path, dest, overwrite) {
             let _ = fs::remove_file(&temp_path);
-            return Err(SvError::conflict(
-                "a file already exists at that destination; choose another name or approve overwrite",
-            ));
+            if let Some(op) = op {
+                op.fail(&e);
+            }
+            return Err(e);
         }
-        fs::rename(&temp_path, dest).map_err(|e| {
-            let _ = fs::remove_file(&temp_path);
-            SvError::io(e)
-        })?;
         restrict_file(dest);
         let bytes = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
         Ok(BackupExportSummary {

@@ -48,7 +48,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.secretvault.app.BuildConfig
 import com.secretvault.app.data.ApiException
+import com.secretvault.app.data.NativeUtil
 import com.secretvault.app.data.OperationProgress
 import com.secretvault.app.data.VaultRepository
 import com.secretvault.app.data.objects
@@ -60,34 +62,59 @@ import org.json.JSONObject
 
 const val PREFS_SETTINGS = "secretvault_settings"
 
+private fun normalizeSettings(input: JSONObject): JSONObject =
+    NativeUtil.call("settings.normalize", JSONObject().put("settings", input))
+
 fun loadSettings(context: Context): AppSettings {
     val p = context.getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
-    val theme = when (p.getString("theme", "dark")) {
+    val raw = JSONObject()
+        .put("theme", p.getString("theme", "dark") ?: "dark")
+        .put("haptics", p.getBoolean("haptics", true))
+        .put("large_text", p.getBoolean("large_text", false))
+        .put("reduce_motion", p.getBoolean("reduce_motion", false))
+        .put("privacy_mode", p.getBoolean("privacy_mode", true))
+    val normalized = try {
+        normalizeSettings(raw)
+    } catch (_: Exception) {
+        raw
+    }
+    val theme = when (normalized.optString("theme", "dark")) {
         "light" -> ThemeMode.LIGHT
         "system" -> ThemeMode.SYSTEM
         else -> ThemeMode.DARK
     }
     return AppSettings(
         themeMode = theme,
-        hapticsEnabled = p.getBoolean("haptics", true),
-        largeText = p.getBoolean("large_text", false),
-        reduceMotion = p.getBoolean("reduce_motion", false),
-        privacyMode = p.getBoolean("privacy_mode", true),
+        hapticsEnabled = normalized.optBoolean("haptics", true),
+        largeText = normalized.optBoolean("large_text", false),
+        reduceMotion = normalized.optBoolean("reduce_motion", false),
+        privacyMode = normalized.optBoolean("privacy_mode", true),
     )
 }
 
 fun saveSettings(context: Context, settings: AppSettings) {
-    context.getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE).edit()
-        .remove("sounds")
-        .putString("theme", when (settings.themeMode) {
+    val raw = JSONObject()
+        .put("theme", when (settings.themeMode) {
             ThemeMode.DARK -> "dark"
             ThemeMode.LIGHT -> "light"
             ThemeMode.SYSTEM -> "system"
         })
-        .putBoolean("haptics", settings.hapticsEnabled)
-        .putBoolean("large_text", settings.largeText)
-        .putBoolean("reduce_motion", settings.reduceMotion)
-        .putBoolean("privacy_mode", settings.privacyMode)
+        .put("haptics", settings.hapticsEnabled)
+        .put("large_text", settings.largeText)
+        .put("reduce_motion", settings.reduceMotion)
+        .put("privacy_mode", settings.privacyMode)
+    val normalized = try {
+        normalizeSettings(raw)
+    } catch (_: Exception) {
+        raw
+    }
+    context.getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE).edit()
+        .remove("sounds")
+        .putString("theme", normalized.optString("theme", "dark"))
+        .putBoolean("haptics", normalized.optBoolean("haptics", true))
+        .putBoolean("large_text", normalized.optBoolean("large_text", false))
+        .putBoolean("reduce_motion", normalized.optBoolean("reduce_motion", false))
+        .putBoolean("privacy_mode", normalized.optBoolean("privacy_mode", true))
         .apply()
 }
 
@@ -108,9 +135,21 @@ fun AccountSettingsScreen(
 ) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
+    val scope = rememberCoroutineScope()
+    val updateRunner = remember { ActionRunner(scope) }
+    var updateChecking by remember { mutableStateOf(false) }
+    var updateResult by remember { mutableStateOf<JSONObject?>(null) }
+    var updateError by remember { mutableStateOf<String?>(null) }
     fun update(next: AppSettings) {
         onSettingsChange(next)
         saveSettings(context, next)
+    }
+    fun checkForUpdates() {
+        if (updateChecking) return
+        updateResult = null
+        updateRunner.run({ updateChecking = it }, { updateError = it }) {
+            updateResult = repo.checkForUpdates()
+        }
     }
 
     SvScaffold(title = "Account settings", subtitle = "Device-local · no online account") { padding ->
@@ -127,8 +166,8 @@ fun AccountSettingsScreen(
                         modifier = Modifier
                             .size(54.dp)
                             .clip(CircleShape)
-                            .background(Brush.radialGradient(listOf(Color(0xFF6D3DF5), Color(0xFF1D1438))))
-                            .border(1.dp, VioletBright.copy(alpha = 0.45f), CircleShape),
+                            .background(Violet.copy(alpha = 0.14f))
+                            .border(1.dp, Violet.copy(alpha = 0.32f), CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         GemLogo(modifier = Modifier.size(38.dp))
@@ -185,6 +224,76 @@ fun AccountSettingsScreen(
                     Spacer(Modifier.height(8.dp))
                     SecondaryButton("Test haptic", modifier = Modifier.fillMaxWidth()) {
                         haptic(context, 2)
+                    }
+                }
+            }
+
+            SectionTitle("Updates")
+            GlassCard(padding = 14.dp) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    IconTile(icon = SvIcons.refresh, tint = TilePurple, size = 40.dp, iconSize = 20.dp, corner = 13.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text("App updates", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Installed version ${BuildConfig.VERSION_NAME} · checks public GitHub releases",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                SecondaryButton(
+                    text = if (updateChecking) "Checking for updates…" else "Check for Updates",
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !updateChecking,
+                    onClick = { checkForUpdates() },
+                )
+                updateError?.let { message ->
+                    Spacer(Modifier.height(10.dp))
+                    UpdateStatusBlock(
+                        title = "Could not check for updates",
+                        message = message,
+                        accent = Rose,
+                        icon = SvIcons.error,
+                    )
+                }
+                updateResult?.let { result ->
+                    Spacer(Modifier.height(10.dp))
+                    val status = result.str("status")
+                    val releaseUrl = result.str("release_url")
+                    val title = when (status) {
+                        "update_available" -> "Update available"
+                        "up_to_date" -> "You're up to date"
+                        "ahead" -> "Newer local build"
+                        else -> "No public release yet"
+                    }
+                    val accent = when (status) {
+                        "update_available" -> VioletBright
+                        "up_to_date" -> Mint
+                        "ahead" -> Cyan
+                        else -> Amber
+                    }
+                    val icon = when (status) {
+                        "update_available" -> SvIcons.download
+                        "up_to_date" -> SvIcons.check_circle
+                        else -> SvIcons.info
+                    }
+                    UpdateStatusBlock(
+                        title = title,
+                        message = result.str("message"),
+                        accent = accent,
+                        icon = icon,
+                    )
+                    if (status == "update_available" && releaseUrl.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        SecondaryButton(
+                            text = "Open release page",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { runCatching { uriHandler.openUri(releaseUrl) } },
+                        )
                     }
                 }
             }
@@ -263,6 +372,39 @@ fun AccountSettingsScreen(
     }
 }
 
+@Composable
+private fun UpdateStatusBlock(
+    title: String,
+    message: String,
+    accent: Color,
+    icon: Int,
+) {
+    val shape = RoundedCornerShape(SvRadius.control)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(accent.copy(alpha = 0.08f))
+            .border(1.dp, accent.copy(alpha = 0.28f), shape)
+            .padding(12.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SvIcon(icon, null, Modifier.padding(top = 1.dp).size(20.dp), tint = accent)
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = accent)
+            if (message.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
 private const val AUDIT_PAGE_SIZE = 50
 private const val STORAGE_PAGE_SIZE = 50
 
@@ -330,7 +472,6 @@ fun SecurityScreen(repo: VaultRepository, onBack: () -> Unit, onWiped: () -> Uni
             item {
                 ErrorBanner(error) { error = null }
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    HeroGlow(modifier = Modifier.size(170.dp).align(Alignment.TopEnd), color = Violet)
                     GlassCard(accent = Violet, padding = 16.dp) {
                         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                             val compact = maxWidth < 320.dp || LocalDensity.current.fontScale > 1.35f
@@ -1136,7 +1277,7 @@ fun AboutScreen(repo: VaultRepository, onBack: () -> Unit) {
             SecretVaultWordmark(fontSize = 32.sp)
             Spacer(Modifier.height(4.dp))
             Text(
-                "Version 0.1.0 · Free · Local-first",
+                "Version ${BuildConfig.VERSION_NAME} · Free · Local-first",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

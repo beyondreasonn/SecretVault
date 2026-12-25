@@ -2,9 +2,9 @@
 //! `VaultCrypto` before reaching SQLite; token/tag/entity lookups use keyed
 //! blind indexes. See docs/DATABASE.md.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
-use crate::error::Result;
+use crate::error::{Result, SvError};
 
 pub const SCHEMA_VERSION: i64 = 6;
 
@@ -164,41 +164,79 @@ CREATE TABLE IF NOT EXISTS rate_limits (
 );
 "#;
 
+fn schema_version(conn: &Connection) -> Result<Option<i64>> {
+    let has_meta: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_meta {
+        return Ok(None);
+    }
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key='schema_version'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw.and_then(|v| v.trim().parse::<i64>().ok()))
+}
+
 pub fn migrate(conn: &mut Connection) -> Result<()> {
+    // Connection-local pragmas must run outside a transaction. Migration DDL
+    // and repairs below are version-gated and transactional so reopening an
+    // already-current vault never rewrites user data or drops live triggers.
     conn.execute_batch(
         "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; \
          PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-4096;",
     )?;
-    conn.execute_batch(MIGRATION_V1)?;
-
-    // v2: encrypted folder/collection path on every memory. Existing vaults are
-    // upgraded in place without rewriting user rows.
-    let has_folder: bool = {
-        let mut stmt = conn.prepare("PRAGMA table_info(memories)")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-        let mut found = false;
-        for name in rows {
-            if name? == "folder_enc" {
-                found = true;
-                break;
-            }
-        }
-        found
-    };
-    if !has_folder {
-        conn.execute(
-            "ALTER TABLE memories ADD COLUMN folder_enc TEXT NOT NULL DEFAULT ''",
-            [],
-        )?;
+    let current_version = schema_version(conn)?.unwrap_or(0);
+    if current_version > SCHEMA_VERSION {
+        return Err(SvError::new(
+            "unsupported_schema",
+            format!(
+                "vault schema v{current_version} is newer than this app supports (v{SCHEMA_VERSION})"
+            ),
+        ));
     }
-    // Cloud sync was removed in favor of phone-only operation; drop the legacy
-    // outbox so no stale change records remain on disk.
-    conn.execute_batch("DROP TABLE IF EXISTS sync_outbox;")?;
+    if current_version == SCHEMA_VERSION {
+        return Ok(());
+    }
 
-    // v3: focused scoped-graph and list indexes. Purely additive; existing
-    // encrypted rows and project assignments are never rewritten.
-    conn.execute_batch(
-        "
+    let tx = conn.transaction()?;
+    {
+        let conn: &Connection = &tx;
+        conn.execute_batch(MIGRATION_V1)?;
+
+        // v2: encrypted folder/collection path on every memory. Existing vaults are
+        // upgraded in place without rewriting user rows.
+        let has_folder: bool = {
+            let mut stmt = conn.prepare("PRAGMA table_info(memories)")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+            let mut found = false;
+            for name in rows {
+                if name? == "folder_enc" {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
+        if !has_folder {
+            conn.execute(
+                "ALTER TABLE memories ADD COLUMN folder_enc TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        // Cloud sync was removed in favor of phone-only operation; drop the legacy
+        // outbox so no stale change records remain on disk.
+        conn.execute_batch("DROP TABLE IF EXISTS sync_outbox;")?;
+
+        // v3: focused scoped-graph and list indexes. Purely additive; existing
+        // encrypted rows and project assignments are never rewritten.
+        conn.execute_batch(
+            "
         CREATE INDEX IF NOT EXISTS idx_memories_project_updated
             ON memories(project_id, deleted_at, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_memories_active_updated
@@ -210,28 +248,28 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_relationships_to_from
             ON relationships(to_id, from_id);
         ",
-    )?;
+        )?;
 
-    // v4: project-scoped relationships, per-project graph preferences, and
-    // tracked maintenance metadata. Additive only; encrypted user content is
-    // never rewritten by this migration.
-    let has_rel_project: bool = {
-        let mut stmt = conn.prepare("PRAGMA table_info(relationships)")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
-        let mut found = false;
-        for name in rows {
-            if name? == "project_id" {
-                found = true;
-                break;
+        // v4: project-scoped relationships, per-project graph preferences, and
+        // tracked maintenance metadata. Additive only; encrypted user content is
+        // never rewritten by this migration.
+        let has_rel_project: bool = {
+            let mut stmt = conn.prepare("PRAGMA table_info(relationships)")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+            let mut found = false;
+            for name in rows {
+                if name? == "project_id" {
+                    found = true;
+                    break;
+                }
             }
+            found
+        };
+        if !has_rel_project {
+            conn.execute("ALTER TABLE relationships ADD COLUMN project_id TEXT", [])?;
         }
-        found
-    };
-    if !has_rel_project {
-        conn.execute("ALTER TABLE relationships ADD COLUMN project_id TEXT", [])?;
-    }
-    conn.execute_batch(
-        "
+        conn.execute_batch(
+            "
         CREATE INDEX IF NOT EXISTS idx_relationships_project
             ON relationships(project_id);
         CREATE TABLE IF NOT EXISTS graph_preferences (
@@ -240,26 +278,26 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
             updated_at INTEGER NOT NULL
         );
         ",
-    )?;
-    // Backfill only relationships whose endpoints are both in the same real
-    // project. Cross-project legacy rows stay untouched but are never returned
-    // by a scoped graph and are blocked by new relationship writes.
-    conn.execute(
-        "UPDATE relationships SET project_id = (
+        )?;
+        // Backfill only relationships whose endpoints are both in the same real
+        // project. Cross-project legacy rows stay untouched but are never returned
+        // by a scoped graph and are blocked by new relationship writes.
+        conn.execute(
+            "UPDATE relationships SET project_id = (
              SELECT m.project_id FROM memories m WHERE m.id = relationships.from_id
          )
          WHERE project_id IS NULL
            AND (SELECT m.project_id FROM memories m WHERE m.id = relationships.from_id) IS NOT NULL
            AND (SELECT m.project_id FROM memories m WHERE m.id = relationships.from_id)
              = (SELECT m.project_id FROM memories m WHERE m.id = relationships.to_id)",
-        [],
-    )?;
+            [],
+        )?;
 
-    // v5: database-enforced project graph isolation and storage cleanup. The
-    // Rust API already validates writes; these triggers make the same boundary
-    // invariants hold for every connection, migration or future caller.
-    conn.execute_batch(
-        "
+        // v5: database-enforced project graph isolation and storage cleanup. The
+        // Rust API already validates writes; these triggers make the same boundary
+        // invariants hold for every connection, migration or future caller.
+        conn.execute_batch(
+            "
         -- Repair legacy scope metadata where endpoints still agree, then drop
         -- links that cross a project boundary or point at missing memories.
         UPDATE relationships SET project_id = (
@@ -361,12 +399,12 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
             END;
         END;
         ",
-    )?;
+        )?;
 
-    // v6: persisted Rust-owned graph coordinates keyed by scope and layout so
-    // repeated navigation/search/filtering never re-runs layout or moves nodes.
-    conn.execute_batch(
-        "
+        // v6: persisted Rust-owned graph coordinates keyed by scope and layout so
+        // repeated navigation/search/filtering never re-runs layout or moves nodes.
+        conn.execute_batch(
+            "
         CREATE TABLE IF NOT EXISTS graph_layout (
             scope_key TEXT NOT NULL,
             layout TEXT NOT NULL,
@@ -385,35 +423,37 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
             DELETE FROM graph_layout WHERE scope_key = OLD.id;
         END;
         ",
-    )?;
+        )?;
 
-    let current: Option<String> = conn
-        .query_row(
-            "SELECT value FROM meta WHERE key='schema_version'",
-            [],
-            |r| r.get(0),
-        )
-        .ok();
-    if current.is_none() {
-        conn.execute(
-            "INSERT INTO meta(key, value) VALUES('schema_version', ?1)",
-            [SCHEMA_VERSION.to_string()],
-        )?;
-        conn.execute(
-            "INSERT OR IGNORE INTO meta(key, value) VALUES('created_at', ?1)",
-            [crate::now_ms().to_string()],
-        )?;
-    } else if current
-        .as_deref()
-        .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(0)
-        < SCHEMA_VERSION
-    {
-        conn.execute(
-            "UPDATE meta SET value=?1 WHERE key='schema_version'",
-            [SCHEMA_VERSION.to_string()],
-        )?;
+        let current: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .ok();
+        if current.is_none() {
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES('schema_version', ?1)",
+                [SCHEMA_VERSION.to_string()],
+            )?;
+            conn.execute(
+                "INSERT OR IGNORE INTO meta(key, value) VALUES('created_at', ?1)",
+                [crate::now_ms().to_string()],
+            )?;
+        } else if current
+            .as_deref()
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0)
+            < SCHEMA_VERSION
+        {
+            conn.execute(
+                "UPDATE meta SET value=?1 WHERE key='schema_version'",
+                [SCHEMA_VERSION.to_string()],
+            )?;
+        }
     }
+    tx.commit()?;
     Ok(())
 }
 
@@ -501,6 +541,112 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM graph_layout", [], |r| r.get(0))
             .unwrap();
         assert_eq!(layouts, 0);
+    }
+
+    #[test]
+    fn migrate_is_noop_at_current_schema_version() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn).unwrap();
+        seed_project(&conn, "p1");
+        seed_memory(&conn, "m1", Some("p1"));
+        // Add an app-owned trigger and a deliberately malformed legacy link
+        // (bypassing the guard) to prove reopening a current-schema vault does
+        // not rewrite user rows or recreate existing triggers.
+        conn.execute_batch(
+            "DROP TRIGGER relationships_boundary_insert;
+             INSERT INTO relationships(id,from_id,to_id,relation,project_id,created_at)
+                 VALUES('legacy-cross','m1','missing','rel','p1',1);
+             CREATE TRIGGER test_preserve_trigger AFTER DELETE ON memories BEGIN SELECT 1; END;",
+        )
+        .unwrap();
+        let pragma_before: i64 = conn
+            .query_row("PRAGMA schema_version", [], |r| r.get(0))
+            .unwrap();
+        migrate(&mut conn).unwrap();
+        let pragma_after: i64 = conn
+            .query_row("PRAGMA schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pragma_before, pragma_after);
+        let preserved: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='test_preserve_trigger'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(preserved, 1);
+        let legacy: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM relationships WHERE id='legacy-cross'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy, 1);
+    }
+
+    #[test]
+    fn failed_migration_rolls_back_all_schema_changes() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn).unwrap();
+        seed_project(&conn, "p1");
+        // Simulate a v5 database whose graph_layout table cannot accept the
+        // v6 index; the whole migration must roll back, not leave a v5/v6 mix.
+        conn.execute_batch(
+            "DROP TRIGGER projects_delete_graph_layout;
+             DROP TABLE graph_layout;
+             CREATE TABLE graph_layout (legacy TEXT);
+             UPDATE meta SET value='5' WHERE key='schema_version';",
+        )
+        .unwrap();
+        let err = migrate(&mut conn).unwrap_err();
+        assert_eq!(err.code, "storage_error");
+        let version: String = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, "5");
+        let trigger: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='projects_delete_preferences'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(trigger, 1);
+        let index: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_graph_layout_scope'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(index, 0);
+    }
+
+    #[test]
+    fn future_schema_version_is_rejected_without_changes() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn).unwrap();
+        let future = SCHEMA_VERSION + 1;
+        conn.execute(
+            "UPDATE meta SET value=?1 WHERE key='schema_version'",
+            [future.to_string()],
+        )
+        .unwrap();
+        let err = migrate(&mut conn).unwrap_err();
+        assert_eq!(err.code, "unsupported_schema");
+        let version: String = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, future.to_string());
     }
 
     #[test]
